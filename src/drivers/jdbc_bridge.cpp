@@ -1,7 +1,7 @@
-#include "navidog/access.hpp"
+#include "quesail/access.hpp"
 #include "jdbc_bridge.hpp"
-#include "navidog/driver_packages.hpp"
-#include "navidog/namespace_design.hpp"
+#include "quesail/driver_packages.hpp"
+#include "quesail/namespace_design.hpp"
 #include <QCoreApplication>
 #include <QDataStream>
 #include <QDir>
@@ -18,7 +18,7 @@
 #include <limits>
 #include <mutex>
 
-namespace navidog {
+namespace quesail {
 namespace {
 constexpr quint32 maxFrame = 64 * 1024 * 1024;
 constexpr int maxColumns = 4096;
@@ -41,7 +41,7 @@ Bundle jdbcBundle(const QString &customJava = {}) {
 #elif defined(Q_OS_WIN)
     const auto installed = base + "/jdbc";
 #else
-    const auto installed = base + "/../lib/navidog/jdbc";
+    const auto installed = base + "/../lib/quesail/jdbc";
 #endif
     const auto preference = javaRuntimePreference();
     Bundle unavailable;
@@ -52,7 +52,7 @@ Bundle jdbcBundle(const QString &customJava = {}) {
 #else
         const auto bundledJava = root.filePath("runtime/bin/java");
 #endif
-        const auto bridge = root.filePath("navidog-jdbc-bridge.jar");
+        const auto bridge = root.filePath("quesail-jdbc-bridge.jar");
         if (!QFileInfo(bridge).isFile()) continue;
         unavailable.bridge = QFileInfo(bridge).absoluteFilePath();
         const QFileInfo overrideJava(customJava);
@@ -167,7 +167,7 @@ private:
         process.setProgram(bundle_.java);
         process.setArguments(bundle_.runtimeOptions + bundle_.vmOptions + QStringList{"-cp",
             bundle_.compilerJar.isEmpty()?bundle_.bridge:bundle_.bridge+QDir::listSeparator()+bundle_.compilerJar,
-            "app.navidog.jdbc.Bridge"});
+            "app.quesail.jdbc.Bridge"});
         auto environment = bundle_.environment;
         if (bundle_.ignoreSpannerEmulator) environment.remove("SPANNER_EMULATOR_HOST");
         process.setProcessEnvironment(environment);
@@ -511,7 +511,7 @@ private:
         std::string error;
         const bool trinoInline=definitionMode_ && dialect_==sql::Dialect::Trino &&
             (query.startsWith("EXPLAIN (TYPE VALIDATE) WITH FUNCTION ",Qt::CaseInsensitive) ||
-             (isolated_ && query.startsWith("WITH FUNCTION \"navidog_preview_function\"",Qt::CaseInsensitive)));
+             (isolated_ && query.startsWith("WITH FUNCTION \"quesail_preview_function\"",Qt::CaseInsensitive)));
         if (!cypher_ && !trinoInline && !(definitionMode_ && (sql::isCompoundDefinition(source, dialect_) || sql::isPackageDefinition(source, sql::Dialect::Oracle))) &&
             !sql::isSingleStatement(source, dialect_, error))
             fail(QString::fromStdString(error));

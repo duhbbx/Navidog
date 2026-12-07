@@ -1,4 +1,4 @@
-# Navidog 0.54.94
+# Quesail 0.54.94
 
 - Parse Oracle block-local record constructors with positional or named fields, optional defaults and an `OTHERS` argument. Resolve nested and block-qualified constructor names and diagnose duplicate, unknown or excessive field arguments.
 - Complete record constructor names and fields inside PL/SQL. Local types remain scoped to their declaring block. Known Oracle versions control availability of constructors and `OTHERS`.

@@ -1,4 +1,4 @@
-# Navidog 0.58.11
+# Quesail 0.58.11
 
 - Browse QuestDB tables, views, materialized views, columns and indexes. Use native metadata in object search, table properties, the SQL console and the table data workspace.
 - Design tables with designated timestamps, partitions, WAL, deduplication keys and SYMBOL bitmap indexes. Create regular views and materialized views, edit regular views and materialized-view refresh settings, and refresh materialized results.

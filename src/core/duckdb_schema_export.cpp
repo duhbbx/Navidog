@@ -1,5 +1,5 @@
-#include "navidog/duckdb_schema_export.hpp"
-#include "navidog/sql.hpp"
+#include "quesail/duckdb_schema_export.hpp"
+#include "quesail/sql.hpp"
 
 #include <algorithm>
 #include <set>
@@ -11,7 +11,7 @@
 #include <QSet>
 #include <QTemporaryFile>
 
-namespace navidog {
+namespace quesail {
 namespace {
 constexpr auto driver = DatabaseKind::DuckDb;
 
@@ -178,7 +178,7 @@ void writeSchema(Database& db, const CatalogNode& node, QIODevice& output, const
         bytesWritten += bytes.size();
     };
     const auto schemaName = ident(node.schema);
-    write("-- Navidog DuckDB Schema 结构导出\n-- 源 Schema " + schemaName +
+    write("-- Quesail DuckDB Schema 结构导出\n-- 源 Schema " + schemaName +
           "\n-- 请在目标 DuckDB 文件中执行。跨 Schema 的依赖、宏、自定义复合类型和数据需单独迁移。\n\n");
     write("CREATE SCHEMA IF NOT EXISTS " + schemaName + ";\nSET schema = " + literal(node.schema) + ";\n\n");
     const auto schemaComment = schema.rows.front().value(0).toString();
@@ -221,7 +221,7 @@ QString exportDuckDbSchemaSql(const ConnectionProfile& profile, const CatalogNod
             isSystemCatalogNode(driver, node))
             fail("请选择 DuckDB 文件中的用户 Schema。");
         if (destination.isEmpty() || QFileInfo::exists(destination)) fail("请选择尚不存在的 SQL 文件。");
-        QTemporaryFile staging(QFileInfo(destination).absolutePath() + "/.navidog-schema-XXXXXX");
+        QTemporaryFile staging(QFileInfo(destination).absolutePath() + "/.quesail-schema-XXXXXX");
         if (!staging.open()) fail(staging.errorString());
         staging.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner);
         auto connection = profile;

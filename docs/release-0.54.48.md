@@ -1,4 +1,4 @@
-# Navidog 0.54.48
+# Quesail 0.54.48
 
 ## PostgreSQL function row sources
 

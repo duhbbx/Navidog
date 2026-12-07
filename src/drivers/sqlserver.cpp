@@ -1,5 +1,5 @@
 #include <limits>
-#include "navidog/database.hpp"
+#include "quesail/database.hpp"
 #include "collector.hpp"
 #include "cancel_watch.hpp"
 #ifdef Q_OS_WIN
@@ -11,7 +11,7 @@
 #include <algorithm>
 #include <array>
 #include <vector>
-namespace navidog {
+namespace quesail {
 QString microsoftOdbcDriver(SqlServerOdbcDriver);
 namespace {
 QString diagnostic(SQLSMALLINT type, SQLHANDLE handle) {

@@ -1,4 +1,4 @@
-# Navidog 0.54.16
+# Quesail 0.54.16
 
 - 扩展 MySQL、PostgreSQL、SQL Server、Oracle、SQLite、MariaDB、TiDB 和 OceanBase MySQL 模式的独立 SQL 语法回归，累计 2,277 条 `.sqltest`。修正表达式优先级与产生式边界、窗口函数参数、DELETE 目标别名和分页表达式等问题。
 - PostgreSQL 补齐关键字上下文、匿名派生表、分页、非结合表达式、零列表和无名索引；SQLite 增加空 IN、空值判断、分页与 GLOB；SQL Server 增强 CONVERT/TRY、JSON 构造、过滤索引、关键字/别名和定义批次；TiDB 单独检查列类型及 DDL 规则。

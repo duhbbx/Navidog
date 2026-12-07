@@ -1,4 +1,4 @@
-# Navidog 0.57.77
+# Quesail 0.57.77
 
 - HyperSQL 2.5 and later support typed system-time periods, generated start and end columns, versioning transitions, and historical reads with AS OF, FROM TO, and BETWEEN.
 - The script catalog tracks when versioning becomes available, when a renamed boundary remains part of the period, and when dropping a period removes both columns. Query diagnostics cover invalid temporal bounds, explicit writes to generated period values, and missing casts on historical bind parameters.

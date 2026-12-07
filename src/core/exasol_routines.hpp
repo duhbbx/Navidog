@@ -1,8 +1,8 @@
 #pragma once
 
-#include "navidog/source_design.hpp"
+#include "quesail/source_design.hpp"
 
-namespace navidog {
+namespace quesail {
 CatalogResult loadExasolRoutines(Database&,const CatalogNode&,const Cancellation&);
 QString exasolFunctionTemplate(const CatalogNode&);
 QString exasolFunctionCall(const SourceDefinition&);

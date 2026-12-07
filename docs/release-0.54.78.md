@@ -1,4 +1,4 @@
-# Navidog 0.54.78
+# Quesail 0.54.78
 
 - Parse bound and unbound PL/pgSQL cursors in functions, procedures, and anonymous blocks. Support named cursor arguments, static and dynamic `OPEN FOR`, `FETCH`, `MOVE`, `CLOSE`, and loops over bound cursors.
 - Complete table, column, and function names inside cursor queries. Complete cursor names, named arguments, destination variables, and fields projected by a cursor inside its loop.

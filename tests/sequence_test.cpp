@@ -1,20 +1,20 @@
 #include <QJsonArray>
-#include "navidog/database_sql.hpp"
-#include "navidog/manual_jdbc_profiles.hpp"
-#include "navidog/native_wire_profiles.hpp"
-#include "navidog/node_actions.hpp"
-#include "navidog/object_management.hpp"
-#include "navidog/sequence_design.hpp"
+#include "quesail/database_sql.hpp"
+#include "quesail/manual_jdbc_profiles.hpp"
+#include "quesail/native_wire_profiles.hpp"
+#include "quesail/node_actions.hpp"
+#include "quesail/object_management.hpp"
+#include "quesail/sequence_design.hpp"
 #include <QRegularExpression>
 #include <QTemporaryDir>
 #include <QTest>
 #include <QUuid>
-#ifdef NAVIDOG_SEQUENCE_DUCKDB
+#ifdef QUESAIL_SEQUENCE_DUCKDB
 #include <duckdb.h>
 #endif
 #include <functional>
 
-using namespace navidog;
+using namespace quesail;
 namespace {
 class CatalogDatabase final : public Database {
   public:
@@ -655,7 +655,7 @@ class SequenceTest final : public QObject {
         QVERIFY(temp.isValid());
         auto p = profile(DatabaseKind::DuckDb);
         p.database = temp.filePath("sequences.duckdb");
-#ifdef NAVIDOG_SEQUENCE_DUCKDB
+#ifdef QUESAIL_SEQUENCE_DUCKDB
         duckdb_database createdFile = nullptr;
         QCOMPARE(duckdb_open(p.database.toUtf8().constData(), &createdFile),
                  DuckDBSuccess);
@@ -705,46 +705,46 @@ class SequenceTest final : public QObject {
         QTest::addColumn<QString>("key");
         QTest::addColumn<QString>("portVariable");
         QTest::newRow("postgres")
-            << QString("postgres") << QString("NAVIDOG_SEQUENCE_PG_PORT");
+            << QString("postgres") << QString("QUESAIL_SEQUENCE_PG_PORT");
         QTest::newRow("mariadb")
-            << QString("mariadb") << QString("NAVIDOG_SEQUENCE_MARIA_PORT");
+            << QString("mariadb") << QString("QUESAIL_SEQUENCE_MARIA_PORT");
         QTest::newRow("tidb")
-            << QString("tidb") << QString("NAVIDOG_SEQUENCE_TIDB_PORT");
+            << QString("tidb") << QString("QUESAIL_SEQUENCE_TIDB_PORT");
         QTest::newRow("cockroach")
             << QString("cockroachdb")
-            << QString("NAVIDOG_SEQUENCE_COCKROACH_PORT");
+            << QString("QUESAIL_SEQUENCE_COCKROACH_PORT");
         QTest::newRow("databend")
-            << QString("databend") << QString("NAVIDOG_SEQUENCE_DATABEND_PORT");
+            << QString("databend") << QString("QUESAIL_SEQUENCE_DATABEND_PORT");
         QTest::newRow("firebird")
-            << QString("firebird") << QString("NAVIDOG_SEQUENCE_FIREBIRD_PORT");
+            << QString("firebird") << QString("QUESAIL_SEQUENCE_FIREBIRD_PORT");
         QTest::newRow("firebird3")
             << QString("firebird")
-            << QString("NAVIDOG_SEQUENCE_FIREBIRD3_PORT");
+            << QString("QUESAIL_SEQUENCE_FIREBIRD3_PORT");
         QTest::newRow("oracle")
-            << QString("oracle") << QString("NAVIDOG_SEQUENCE_ORACLE_PORT");
+            << QString("oracle") << QString("QUESAIL_SEQUENCE_ORACLE_PORT");
         QTest::newRow("sqlserver")
             << QString("sqlserver")
-            << QString("NAVIDOG_SEQUENCE_SQLSERVER_PORT");
+            << QString("QUESAIL_SEQUENCE_SQLSERVER_PORT");
         QTest::newRow("opengauss")
             << QString("opengauss")
-            << QString("NAVIDOG_SEQUENCE_OPENGAUSS_PORT");
+            << QString("QUESAIL_SEQUENCE_OPENGAUSS_PORT");
         QTest::newRow("yugabyte") << QString("yugabytedb")
-                                  << QString("NAVIDOG_SEQUENCE_YUGABYTE_PORT");
+                                  << QString("QUESAIL_SEQUENCE_YUGABYTE_PORT");
         QTest::newRow("oceanbase")
             << QString("oceanbase")
-            << QString("NAVIDOG_SEQUENCE_OCEANBASE_PORT");
+            << QString("QUESAIL_SEQUENCE_OCEANBASE_PORT");
         QTest::newRow("greatsql")
-            << QString("greatsql") << QString("NAVIDOG_SEQUENCE_GREATSQL_PORT");
+            << QString("greatsql") << QString("QUESAIL_SEQUENCE_GREATSQL_PORT");
         QTest::newRow("doltgres")
-            << QString("doltgres") << QString("NAVIDOG_SEQUENCE_DOLTGRES_PORT");
+            << QString("doltgres") << QString("QUESAIL_SEQUENCE_DOLTGRES_PORT");
         QTest::newRow("doltgres-protocol")
             << QString("doltgres")
-            << QString("NAVIDOG_SEQUENCE_DOLTGRES_PROTOCOL_PORT");
+            << QString("QUESAIL_SEQUENCE_DOLTGRES_PROTOCOL_PORT");
         QTest::newRow("polardbx")
-            << QString("polardbx") << QString("NAVIDOG_SEQUENCE_POLARDBX_PORT");
+            << QString("polardbx") << QString("QUESAIL_SEQUENCE_POLARDBX_PORT");
         QTest::newRow("polardbx-standard")
             << QString("polardbx-standard")
-            << QString("NAVIDOG_SEQUENCE_POLARDBX_STANDARD_PORT");
+            << QString("QUESAIL_SEQUENCE_POLARDBX_STANDARD_PORT");
     }
     void ownedNetworkLifecycle() {
         QFETCH(QString, key);
@@ -761,23 +761,23 @@ class SequenceTest final : public QObject {
             p.port = port;
             p.tls = false;
             p.user = (key == "postgres" || key == "databend")
-                         ? "navidog_sequence_owner"
+                         ? "quesail_sequence_owner"
                      : key == "firebird" ? "SYSDBA"
                                          : "root";
-            p.password = qEnvironmentVariable("NAVIDOG_SEQUENCE_TEST_PASSWORD");
-            p.database = key == "postgres"   ? "navidog_sequences"
-                         : key == "mariadb"  ? "navidog_sequences"
+            p.password = qEnvironmentVariable("QUESAIL_SEQUENCE_TEST_PASSWORD");
+            p.database = key == "postgres"   ? "quesail_sequences"
+                         : key == "mariadb"  ? "quesail_sequences"
                          : key == "databend" ? "default"
                          : key == "firebird"
-                             ? "/var/lib/firebird/data/navidog_sequences.fdb"
+                             ? "/var/lib/firebird/data/quesail_sequences.fdb"
                          : key == "cockroachdb" ? "defaultdb"
                                                 : "";
-            p.user = qEnvironmentVariable("NAVIDOG_SEQUENCE_TEST_USER", p.user);
-            p.database = qEnvironmentVariable("NAVIDOG_SEQUENCE_TEST_DATABASE",
+            p.user = qEnvironmentVariable("QUESAIL_SEQUENCE_TEST_USER", p.user);
+            p.database = qEnvironmentVariable("QUESAIL_SEQUENCE_TEST_DATABASE",
                                               p.database);
-            p.jdbcDriverJar = qEnvironmentVariable("NAVIDOG_SEQUENCE_TEST_JAR");
+            p.jdbcDriverJar = qEnvironmentVariable("QUESAIL_SEQUENCE_TEST_JAR");
             p.oracle.clientDirectory =
-                qEnvironmentVariable("NAVIDOG_ORACLE_CLIENT_DIR");
+                qEnvironmentVariable("QUESAIL_ORACLE_CLIENT_DIR");
             p.advanced.connectTimeout = 5;
             p.advanced.readTimeout = 15;
             const auto token = cancellation();
@@ -786,10 +786,10 @@ class SequenceTest final : public QObject {
                 << "Owned sequence service:" << key << db->serverVersion();
             if (key == "tidb") {
                 const auto result =
-                    db->execute("CREATE DATABASE navidog_sequences", {}, token);
+                    db->execute("CREATE DATABASE quesail_sequences", {}, token);
                 QVERIFY2(result.error.isEmpty(), qPrintable(result.error));
                 db.reset();
-                p.database = "navidog_sequences";
+                p.database = "quesail_sequences";
                 db = connectDatabase(p);
             }
             auto n = node();
@@ -903,7 +903,7 @@ class SequenceTest final : public QObject {
                          : 1);
             if (key == "oracle") {
                 auto foreign = n;
-                foreign.schema = "NAVIDOG_SEQUENCE_OTHER";
+                foreign.schema = "QUESAIL_SEQUENCE_OTHER";
                 const auto rejected =
                     changeCatalogObject(p, foreign, CatalogObjectChange::Rename,
                                         token, "wrong_owner");
@@ -1067,11 +1067,11 @@ class SequenceTest final : public QObject {
         QTest::addColumn<QString>("key");
         QTest::addColumn<QString>("jarVariable");
         QTest::newRow("hsqldb")
-            << QString("hsqldb") << QString("NAVIDOG_SEQUENCE_HSQLDB_JAR");
+            << QString("hsqldb") << QString("QUESAIL_SEQUENCE_HSQLDB_JAR");
         QTest::newRow("derby")
-            << QString("derby") << QString("NAVIDOG_SEQUENCE_DERBY_JAR");
+            << QString("derby") << QString("QUESAIL_SEQUENCE_DERBY_JAR");
         QTest::newRow("derby-network") << QString("derby-network")
-                                       << QString("NAVIDOG_SEQUENCE_DERBY_JAR");
+                                       << QString("QUESAIL_SEQUENCE_DERBY_JAR");
     }
     void ownedStandardJdbcLifecycle() {
         QFETCH(QString, key);
@@ -1082,7 +1082,7 @@ class SequenceTest final : public QObject {
         const bool derby = key.startsWith("derby");
         const bool network = key == "derby-network";
         const int port =
-            qEnvironmentVariableIntValue("NAVIDOG_SEQUENCE_DERBY_PORT");
+            qEnvironmentVariableIntValue("QUESAIL_SEQUENCE_DERBY_PORT");
         if (network && !port)
             QSKIP("Set the port of an owned, loopback Derby Network Server");
         auto p = profile(derby ? DatabaseKind::Derby : DatabaseKind::HsqlDb);
@@ -1096,7 +1096,7 @@ class SequenceTest final : public QObject {
         if (network) {
             p.jdbcDriverClass = manualJdbcProfile(p.driver)->driverClass;
             p.password =
-                qEnvironmentVariable("NAVIDOG_SEQUENCE_DERBY_PASSWORD");
+                qEnvironmentVariable("QUESAIL_SEQUENCE_DERBY_PASSWORD");
             if (p.password.isEmpty())
                 QSKIP(
                     "Supply an ephemeral password for Derby's network client");
@@ -1181,14 +1181,14 @@ class SequenceTest final : public QObject {
             db->execute("SHUTDOWN", {}, token);
     }
     void ownedH2Lifecycle() {
-        const auto jar = qEnvironmentVariable("NAVIDOG_JDBC_TEST_H2_JAR");
+        const auto jar = qEnvironmentVariable("QUESAIL_JDBC_TEST_H2_JAR");
         if (jar.isEmpty())
             QSKIP("Set H2 jar for owned temporary-file test");
         QTemporaryDir temp;
         QVERIFY(temp.isValid());
         auto p = profile(DatabaseKind::H2Legacy);
         p.jdbcDriverClass = "org.h2.Driver";
-        p.jdbcConnectionUrl = "jdbc:h2:mem:navidog_sequence_" +
+        p.jdbcConnectionUrl = "jdbc:h2:mem:quesail_sequence_" +
                               QUuid::createUuid().toString(QUuid::Id128);
         p.database = "owned_sequences";
         p.jdbcDriverJar = jar;

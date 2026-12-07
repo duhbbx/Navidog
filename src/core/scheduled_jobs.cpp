@@ -1,5 +1,5 @@
-#include "navidog/scheduled_jobs.hpp"
-#include "navidog/catalog.hpp"
+#include "quesail/scheduled_jobs.hpp"
+#include "quesail/catalog.hpp"
 #include "scheduled_jobs_vendor.hpp"
 
 #include <QDateTime>
@@ -7,7 +7,7 @@
 #include <stdexcept>
 #include <tuple>
 
-namespace navidog {
+namespace quesail {
 namespace {
 using Kind = DatabaseKind;
 using Action = ScheduledJobAction;
@@ -41,7 +41,7 @@ QString oracleBlock(const QStringList &lines) {
 }
 
 QString blockTag(const QString &source) {
-    QString tag = "$navidog$";
+    QString tag = "$quesail$";
     while (source.contains(tag))
         tag.insert(tag.size() - 1, '_');
     return tag;
@@ -224,7 +224,7 @@ QString agentSave(const ScheduledJob &old, const ScheduledJob &job) {
                 + bitSql(job.enabled) + ", @description = " + quoted(job.comment, kind) + ", @job_id = @job_id OUTPUT",
             "EXEC @result = msdb.dbo.sp_add_jobstep @job_id = @job_id, @step_name = N'SQL', @subsystem = N'TSQL',\n"
                 "    @database_name = " + quoted(job.database, kind) + ", @command = " + quoted(job.body, kind),
-            "DECLARE @schedule_name sysname = N'Navidog-' + CONVERT(nvarchar(36), @job_id)",
+            "DECLARE @schedule_name sysname = N'Quesail-' + CONVERT(nvarchar(36), @job_id)",
             "EXEC @result = msdb.dbo.sp_add_jobschedule @job_id = @job_id, @name = @schedule_name,\n"
                 "    @freq_type = " + freq + ", @freq_interval = " + days + ", @freq_subday_type = 1" + startArgs,
             "EXEC @result = msdb.dbo.sp_add_jobserver @job_id = @job_id"
@@ -485,4 +485,4 @@ ScheduledJobResult runScheduledJobRequest(Database &db, const ConnectionProfile 
     return {};
 }
 
-} // namespace navidog
+} // namespace quesail

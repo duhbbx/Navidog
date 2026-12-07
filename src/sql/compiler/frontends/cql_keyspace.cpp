@@ -5,7 +5,7 @@
 #include <limits>
 #include <unordered_set>
 
-namespace navidog::sql::compiler {
+namespace quesail::sql::compiler {
 namespace {
 bool latinLetter(char ch) {
   return (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z');
@@ -247,4 +247,4 @@ void CqlParser::validateDialectStatement(const Statement &statement) {
     analysisDiagnostics_.push_back({DiagnosticCode::InvalidQueryShape, ddl.name[2].range,
                                     "CQL table names accept only a keyspace qualifier"});
 }
-} // namespace navidog::sql::compiler
+} // namespace quesail::sql::compiler

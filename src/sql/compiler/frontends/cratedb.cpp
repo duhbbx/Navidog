@@ -6,7 +6,7 @@
 #include <map>
 #include <set>
 
-namespace navidog::sql::compiler {
+namespace quesail::sql::compiler {
 namespace {
 using Index = CrateColumnIndexKind;
 using ColumnPath = BasicCrateColumnPath<std::string>;
@@ -577,4 +577,4 @@ void validateCrateTable(Compilation &c, const ModelStatement &query) {
     }
   }
 }
-} // namespace navidog::sql::compiler
+} // namespace quesail::sql::compiler

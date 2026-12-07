@@ -23,7 +23,7 @@
 
 namespace {
 bool discardChanges(QWidget* parent,const QString& title,const QString& text) {
-    navidog::ui::MessageDialog box(QMessageBox::Question,title,text,QMessageBox::Discard|QMessageBox::Cancel,parent);
+    quesail::ui::MessageDialog box(QMessageBox::Question,title,text,QMessageBox::Discard|QMessageBox::Cancel,parent);
     box.setObjectName("workspaceDiscardChanges");
     box.button(QMessageBox::Discard)->setText("放弃修改并关闭");
     box.button(QMessageBox::Cancel)->setText("返回自行处理");
@@ -31,9 +31,9 @@ bool discardChanges(QWidget* parent,const QString& title,const QString& text) {
     return box.exec()==QMessageBox::Discard;
 }
 bool transactionOpen(const QueryPane* pane) {
-    return pane->transactionState==navidog::TransactionState::Active ||
-        pane->transactionState==navidog::TransactionState::Failed ||
-        pane->transactionState==navidog::TransactionState::Unknown;
+    return pane->transactionState==quesail::TransactionState::Active ||
+        pane->transactionState==quesail::TransactionState::Failed ||
+        pane->transactionState==quesail::TransactionState::Unknown;
 }
 }
 
@@ -51,13 +51,13 @@ bool MainWindow::prepareWorkspaceClose(WorkspacePane* pane,bool transactionConfi
     }
     if (!transactionConfirmed && databaseConsoleHasTransaction(pane)) {
         tabs_->setCurrentWidget(pane);
-        return navidog::ui::MessageDialog::question(this, "未提交事务", "关闭命令列会回滚未提交事务。继续关闭？",
+        return quesail::ui::MessageDialog::question(this, "未提交事务", "关闭命令列会回滚未提交事务。继续关闭？",
             QMessageBox::Yes | QMessageBox::Cancel, QMessageBox::Cancel) == QMessageBox::Yes;
     }
     if(auto* query=dynamic_cast<QueryPane*>(pane)) {
-        if(query->kind==navidog::WorkspaceTabKind::Query && query->dirty()) {
+        if(query->kind==quesail::WorkspaceTabKind::Query && query->dirty()) {
             tabs_->setCurrentWidget(pane);
-            navidog::ui::MessageDialog box(QMessageBox::Question,"保存 SQL 草稿",QString("“%1”的 SQL 有未保存修改。关闭前是否保存到文件？").arg(title),QMessageBox::Save|QMessageBox::Discard|QMessageBox::Cancel,this);
+            quesail::ui::MessageDialog box(QMessageBox::Question,"保存 SQL 草稿",QString("“%1”的 SQL 有未保存修改。关闭前是否保存到文件？").arg(title),QMessageBox::Save|QMessageBox::Discard|QMessageBox::Cancel,this);
             box.setObjectName("workspaceSaveSql");
             box.button(QMessageBox::Discard)->setText("不保存并关闭");box.setDefaultButton(QMessageBox::Cancel);
             const auto choice=box.exec();
@@ -66,7 +66,7 @@ bool MainWindow::prepareWorkspaceClose(WorkspacePane* pane,bool transactionConfi
         }
         if(!transactionConfirmed && transactionOpen(query)) {
             tabs_->setCurrentWidget(pane);
-            navidog::ui::MessageDialog box(QMessageBox::Warning,"未提交事务",QString("关闭“%1”将关闭查询会话并回滚未提交事务。继续关闭？").arg(title),QMessageBox::Yes|QMessageBox::Cancel,this);
+            quesail::ui::MessageDialog box(QMessageBox::Warning,"未提交事务",QString("关闭“%1”将关闭查询会话并回滚未提交事务。继续关闭？").arg(title),QMessageBox::Yes|QMessageBox::Cancel,this);
             box.setObjectName("workspaceCloseTransaction");
             box.button(QMessageBox::Yes)->setText("回滚并关闭");box.setDefaultButton(QMessageBox::Cancel);
             if(box.exec()!=QMessageBox::Yes)return false;
@@ -91,7 +91,7 @@ bool MainWindow::prepareWorkspaceClose(WorkspacePane* pane,bool transactionConfi
         return diagram->prepareClose();
     } else if(auto* source=dynamic_cast<SourcePane*>(pane);source && source->debugging()) {
         tabs_->setCurrentWidget(pane);source->debugger->stop();
-        navidog::ui::MessageDialog::information(this,"正在停止调试","正在终止调试并释放目标会话。待调试状态显示已停止后可关闭标签；普通查询结果会保留。");return false;
+        quesail::ui::MessageDialog::information(this,"正在停止调试","正在终止调试并释放目标会话。待调试状态显示已停止后可关闭标签；普通查询结果会保留。");return false;
     } else if (auto *split = dynamic_cast<PackageSplitPane *>(pane); split && split->dirty()) {
         tabs_->setCurrentWidget(pane);
         const auto parts = split->spec->dirty() && split->body->dirty() ? "包头和包体" :
@@ -143,10 +143,10 @@ void MainWindow::closeWorkspacePanes(const QVector<QPointer<WorkspacePane>>& tar
         const bool sourceWrite = sourcePane_ && sourceWorkspace(sourcePane_) == ptr && sourcePane_->saving;
         if(service_.busy() && (tableOperation || dataWrite || sourceWrite)) {
             tabs_->setCurrentWidget(ptr);
-            navidog::ui::MessageDialog::information(this,"标签正在处理数据","此标签正在读取或保存数据库对象。请等待操作完成，或先使用该页的停止按钮，再关闭标签。");return;
+            quesail::ui::MessageDialog::information(this,"标签正在处理数据","此标签正在读取或保存数据库对象。请等待操作完成，或先使用该页的停止按钮，再关闭标签。");return;
         }
         if(auto* query=dynamic_cast<QueryPane*>(ptr.data());query && query->executing && !transactionConfirmed) {
-            navidog::ui::MessageDialog box(QMessageBox::Warning,"停止查询并关闭","此查询仍在执行。停止并关闭会话可能回滚未提交事务，已经提交的修改不会撤销。是否停止并关闭？",QMessageBox::Yes|QMessageBox::Cancel,this);
+            quesail::ui::MessageDialog box(QMessageBox::Warning,"停止查询并关闭","此查询仍在执行。停止并关闭会话可能回滚未提交事务，已经提交的修改不会撤销。是否停止并关闭？",QMessageBox::Yes|QMessageBox::Cancel,this);
             box.setObjectName("workspaceStopAndClose");box.button(QMessageBox::Yes)->setText("停止并关闭");box.setDefaultButton(QMessageBox::Cancel);
             if(box.exec()!=QMessageBox::Yes)return;
             transactionConfirmed=true;
@@ -208,7 +208,7 @@ bool MainWindow::confirmConnectionTabClosure(const QString& id) {
     }
     const auto summary = QString("此连接还有 %1 个打开的标签。关闭时会确认未保存修改，未提交的查询事务会回滚。%2")
         .arg(targets.size()).arg(running ? "正在运行的查询会先停止。" : "");
-    navidog::ui::Dialog dialog(this);
+    quesail::ui::Dialog dialog(this);
     dialog.setObjectName("connectionCloseTabsPrompt");
     dialog.setWindowTitle("编辑连接前关闭标签");
     auto* layout = new QVBoxLayout(&dialog);

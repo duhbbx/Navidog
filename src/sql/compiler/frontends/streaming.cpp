@@ -1,6 +1,6 @@
 #include "frontends.hpp"
 
-namespace navidog::sql::compiler {
+namespace quesail::sql::compiler {
 bool RisingWaveParser::customAliasBoundary() const {
   return at("EMIT") && at("ON", 1);
 }
@@ -77,4 +77,4 @@ void MaterializeParser::materializedViewOptions(DdlSyntax &ddl) {
 void MaterializeParser::materializedViewQueryTail(DdlSyntax &) {
   if (at("WITH")) fail("Materialize does not support WITH DATA on materialized views");
 }
-} // namespace navidog::sql::compiler
+} // namespace quesail::sql::compiler

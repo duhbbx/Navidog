@@ -1,5 +1,5 @@
-#include "navidog/sql/optimizer/rel_metadata.hpp"
-#include "navidog/sql/compiler/operator_catalog.hpp"
+#include "quesail/sql/optimizer/rel_metadata.hpp"
+#include "quesail/sql/compiler/operator_catalog.hpp"
 #include "optimizer_internal.hpp"
 #include <algorithm>
 #include <array>
@@ -9,7 +9,7 @@
 #include <tuple>
 #include <utility>
 
-namespace navidog::sql::optimizer {
+namespace quesail::sql::optimizer {
 namespace {
 using Count=std::uint64_t;
 bool equal(const ColumnRef &a,const ColumnRef &b) {
@@ -1738,4 +1738,4 @@ MetadataStatus RelMetadataQuery::status() const{return d->state;}
 const std::string &RelMetadataQuery::message() const{return d->error;}
 std::size_t RelMetadataQuery::accountedBytes() const{return d->bytes;}
 void RelMetadataQuery::clear(){d->cache.clear();d->active.clear();d->lineageCache.clear();d->lineageActive.clear();d->bytes=0;d->expressionVisits=0;d->lineageExpressionVisits=0;d->state=MetadataStatus::Ready;d->error.clear();}
-} // namespace navidog::sql::optimizer
+} // namespace quesail::sql::optimizer

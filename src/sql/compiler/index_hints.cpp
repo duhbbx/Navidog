@@ -4,7 +4,7 @@
 #include <iterator>
 #include <limits>
 
-namespace navidog::sql::compiler {
+namespace quesail::sql::compiler {
 bool Parser::tableIndexHintAhead() const {
   if (context_.dialect == Dialect::SQLite)
     return at("INDEXED") || (at("NOT") && at("INDEXED", 1));

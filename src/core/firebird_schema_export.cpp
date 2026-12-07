@@ -1,8 +1,8 @@
-#include "navidog/firebird_schema_export.hpp"
-#include "navidog/ssh_tunnel.hpp"
-#include "navidog/result_export.hpp"
-#include "navidog/table_design.hpp"
-#include "navidog/sql.hpp"
+#include "quesail/firebird_schema_export.hpp"
+#include "quesail/ssh_tunnel.hpp"
+#include "quesail/result_export.hpp"
+#include "quesail/table_design.hpp"
+#include "quesail/sql.hpp"
 
 #include <QCoreApplication>
 #include <QDir>
@@ -14,7 +14,7 @@
 #include <algorithm>
 #include <limits>
 
-namespace navidog {
+namespace quesail {
 namespace {
 constexpr qint64 maxScriptBytes = 64 * 1024 * 1024;
 
@@ -250,16 +250,16 @@ QString exportFirebirdSchemaSql(const ConnectionProfile& profile, const CatalogN
         script.replace(header.capturedStart(), header.capturedLength(), header.captured(1));
         if (!profile.password.isEmpty() && script.contains(profile.password))
             fail("SQL 转储包含与连接密码相同的文字，文件未保存。");
-        QTemporaryFile staging(QFileInfo(destination).absolutePath() + "/.navidog-schema-XXXXXX");
+        QTemporaryFile staging(QFileInfo(destination).absolutePath() + "/.quesail-schema-XXXXXX");
         if (!staging.open()) fail(staging.errorString());
         staging.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner);
         const auto data=script.toUtf8();
         if (!withData) {
-            writeExport(staging,"-- Navidog Firebird 结构导出\n-- 请使用 Firebird isql -ch UTF8 在准备好的目标数据库中执行。\n\n");
+            writeExport(staging,"-- Quesail Firebird 结构导出\n-- 请使用 Firebird isql -ch UTF8 在准备好的目标数据库中执行。\n\n");
             writeExport(staging,data);
         } else {
             const auto offset=firebirdDataInsertOffset(data);
-            writeExport(staging,"-- Navidog Firebird 结构与持久表数据\n-- 请使用 Firebird isql -ch UTF8 在空的目标数据库中执行。\n\n");
+            writeExport(staging,"-- Quesail Firebird 结构与持久表数据\n-- 请使用 Firebird isql -ch UTF8 在空的目标数据库中执行。\n\n");
             writeExport(staging,offset<0?data:data.left(offset));
             writeExport(staging,"\n-- 持久表数据在外键和触发器生效前写入。\n");
             auto storage=profile;

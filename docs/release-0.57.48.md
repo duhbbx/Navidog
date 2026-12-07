@@ -1,4 +1,4 @@
-# Navidog 0.57.48
+# Quesail 0.57.48
 
 - GreatSQL supports native database and InnoDB table operations, cached result editing, bound routine calls, event scheduling, and account and role management.
 - Supported versions can enable and disable triggers with native SQL. Routine and active-trigger edits use native replacement where available.

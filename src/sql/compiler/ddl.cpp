@@ -1,5 +1,5 @@
 #include "parser.hpp"
-#include "navidog/sql/compiler/dialect_features.hpp"
+#include "quesail/sql/compiler/dialect_features.hpp"
 #include "sqlserver_syntax.hpp"
 #include "tidb_index.hpp"
 #include <limits>
@@ -7,7 +7,7 @@
 #include <charconv>
 #include <unordered_set>
 
-namespace navidog::sql::compiler {
+namespace quesail::sql::compiler {
 NameCompletionKind ddlNameCompletionKind(ObjectKind kind) {
   switch (kind) {
   case ObjectKind::Table: return NameCompletionKind::Table;
@@ -2983,4 +2983,4 @@ Statement Parser::ddl() {
   s.ddl = std::move(d);
   return s;
 }
-} // namespace navidog::sql::compiler
+} // namespace quesail::sql::compiler

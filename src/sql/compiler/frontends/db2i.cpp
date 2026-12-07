@@ -4,7 +4,7 @@
 #include <algorithm>
 #include <map>
 
-namespace navidog::sql::compiler {
+namespace quesail::sql::compiler {
 namespace {
 
 bool ordinaryInitial(unsigned char ch) {
@@ -148,4 +148,4 @@ void validateDb2iNames(Compilation &c, const DdlSyntax &syntax, const ModelDdl &
       check(*action.column->db2iSystemColumn, "system column name", true);
 }
 
-} // namespace navidog::sql::compiler
+} // namespace quesail::sql::compiler

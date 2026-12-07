@@ -1,4 +1,4 @@
-# Navidog 0.57.24
+# Quesail 0.57.24
 
 - Add routine navigation, definition editing, creation, deletion, parameters and properties for MogDB, IvorySQL, PolarDB-X Standard, GBase 8s, XuguDB, HyperSQL and Derby, with an Informix SPL adapter covered by metadata contracts.
 - Add tenant-wide Databend SQL lambda and stored procedure workflows. Preserve procedure signatures, access grants, ownership and tags when replacing definitions; preserve quoted catalog keys and code-string bodies.

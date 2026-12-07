@@ -1,10 +1,10 @@
 #include "sqlserver_alter_index.hpp"
 #include "mysql_online_ddl.hpp"
 #include "postgres_namespace.hpp"
-#include "navidog/sql/compiler/compiler.hpp"
+#include "quesail/sql/compiler/compiler.hpp"
 #include <iomanip>
 #include <ostream>
-namespace navidog::sql::compiler {
+namespace quesail::sql::compiler {
 namespace {
 class DdlJson {
   std::ostream &out;
@@ -4034,9 +4034,9 @@ void dumpDdl(std::ostream &out, const Compilation &c, const ModelDdl &ddl) {
   DdlJson writer(out, c);
   writer.ddl(ddl);
 }
-} // namespace navidog::sql::compiler
+} // namespace quesail::sql::compiler
 
-namespace navidog::sql::compiler {
+namespace quesail::sql::compiler {
 void dumpTypeSpec(std::ostream &out,const Compilation &c,const BasicTypeSpec<QualifiedName> &type) {DdlJson(out,c).type(type);}
 void dumpTypeSpec(std::ostream &out,const Compilation &c,const BasicTypeSpec<std::vector<std::string>> &type) {DdlJson(out,c).type(type);}
 }

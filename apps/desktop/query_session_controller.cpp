@@ -1,13 +1,13 @@
-#include "navidog/database_sql.hpp"
-#include "navidog/kylin_catalog.hpp"
-#include "navidog/kyuubi_backend.hpp"
-#include "navidog/spark_catalog.hpp"
+#include "quesail/database_sql.hpp"
+#include "quesail/kylin_catalog.hpp"
+#include "quesail/kyuubi_backend.hpp"
+#include "quesail/spark_catalog.hpp"
 #include "query_session_controller.hpp"
 #include "connection_controller.hpp"
 #include "query_pane.hpp"
 #include "query_parameter_dialog.hpp"
-#include "navidog/operation_timing.hpp"
-#include "navidog/query_service.hpp"
+#include "quesail/operation_timing.hpp"
+#include "quesail/query_service.hpp"
 
 #include "message_dialog.hpp"
 #include <QRunnable>
@@ -20,37 +20,37 @@
 namespace {
 const auto localResultSessionPrefix = QStringLiteral("local-result:");
 
-navidog::ImpactQueryTrace previewMessages(QPointer<QueryPane> pane, bool live) {
-    return [pane, live](int index, navidog::ImpactQueryKind kind, const QString& sql) {
+quesail::ImpactQueryTrace previewMessages(QPointer<QueryPane> pane, bool live) {
+    return [pane, live](int index, quesail::ImpactQueryKind kind, const QString& sql) {
         if (!pane) return;
         pane->messages->appendSql(QString("%1 · 第 %2 条 · %3")
             .arg(live ? "编辑时预查" : "执行前预查").arg(index + 1)
-            .arg(kind == navidog::ImpactQueryKind::MatchingRows ? "匹配行数" : "目标总行数"), sql);
+            .arg(kind == quesail::ImpactQueryKind::MatchingRows ? "匹配行数" : "目标总行数"), sql);
     };
 }
 }
 
 QuerySessionController::QuerySessionController(
-    navidog::QueryService &service, ConnectionController &connections,
-    const QVector<navidog::ConnectionProfile> &profiles, QTabWidget &tabs,
-    WorkspaceAccess workspace, const navidog::QuerySafetyPolicy& safetyPolicy, QWidget *owner)
+    quesail::QueryService &service, ConnectionController &connections,
+    const QVector<quesail::ConnectionProfile> &profiles, QTabWidget &tabs,
+    WorkspaceAccess workspace, const quesail::QuerySafetyPolicy& safetyPolicy, QWidget *owner)
     : QObject(owner), service_(service), connections_(connections), profiles_(profiles),
       tabs_(tabs), workspace_(std::move(workspace)), owner_(owner), safetyPolicy_(safetyPolicy), safety_(this) {
     parameterChecks_.setMaxThreadCount(2);
     liveSafetyTimer_.setSingleShot(true);
     connect(&liveSafetyTimer_, &QTimer::timeout, this, &QuerySessionController::checkLiveSafety);
     connect(&tabs_, &QTabWidget::currentChanged, this, &QuerySessionController::refreshLiveSafety);
-    connect(&service_, &navidog::QueryService::previewReady, this,
-            [this](const QString &sessionId, const navidog::QueryResult &batch) {
+    connect(&service_, &quesail::QueryService::previewReady, this,
+            [this](const QString &sessionId, const quesail::QueryResult &batch) {
         const auto request = pending_.constFind(sessionId);
         if (request == pending_.cend() || !request->pane || request->pane->sessionId != sessionId)
             return;
         const bool first = !request->pane->hasQueryPreview();
         request->pane->showQueryPreview(batch);
         if (first)
-            navidog::recordOperationTiming(navidog::TimedOperation::QueryFirstRows, request->submitted.elapsed());
+            quesail::recordOperationTiming(quesail::TimedOperation::QueryFirstRows, request->submitted.elapsed());
     });
-    connect(&service_, &navidog::QueryService::completed,
+    connect(&service_, &quesail::QueryService::completed,
             this, &QuerySessionController::complete);
 }
 
@@ -59,7 +59,7 @@ QuerySessionController::~QuerySessionController() {
     for (const auto& stop : safetyReviews_) stop->store(true);
 }
 
-const navidog::ConnectionProfile *QuerySessionController::profileFor(const QString &id) const {
+const quesail::ConnectionProfile *QuerySessionController::profileFor(const QString &id) const {
     const auto found = std::find_if(profiles_.cbegin(), profiles_.cend(),
         [&](const auto &profile) { return profile.id == id; });
     return found == profiles_.cend() ? nullptr : &*found;
@@ -90,7 +90,7 @@ void QuerySessionController::bind(QueryPane &pane) {
         }
     });
     connect(&pane, &QueryPane::transactionRequested, this,
-            [this, &pane](navidog::TransactionAction action) { submit(pane, {}, Mode::Run, -1, action); });
+            [this, &pane](quesail::TransactionAction action) { submit(pane, {}, Mode::Run, -1, action); });
     connect(&pane, &QueryPane::explainRequested, this,
             [this, &pane](const QString &sql, int begin) { submit(pane, sql, Mode::Explain, begin); });
     connect(&pane, &QueryPane::stopRequested, this, [this, &pane] {
@@ -112,12 +112,12 @@ void QuerySessionController::runEditor(QueryPane &pane) {
 }
 
 void QuerySessionController::analyzeEditor(QueryPane &pane) {
-    if (pane.kind == navidog::WorkspaceTabKind::Query && pane.allowSqlAction())
+    if (pane.kind == quesail::WorkspaceTabKind::Query && pane.allowSqlAction())
         submit(pane, pane.editor->selectedSqlOrAll(), Mode::Analyze);
 }
 
 void QuerySessionController::submit(QueryPane &pane, const QString &sql, Mode mode, int documentStart,
-                                    navidog::TransactionAction action) {
+                                    quesail::TransactionAction action) {
     if (pane.executing || safetyReviews_.contains(&pane) || pane.property("bindingQueryParameters").toBool()) {
         emit statusChanged("此标签正在准备或执行查询");
         return;
@@ -128,9 +128,9 @@ void QuerySessionController::submit(QueryPane &pane, const QString &sql, Mode mo
         source = {document, document->revision(), documentStart, int(sql.size())};
     }
     const auto* profile = profileFor(pane.profileId);
-    const bool templates = profile && navidog::isMySqlFamily(profile->driver) && sql.contains("{{");
-    if (!profile || (mode == Mode::Analyze && !templates) || action != navidog::TransactionAction::None ||
-        (!templates && !navidog::mayHaveQueryParameters(profile->driver, sql)) || workspace_.closingTabs() ||
+    const bool templates = profile && quesail::isMySqlFamily(profile->driver) && sql.contains("{{");
+    if (!profile || (mode == Mode::Analyze && !templates) || action != quesail::TransactionAction::None ||
+        (!templates && !quesail::mayHaveQueryParameters(profile->driver, sql)) || workspace_.closingTabs() ||
         pane.property("closingWorkspace").toBool() || service_.operationBusy()) {
         dispatch(pane, sql, mode, action, source);
         return;
@@ -141,22 +141,22 @@ void QuerySessionController::submit(QueryPane &pane, const QString &sql, Mode mo
     const auto schema = pane.schema;
     const auto kind = profile->driver;
     const auto catalogDatabase = database.isEmpty() ? profile->database : database;
-    const auto lexicalDialect = navidog::connectionScriptDialect(*profile);
-    auto metadata = workspace_.metadata ? workspace_.metadata(*profile, pane) : navidog::MetadataSnapshotPtr{};
+    const auto lexicalDialect = quesail::connectionScriptDialect(*profile);
+    auto metadata = workspace_.metadata ? workspace_.metadata(*profile, pane) : quesail::MetadataSnapshotPtr{};
     const QPointer<QueryPane> guarded(&pane);
     pane.setProperty("bindingQueryParameters", true);
     emit statusChanged(templates ? "正在展开片段并检查 SQL 参数…" : "正在检查 SQL 参数…");
     const auto expand = workspace_.expandSnippets;
     parameterChecks_.start(QRunnable::create([this, guarded, inputSql = sql, expand, templates, id, session, database, schema,
                                               kind, catalogDatabase, metadata, lexicalDialect, mode, action, source] {
-        navidog::QueryParameterPlan plan;
+        quesail::QueryParameterPlan plan;
         QString sql = inputSql;
         auto resolvedSource = source;
         QString error;
         try {
             if (templates && expand) sql = expand(id,catalogDatabase,inputSql);
-            plan = navidog::inspectQueryParameters(kind, sql, catalogDatabase, schema, metadata, lexicalDialect);
-            if (templates) sql = navidog::nativeQueryParameterSql(kind,sql,plan);
+            plan = quesail::inspectQueryParameters(kind, sql, catalogDatabase, schema, metadata, lexicalDialect);
+            if (templates) sql = quesail::nativeQueryParameterSql(kind,sql,plan);
             if (sql != inputSql) resolvedSource = {}; // Expanded offsets do not map directly to the editor.
         } catch (const std::exception& failure) {
             error = QString::fromUtf8(failure.what());
@@ -183,13 +183,13 @@ void QuerySessionController::submit(QueryPane &pane, const QString &sql, Mode mo
                 emit errorOccurred("无法准备 SQL 模板与参数", error);
                 return;
             }
-            QVector<navidog::BoundQueryStatement> bindings;
+            QVector<quesail::BoundQueryStatement> bindings;
             if (!plan.parameters.isEmpty()) {
                 if (mode == Mode::Explain && plan.statements.size() != 1) {
                     emit errorOccurred("无法查看执行计划", "请选择一条语句再查看执行计划");
                     return;
                 }
-                const auto values = navidog::ui::promptQueryParameters(owner_, plan.parameters);
+                const auto values = quesail::ui::promptQueryParameters(owner_, plan.parameters);
                 if (!values) {
                     emit statusChanged("已取消 SQL 执行");
                     return;
@@ -199,7 +199,7 @@ void QuerySessionController::submit(QueryPane &pane, const QString &sql, Mode mo
                     return;
                 }
                 try {
-                    bindings = navidog::bindQueryParameters(plan, *values);
+                    bindings = quesail::bindQueryParameters(plan, *values);
                 } catch (const std::exception& failure) {
                     emit errorOccurred("无法绑定 SQL 参数", QString::fromUtf8(failure.what()));
                     return;
@@ -211,9 +211,9 @@ void QuerySessionController::submit(QueryPane &pane, const QString &sql, Mode mo
 }
 
 void QuerySessionController::dispatch(QueryPane &pane, const QString &sql, Mode mode,
-                                      navidog::TransactionAction action,
+                                      quesail::TransactionAction action,
                                       const QueryMessageSource& source,
-                                      QVector<navidog::BoundQueryStatement> bindings) {
+                                      QVector<quesail::BoundQueryStatement> bindings) {
     if (workspace_.closingTabs() || pane.property("closingWorkspace").toBool()) {
         emit statusChanged("正在处理标签关闭，请稍后执行");
         return;
@@ -250,21 +250,21 @@ void QuerySessionController::dispatch(QueryPane &pane, const QString &sql, Mode 
             return;
         }
     }
-    if (target.driver==navidog::DatabaseKind::SparkSql ||
-        (navidog::canUseSparkObjectDialect(target) && !pane.database.isEmpty()))
-        target=navidog::scopeSparkCatalog(std::move(target),pane.database);
-    else if (target.driver==navidog::DatabaseKind::Kylin) {
-        try { target=navidog::scopeKylinProject(target,pane.database); }
+    if (target.driver==quesail::DatabaseKind::SparkSql ||
+        (quesail::canUseSparkObjectDialect(target) && !pane.database.isEmpty()))
+        target=quesail::scopeSparkCatalog(std::move(target),pane.database);
+    else if (target.driver==quesail::DatabaseKind::Kylin) {
+        try { target=quesail::scopeKylinProject(target,pane.database); }
         catch (const std::exception& error) {
             emit statusChanged(QString::fromUtf8(error.what()));
             return;
         }
-    } else if (target.driver!=navidog::DatabaseKind::Kyuubi && target.driver!=navidog::DatabaseKind::BigQuery && !pane.database.isEmpty() && !navidog::isFileDatabase(target.driver) &&
-        !navidog::usesOracleSql(target.driver))
+    } else if (target.driver!=quesail::DatabaseKind::Kyuubi && target.driver!=quesail::DatabaseKind::BigQuery && !pane.database.isEmpty() && !quesail::isFileDatabase(target.driver) &&
+        !quesail::usesOracleSql(target.driver))
         target.database = pane.database;
-    navidog::QueryLimits limits;
+    quesail::QueryLimits limits;
     limits.maxRows = pane.limit->currentData().toInt();
-    navidog::QueryExecutionOptions options;
+    quesail::QueryExecutionOptions options;
     options.sessionId = pane.sessionId;
     options.autoCommit = pane.autoCommit->isChecked();
     options.transaction = action;
@@ -273,19 +273,19 @@ void QuerySessionController::dispatch(QueryPane &pane, const QString &sql, Mode 
     options.schema = pane.schema;
     options.bindings = std::move(bindings);
     options.traceStatements = mode == Mode::Run;
-    options.trackResultSource = pane.kind == navidog::WorkspaceTabKind::Query &&
+    options.trackResultSource = pane.kind == quesail::WorkspaceTabKind::Query &&
         !pane.sessionContextChanged && !target.readOnly;
     if (const auto redisKey = pane.property("redisPreviewKey"); redisKey.isValid())
         options.redisKey = QByteArray::fromBase64(redisKey.toString().toLatin1());
-    if (mode == Mode::Run && action == navidog::TransactionAction::None && safetyPolicy_.enabled &&
-        navidog::mightNeedQuerySafety(target.driver, sql)) {
+    if (mode == Mode::Run && action == quesail::TransactionAction::None && safetyPolicy_.enabled &&
+        quesail::mightNeedQuerySafety(target.driver, sql)) {
         if (liveSafetyCancel_) liveSafetyCancel_->store(true);
-        const auto stop = navidog::cancellation();
+        const auto stop = quesail::cancellation();
         const auto policy = safetyPolicy_;
         const auto revision = pane.editor->document()->revision();
         const auto scopeDatabase = pane.database;
         const bool measure = policy.previewBeforeRun && !pane.hasActiveTransaction() &&
-            !pane.sessionContextChanged && pane.transactionState != navidog::TransactionState::Unknown;
+            !pane.sessionContextChanged && pane.transactionState != quesail::TransactionState::Unknown;
         safetyReviews_.insert(&pane, stop);
         pane.setSafetyReviewPending(true);
         emit statusChanged("正在检查写入风险…");
@@ -332,8 +332,8 @@ void QuerySessionController::dispatch(QueryPane &pane, const QString &sql, Mode 
     execute(pane, target, sql, limits, options, source);
 }
 
-void QuerySessionController::execute(QueryPane &pane, const navidog::ConnectionProfile& target,
-        const QString& sql, navidog::QueryLimits limits, const navidog::QueryExecutionOptions& options,
+void QuerySessionController::execute(QueryPane &pane, const quesail::ConnectionProfile& target,
+        const QString& sql, quesail::QueryLimits limits, const quesail::QueryExecutionOptions& options,
         const QueryMessageSource& source) {
     if (!service_.run(target, sql, limits, options)) {
         emit statusChanged("最多同时执行 4 个查询、保留 16 个查询会话；请等待执行完成或关闭不用的查询会话后重试");
@@ -360,28 +360,28 @@ void QuerySessionController::refreshLiveSafety() {
 
 void QuerySessionController::checkLiveSafety() {
     auto *pane = qobject_cast<QueryPane*>(tabs_.currentWidget());
-    if (!pane || pane->kind != navidog::WorkspaceTabKind::Query ||
+    if (!pane || pane->kind != quesail::WorkspaceTabKind::Query ||
         pane->executing || safetyReviews_.contains(pane) || !pane->scriptReady() ||
         pane->hasActiveTransaction() || pane->sessionContextChanged ||
-        pane->transactionState == navidog::TransactionState::Unknown || pane->editor->largeDocument() ||
+        pane->transactionState == quesail::TransactionState::Unknown || pane->editor->largeDocument() ||
         pane->editor->document()->characterCount() > 64 * 1024 || !service_.isConnected(pane->profileId)) return;
     const auto *profile = profileFor(pane->profileId);
     if (!profile) return;
     auto target = *profile; // Only reuse available credentials; never prompt during typing.
-    if (target.driver != navidog::DatabaseKind::SQLite && target.password.isEmpty() &&
-        target.credentialSource != navidog::CredentialSource::Passwordless &&
+    if (target.driver != quesail::DatabaseKind::SQLite && target.password.isEmpty() &&
+        target.credentialSource != quesail::CredentialSource::Passwordless &&
         !target.oracle.externalAuthentication) return;
     const auto database = pane->database;
     const auto schema = pane->schema;
-    if (!database.isEmpty() && !navidog::isFileDatabase(target.driver) && !navidog::usesOracleSql(target.driver))
+    if (!database.isEmpty() && !quesail::isFileDatabase(target.driver) && !quesail::usesOracleSql(target.driver))
         target.database = database;
     int begin = 0;
     QString sql;
     try { sql = pane->statementAtCursor(&begin); }
     catch (const std::exception&) { return; }
-    if (navidog::isMySqlFamily(target.driver) && sql.contains("{{")) return;
-    if (!navidog::mightNeedQuerySafety(target.driver, sql)) return;
-    const auto stop = liveSafetyCancel_ = navidog::cancellation();
+    if (quesail::isMySqlFamily(target.driver) && sql.contains("{{")) return;
+    if (!quesail::mightNeedQuerySafety(target.driver, sql)) return;
+    const auto stop = liveSafetyCancel_ = quesail::cancellation();
     const auto session = pane->sessionId;
     const auto revision = pane->editor->document()->revision();
     const auto policy = safetyPolicy_;
@@ -401,9 +401,9 @@ void QuerySessionController::checkLiveSafety() {
         }, previewMessages(guarded, true));
 }
 
-bool QuerySessionController::runWithInlineErrors(const navidog::ConnectionProfile &profile, const QString &sql,
-                                                 navidog::QueryLimits limits,
-                                                 const navidog::QueryExecutionOptions &options) {
+bool QuerySessionController::runWithInlineErrors(const quesail::ConnectionProfile &profile, const QString &sql,
+                                                 quesail::QueryLimits limits,
+                                                 const quesail::QueryExecutionOptions &options) {
     if (!service_.run(profile, sql, limits, options))
         return false;
     inlineErrorSessions_.insert(options.sessionId);
@@ -414,13 +414,13 @@ QString QuerySessionController::createLocalResultSessionId() {
     return localResultSessionPrefix + QUuid::createUuid().toString(QUuid::Id128);
 }
 
-void QuerySessionController::complete(const navidog::QueryOutcome &outcome) {
+void QuerySessionController::complete(const quesail::QueryOutcome &outcome) {
     if (outcome.sessionId.startsWith(localResultSessionPrefix)) {
         if (!outcome.serverVersion.isEmpty())
             emit serverInfoReceived(outcome.profileId, outcome.serverVersion, outcome.detectedVersion);
         return;
     }
-    const navidog::OperationTimer timing(navidog::TimedOperation::ApplyQueryResults);
+    const quesail::OperationTimer timing(quesail::TimedOperation::ApplyQueryResults);
     const auto request = pending_.take(outcome.sessionId);
     const bool inlineError = inlineErrorSessions_.remove(outcome.sessionId);
     const auto &result = outcome.result;
@@ -429,14 +429,14 @@ void QuerySessionController::complete(const navidog::QueryOutcome &outcome) {
         emit serverInfoReceived(outcome.profileId, outcome.serverVersion, outcome.detectedVersion);
     if (request.pane && request.pane->sessionId == outcome.sessionId) {
         const auto *profile = !outcome.analyzedOnly &&
-                              outcome.transactionAction == navidog::TransactionAction::None
+                              outcome.transactionAction == quesail::TransactionAction::None
                                   ? profileFor(outcome.profileId) : nullptr;
         const bool hasPreview = request.pane->hasQueryPreview();
         request.pane->applyOutcome(outcome, message, profile, request.source);
         if (!hasPreview && request.submitted.isValid() && !result.cancelled && result.error.isEmpty()) {
             for (const auto &part : outcome.results)
                 if (!part.rows.isEmpty()) {
-                    navidog::recordOperationTiming(navidog::TimedOperation::QueryFirstRows, request.submitted.elapsed());
+                    quesail::recordOperationTiming(quesail::TimedOperation::QueryFirstRows, request.submitted.elapsed());
                     break;
                 }
         }
@@ -491,8 +491,8 @@ void QuerySessionController::cancel(QueryPane &pane) {
 
 bool QuerySessionController::release(QueryPane &pane, bool confirm) {
     if (confirm && (pane.hasActiveTransaction() ||
-                    pane.transactionState == navidog::TransactionState::Unknown) &&
-        navidog::ui::MessageDialog::question(owner_, "关闭查询会话",
+                    pane.transactionState == quesail::TransactionState::Unknown) &&
+        quesail::ui::MessageDialog::question(owner_, "关闭查询会话",
                               "此标签的未提交事务将回滚。继续关闭会话？",
                               QMessageBox::Yes | QMessageBox::Cancel,
                               QMessageBox::Cancel) != QMessageBox::Yes)

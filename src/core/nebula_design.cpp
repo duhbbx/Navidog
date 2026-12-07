@@ -1,9 +1,9 @@
-#include "navidog/nebula_design.hpp"
+#include "quesail/nebula_design.hpp"
 
 #include <QRegularExpression>
 #include <stdexcept>
 
-namespace navidog {
+namespace quesail {
 namespace {
 [[noreturn]] void fail(const QString& message) { throw std::runtime_error(message.toStdString()); }
 

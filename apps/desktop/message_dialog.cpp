@@ -7,7 +7,7 @@
 #include <QScreen>
 #include <QScrollArea>
 
-namespace navidog::ui {
+namespace quesail::ui {
 namespace {
 
 QString buttonLabel(QMessageBox::StandardButton button) {
@@ -270,4 +270,4 @@ void MessageDialog::setVisible(bool visible) {
     QDialog::setVisible(true);
 }
 
-} // namespace navidog::ui
+} // namespace quesail::ui

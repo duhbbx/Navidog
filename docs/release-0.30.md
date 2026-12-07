@@ -1,4 +1,4 @@
-# Navidog 0.30：统一设置与窗口函数诊断
+# Quesail 0.30：统一设置与窗口函数诊断
 
 全局“设置”弹窗整合常规、SQL 编辑器、查询与结果、SQL 格式化、元数据五类。左侧为设置分类，右侧显示对应表单；SQL 格式化只是其中一类，右侧页签细分基本样式、列表、间距和函数 / 存储过程。入口是应用菜单（macOS）/ 工具菜单“设置…”，以及查询和定义编辑页的“设置”。后两者打开同一个窗口并定位 SQL 格式化。
 
@@ -14,6 +14,6 @@ MySQL 的 ON CONFLICT / EXCLUDED 现在定位为本地方言错误，红色波�
 
 参考：[MySQL 窗口语法](https://dev.mysql.com/doc/refman/8.4/en/window-functions-usage.html)、[MySQL INSERT SELECT](https://dev.mysql.com/doc/refman/8.4/en/insert-select.html)、[MySQL 重复键更新](https://dev.mysql.com/doc/refman/8.4/en/insert-on-duplicate.html)、[PostgreSQL INSERT / ON CONFLICT](https://www.postgresql.org/docs/current/sql-insert.html)。
 
-安装验收：已替换 `/Applications/Navidog.app` 为 0.30.0，单进程运行。全局快捷键 Cmd+, 打开设置的“常规”，编辑器“设置”进入同一个窗口的“SQL 格式化”，右侧复杂对象页签切换通过。独立本地解析测试确认第一条为 ON CONFLICT 方言错误，第二条内联窗口 CTE 为 syntaxValid=true；未执行 SQL、未连接业务库。测试标签已关闭，保存的原有 12 个标签 / 草稿以及连接配置与安装前备份逐字节一致。
+安装验收：已替换 `/Applications/Quesail.app` 为 0.30.0，单进程运行。全局快捷键 Cmd+, 打开设置的“常规”，编辑器“设置”进入同一个窗口的“SQL 格式化”，右侧复杂对象页签切换通过。独立本地解析测试确认第一条为 ON CONFLICT 方言错误，第二条内联窗口 CTE 为 syntaxValid=true；未执行 SQL、未连接业务库。测试标签已关闭，保存的原有 12 个标签 / 草稿以及连接配置与安装前备份逐字节一致。
 
 最终 7 套 CTest 通过（含隔离 PG / MySQL；MariaDB / Oracle 未启用真实实例的部分自动跳过）。独立编译器 30 组测试，CLT 21 ASan / UBSan 通过。Win7 SQLite 包交叉构建完成，10 个 PE 依赖审计通过；0.30 Win7 客户机运行验证未完成。安装前旧版 0.29 存在一次 Qt macOS accessibilitySelectedChildren 崩溃记录，当前原生验收未复现；不宣称本轮修复该底层问题。

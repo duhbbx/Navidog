@@ -4,7 +4,7 @@
 #include <set>
 #include <tuple>
 
-namespace navidog::sql::compiler {
+namespace quesail::sql::compiler {
 void Parser::clickHouseOrderFill(OrderItem &order) {
   const auto offer = [&](std::string_view keyword) {
     if (nameCompletionProbe_ && current().range.begin == nameCompletionProbe_->offset) {
@@ -196,4 +196,4 @@ void validateClickHouseFill(Compilation &compilation, const ModelStatement &quer
       error(item.target, "cannot interpolate a sort key that uses WITH FILL");
   }
 }
-} // namespace navidog::sql::compiler
+} // namespace quesail::sql::compiler

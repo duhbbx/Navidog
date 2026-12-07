@@ -1,6 +1,6 @@
 #include "ignite3_accounts.hpp"
 #include "server_accounts_internal.hpp"
-#include "navidog/ssh_tunnel.hpp"
+#include "quesail/ssh_tunnel.hpp"
 #include "../drivers/http_json.hpp"
 #include <QHostAddress>
 #include <QJsonDocument>
@@ -9,7 +9,7 @@
 #include <algorithm>
 #include <tuple>
 
-namespace navidog {
+namespace quesail {
 namespace {
 using A=AccountAction;
 using accounts::fail;

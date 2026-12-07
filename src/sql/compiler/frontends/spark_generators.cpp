@@ -4,7 +4,7 @@
 #include <charconv>
 #include <limits>
 
-namespace navidog::sql::compiler {
+namespace quesail::sql::compiler {
 namespace {
 using Generator = SparkGeneratorKind;
 
@@ -463,4 +463,4 @@ std::optional<SqlType> sparkConstructedType(const ModelStatement &query, const M
   return result;
 }
 
-} // namespace navidog::sql::compiler
+} // namespace quesail::sql::compiler

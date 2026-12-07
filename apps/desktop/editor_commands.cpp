@@ -23,7 +23,7 @@ void SqlEditor::transformLines(int operation){
         last = last.previous();
     const int start = first.position(), end = last.position() + last.length() - 1;
     if (end - start > 4 * 1024 * 1024) {
-        navidog::ui::MessageDialog::information(this, "SQL 编辑", "请缩小需要调整的行范围。");
+        quesail::ui::MessageDialog::information(this, "SQL 编辑", "请缩小需要调整的行范围。");
         return;
     }
     QTextCursor range(first);
@@ -55,7 +55,7 @@ void SqlEditor::transformLines(int operation){
     if (replacement == original)
         return;
     if (replacement.toUtf8().size() > 4 * 1024 * 1024) {
-        navidog::ui::MessageDialog::information(this, "SQL 编辑", "请缩小需要调整的行范围。");
+        quesail::ui::MessageDialog::information(this, "SQL 编辑", "请缩小需要调整的行范围。");
         return;
     }
     const bool selection=cursor.hasSelection(),backward=cursor.position()<cursor.anchor();

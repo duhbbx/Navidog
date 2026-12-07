@@ -1,4 +1,4 @@
-# Navidog 0.54.60
+# Quesail 0.54.60
 
 ## Oracle package-body syntax and completion
 

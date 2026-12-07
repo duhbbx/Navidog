@@ -1,7 +1,7 @@
 #include "frontends.hpp"
-#include "navidog/sql/compiler/dialect_features.hpp"
+#include "quesail/sql/compiler/dialect_features.hpp"
 
-namespace navidog::sql::compiler {
+namespace quesail::sql::compiler {
 OceanBaseParser::OceanBaseParser(Compilation &c) : MySQLParser(c) {}
 
 Parser::DdlGrammar OceanBaseParser::ddlGrammar() const {
@@ -186,4 +186,4 @@ Statement Parser::oceanBaseExplain() {
   return result;
 }
 
-} // namespace navidog::sql::compiler
+} // namespace quesail::sql::compiler

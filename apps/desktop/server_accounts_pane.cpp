@@ -1,4 +1,4 @@
-#include "navidog/informix.hpp"
+#include "quesail/informix.hpp"
 #include "../../src/core/jdbc_catalog.hpp"
 #include "server_accounts_pane.hpp"
 #include "components.hpp"
@@ -20,8 +20,8 @@
 #include <QTimer>
 #include <QTreeView>
 
-using namespace navidog;
-using namespace navidog::ui;
+using namespace quesail;
+using namespace quesail::ui;
 using E = AccountEngine;
 using A = AccountAction;
 using S = AccountScope;
@@ -737,7 +737,7 @@ void ServerAccountsPane::principalAction(A action, P kind) {
         if (action==A::Create && user && engine_==E::Dremio)
             message->setText("创建账号后，从账号菜单单独设置密码。");
         if (action==A::Create && user && engine_==E::Informix)
-            message->setText("填写现有认证用户名称。Navidog 将授予当前数据库的 CONNECT 权限。");
+            message->setText("填写现有认证用户名称。Quesail 将授予当前数据库的 CONNECT 权限。");
         if (usesPassword) {
             form->addRow("密码",secret);
             form->addRow("确认密码",again);

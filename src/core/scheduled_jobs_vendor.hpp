@@ -1,8 +1,8 @@
 #pragma once
 
-#include "navidog/scheduled_jobs.hpp"
+#include "quesail/scheduled_jobs.hpp"
 
-namespace navidog::scheduler {
+namespace quesail::scheduler {
 
 bool hasVendorAdapter(DatabaseKind);
 QStringList vendorJobStatements(DatabaseKind, const ScheduledJobRequest &);

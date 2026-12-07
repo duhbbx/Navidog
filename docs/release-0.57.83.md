@@ -1,4 +1,4 @@
-# Navidog 0.57.83
+# Quesail 0.57.83
 
 - CUBRID models SET, MULTISET, LIST, and SEQUENCE declarations, brace literals, and collection constructors backed by queries. It binds collection predicates and reports invalid arithmetic, casts, and scalar writes.
 - CrateDB parses object literals, binds nested object keys and array projections, and follows the session option for missing dynamic object keys. STRICT fields are checked independently.

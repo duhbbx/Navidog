@@ -4,7 +4,7 @@
 
 ## 本地关系优化器
 
-独立 C++17 库 `navidog_sql_optimizer` 消费 owning SQL Model，建立关系代数 DAG，再用有界 Memo 等价组、规则和按排序性质区分的动态规划比较物理候选。借鉴 Calcite VolcanoPlanner 的公开架构，原生重实现这一批核心概念；没有把全部 Java Calcite、执行引擎、适配器和规则移植过来。
+独立 C++17 库 `quesail_sql_optimizer` 消费 owning SQL Model，建立关系代数 DAG，再用有界 Memo 等价组、规则和按排序性质区分的动态规划比较物理候选。借鉴 Calcite VolcanoPlanner 的公开架构，原生重实现这一批核心概念；没有把全部 Java Calcite、执行引擎、适配器和规则移植过来。
 
 覆盖扫描、过滤、内 / 外连接、聚合、投影、排序、分页、窗口、派生表 / CTE / 子查询依赖、集合查询和普通 DML 的关系表示。规则包括内连接交换 / 结合与安全的过滤下推；外连接、USING / NATURAL 合并列和不能证明可移动的表达式作为边界。比较表 / 索引访问、循环 / 哈希连接、哈希 / 排序聚合、Top-N 和集合算法。选择率估计保留 TRUE / FALSE / UNKNOWN，覆盖 NOT、NULL、安全等值与简单 IN；列相关性仍以假设标记。没有执行这些物理算子的独立数据库运行时。
 

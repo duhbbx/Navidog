@@ -3,7 +3,7 @@
 #include <algorithm>
 #include <array>
 
-namespace navidog::sql::compiler {
+namespace quesail::sql::compiler {
 namespace {
 constexpr std::array scalarOperators{
     std::pair{SqlServerScalarOperator::Assign, "="},
@@ -142,4 +142,4 @@ Statement Parser::sqlServerScalarStatement() {
   }
   return statement;
 }
-} // namespace navidog::sql::compiler
+} // namespace quesail::sql::compiler

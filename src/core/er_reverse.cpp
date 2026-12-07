@@ -1,23 +1,23 @@
-#include "navidog/analytical_jdbc.hpp"
-#include "navidog/olap_workbench.hpp"
-#include "navidog/spanner.hpp"
-#include "navidog/hana.hpp"
-#include "navidog/bigquery.hpp"
-#include "navidog/manticore.hpp"
-#include "navidog/access.hpp"
-#include "navidog/spark_catalog.hpp"
-#include "navidog/kylin_catalog.hpp"
-#include "navidog/transwarp_catalog.hpp"
-#include "navidog/impala_catalog.hpp"
-#include "navidog/er_model.hpp"
-#include "navidog/snowflake_catalog.hpp"
-#include "navidog/databricks_catalog.hpp"
+#include "quesail/analytical_jdbc.hpp"
+#include "quesail/olap_workbench.hpp"
+#include "quesail/spanner.hpp"
+#include "quesail/hana.hpp"
+#include "quesail/bigquery.hpp"
+#include "quesail/manticore.hpp"
+#include "quesail/access.hpp"
+#include "quesail/spark_catalog.hpp"
+#include "quesail/kylin_catalog.hpp"
+#include "quesail/transwarp_catalog.hpp"
+#include "quesail/impala_catalog.hpp"
+#include "quesail/er_model.hpp"
+#include "quesail/snowflake_catalog.hpp"
+#include "quesail/databricks_catalog.hpp"
 #include "table_design_internal.hpp"
 #include <QRegularExpression>
 #include <QVersionNumber>
 #include <algorithm>
 
-namespace navidog::er {
+namespace quesail::er {
 namespace {
 using K = DatabaseKind;
 using Rows = QVector<QVector<QVariant>>;
@@ -306,7 +306,7 @@ void addColumns(Project& project,const Rows& rows,const QHash<QString,int>& ids)
             }
             if (extra.contains("on update",Qt::CaseInsensitive))
                 c.protectedReason = "请先读取完整结构再修改 ON UPDATE 字段";
-        } else if (navidog::usesNativePostgres(kind)) {
+        } else if (quesail::usesNativePostgres(kind)) {
             c.autoIncrement = !row[6].toString().isEmpty();
             if (c.autoIncrement) c.generation = row[6].toString() == "a" ? "ALWAYS" : "BY DEFAULT";
             if (!row[7].toString().isEmpty()) {
@@ -577,7 +577,7 @@ ImportResult reverse(Database& db,const ConnectionProfile& profile,const ImportO
     const auto scope = literal(schema);
     const auto version = numericVersion(db.serverVersion(),kind);
     const auto q = isMySqlFamily(kind) ? mysqlQueries(kind,scope,options.includeViews,version)
-        : navidog::usesNativePostgres(kind) ? postgresQueries(scope,options.includeViews,version)
+        : quesail::usesNativePostgres(kind) ? postgresQueries(scope,options.includeViews,version)
         : usesOracleSql(kind) ? oracleQueries(scope,options.includeViews)
         : kind == K::SQLServer ? sqlServerQueries(scope,options.includeViews)
         : sqliteQueries(options.includeViews);

@@ -1,4 +1,4 @@
-#include "navidog/bigquery.hpp"
+#include "quesail/bigquery.hpp"
 #include <QDateTime>
 #include <QHash>
 #include "collector.hpp"
@@ -13,7 +13,7 @@
 #include <QThread>
 #include <QUuid>
 
-namespace navidog {
+namespace quesail {
 namespace {
 using native::Collector;
 using native::fail;
@@ -159,7 +159,7 @@ class BigQueryDatabase final : public Database {
     }
 
     void run(const QString &sql, const QVector<QVariant> &bindings, Collector &out, const Cancellation &cancel) {
-        Job job{"navidog_" + QUuid::createUuid().toString(QUuid::Id128),
+        Job job{"quesail_" + QUuid::createUuid().toString(QUuid::Id128),
                 dataset_.isEmpty() ? region_ : datasetLocation(dataset_,cancel)};
         const auto deadline = QDeadlineTimer(queryMs_);
         const auto jobs = projectPath()+"/jobs";

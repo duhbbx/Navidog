@@ -1,8 +1,8 @@
 #pragma once
 
-#include "navidog/sql/compiler/compiler.hpp"
+#include "quesail/sql/compiler/compiler.hpp"
 
-namespace navidog::sql::compiler {
+namespace quesail::sql::compiler {
 
 struct FirebirdContextVariable {
   constexpr FirebirdContextVariable(std::string_view spelling, TypeFamily family, bool psql = false,
@@ -84,4 +84,4 @@ inline SqlType firebirdErrorType(const FirebirdContextVariable &field) {
   return type;
 }
 
-} // namespace navidog::sql::compiler
+} // namespace quesail::sql::compiler

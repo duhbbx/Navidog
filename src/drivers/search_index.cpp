@@ -1,4 +1,4 @@
-#include "navidog/search_index.hpp"
+#include "quesail/search_index.hpp"
 #include "collector.hpp"
 #include "http_json.hpp"
 
@@ -6,7 +6,7 @@
 #include <QRegularExpression>
 #include <QUrl>
 
-namespace navidog {
+namespace quesail {
 namespace {
 using native::fail;
 

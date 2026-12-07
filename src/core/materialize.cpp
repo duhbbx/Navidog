@@ -1,7 +1,7 @@
-#include "navidog/materialize.hpp"
-#include "navidog/background_tasks.hpp"
-#include "navidog/database_sql.hpp"
-#include "navidog/database_tools.hpp"
+#include "quesail/materialize.hpp"
+#include "quesail/background_tasks.hpp"
+#include "quesail/database_sql.hpp"
+#include "quesail/database_tools.hpp"
 #include "table_design_internal.hpp"
 
 #include <QElapsedTimer>
@@ -11,7 +11,7 @@
 #include <QUuid>
 #include <algorithm>
 
-namespace navidog {
+namespace quesail {
 namespace {
 constexpr auto driver=DatabaseKind::Materialize;
 
@@ -653,7 +653,7 @@ QString materializeSourceTemplate(const CatalogNode& node) {
     if (node.kind=="streamSource") return "CREATE SOURCE "+name+" FROM LOAD GENERATOR COUNTER;";
     if (node.kind=="streamSink")
         return "CREATE SINK "+name+"\nFROM source_relation\n"
-            "INTO KAFKA CONNECTION kafka_connection (TOPIC 'navidog_topic')\nFORMAT JSON ENVELOPE DEBEZIUM;";
+            "INTO KAFKA CONNECTION kafka_connection (TOPIC 'quesail_topic')\nFORMAT JSON ENVELOPE DEBEZIUM;";
     return "CREATE "+keyword(node.kind)+" "+name+" AS\nSELECT 1 AS value;";
 }
 
@@ -741,7 +741,7 @@ SourceDesignResult applyMaterializeSource(const ConnectionProfile& profile,const
                 read(*db,"COMMENT ON VIEW "+materializeQualifiedName(node)+" IS "+lit(comment),cancel,1);
         } else if (node.kind=="materializedView") {
             auto replacement=node;
-            replacement.object="navidog_replacement_"+QUuid::createUuid().toString(QUuid::Id128).left(16);
+            replacement.object="quesail_replacement_"+QUuid::createUuid().toString(QUuid::Id128).left(16);
             replacement.key.clear();
             attempted=true;
             staged=replacement;
@@ -905,4 +905,4 @@ QString exportMaterializeStructure(const ConnectionProfile& profile,const Catalo
     } catch (const std::exception& e) { return QString::fromUtf8(e.what()); }
 }
 
-} // namespace navidog
+} // namespace quesail

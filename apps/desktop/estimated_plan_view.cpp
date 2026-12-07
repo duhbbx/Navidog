@@ -26,12 +26,12 @@ constexpr int nodeRole=Qt::UserRole+3;
 QString number(const std::optional<double> &value) {
   return value?QString::number(*value,'g',10):QString::fromUtf8("—");
 }
-QString serverId(const navidog::EstimatedPlanNode &n) {
+QString serverId(const quesail::EstimatedPlanNode &n) {
   for(auto it=n.properties.begin();it!=n.properties.end();++it)
     if(it.key().compare("NodeId",Qt::CaseInsensitive)==0 || it.key().compare("ID",Qt::CaseInsensitive)==0)return it.value();
   return {};
 }
-QString searchable(const navidog::EstimatedPlanNode &n) {
+QString searchable(const quesail::EstimatedPlanNode &n) {
   auto text=n.operation+"\n"+n.object+"\n"+n.index+"\n"+n.alias;
   for(auto it=n.properties.begin();it!=n.properties.end() && text.size()<32768;++it)text+="\n"+it.key()+":"+it.value();
   return text.left(32768);
@@ -44,11 +44,11 @@ QString preview(const QByteArray &bytes) {
 } // namespace
 // One virtual row per visible operator; no per-cell widgets or copies of plans.
 class FlatPlanModel final:public QAbstractTableModel {
-  const navidog::EstimatedPlan *plan_;
+  const quesail::EstimatedPlan *plan_;
   QVector<int> ids_,parents_;
   QVector<QString> search_;
 public:
-  FlatPlanModel(const navidog::EstimatedPlan *plan,QObject *owner):QAbstractTableModel(owner),plan_(plan){}
+  FlatPlanModel(const quesail::EstimatedPlan *plan,QObject *owner):QAbstractTableModel(owner),plan_(plan){}
   void reset(QVector<int> ids={},QVector<int> parents={},QVector<QString> search={}) {
     beginResetModel();ids_=std::move(ids);parents_=std::move(parents);search_=std::move(search);endResetModel();
   }
@@ -86,18 +86,18 @@ public:
   }
 };
 EstimatedPlanView::EstimatedPlanView(QWidget *parent):QWidget(parent) {
-  using Icon = navidog::ui::QuickActionIcon;
+  using Icon = quesail::ui::QuickActionIcon;
   setObjectName("estimatedPlanView");
   auto *layout=new QVBoxLayout(this);layout->setContentsMargins(0,0,0,0);
   auto *bar=new QHBoxLayout;
-  navidog::ui::compactToolbarRow(bar, 0, 0, 0);
+  quesail::ui::compactToolbarRow(bar, 0, 0, 0);
   status_=new QLabel;status_->setWordWrap(true);status_->setTextFormat(Qt::PlainText);status_->setObjectName("estimatedPlanStatus");bar->addWidget(status_,1);
-  copy_=new navidog::ui::Button("复制计划 JSON","copyEstimatedPlan",Icon::Copy);
-  save_=new navidog::ui::Button("导出计划","exportEstimatedPlan",Icon::Export);
-  raw_=new navidog::ui::Button("导出原始文档","exportRawEstimatedPlan",Icon::Export);
+  copy_=new quesail::ui::Button("复制计划 JSON","copyEstimatedPlan",Icon::Copy);
+  save_=new quesail::ui::Button("导出计划","exportEstimatedPlan",Icon::Export);
+  raw_=new quesail::ui::Button("导出原始文档","exportRawEstimatedPlan",Icon::Export);
   bar->addWidget(copy_);bar->addWidget(save_);bar->addWidget(raw_);layout->addLayout(bar);
   source_=new QLabel;source_->setWordWrap(true);source_->setTextFormat(Qt::PlainText);source_->setObjectName("estimatedPlanSource");source_->setTextInteractionFlags(Qt::TextSelectableByMouse);layout->addWidget(source_);
-  auto *tools=new QHBoxLayout;navidog::ui::compactToolbarRow(tools, 0, 0, 0);auto *modes=new QButtonGroup(this);modes->setExclusive(true);
+  auto *tools=new QHBoxLayout;quesail::ui::compactToolbarRow(tools, 0, 0, 0);auto *modes=new QButtonGroup(this);modes->setExclusive(true);
   const struct {
     const char* title;
     const char* name;
@@ -110,7 +110,7 @@ EstimatedPlanView::EstimatedPlanView(QWidget *parent):QWidget(parent) {
   };
   for (int i = 0; i < static_cast<int>(std::size(views)); ++i) {
     const auto& view = views[i];
-    auto *button = new navidog::ui::Button(view.title, view.name, view.icon);
+    auto *button = new quesail::ui::Button(view.title, view.name, view.icon);
     button->setCheckable(true);
     button->setChecked(i == 0);
     modes->addButton(button, i);
@@ -120,10 +120,10 @@ EstimatedPlanView::EstimatedPlanView(QWidget *parent):QWidget(parent) {
       if(i<2)showNode(selected_);
     });
   }
-  search_=new navidog::ui::TextInput;search_->setObjectName("estimatedPlanSearch");search_->setAccessibleName("搜索执行计划");search_->setPlaceholderText("搜索算子、对象、索引或条件…");search_->setClearButtonEnabled(true);tools->addWidget(search_,1);
-  search_->addAction(navidog::ui::quickActionIcon(Icon::Search, false), QLineEdit::LeadingPosition);
-  expand_=new navidog::ui::Button("展开","expandEstimatedPlan",Icon::Unfold);collapse_=new navidog::ui::Button("收起","collapseEstimatedPlan",Icon::Fold);tools->addWidget(expand_);tools->addWidget(collapse_);
-  detailsToggle_=new navidog::ui::Button("详情","estimatedPlanToggleDetails",Icon::Info);detailsToggle_->setCheckable(true);detailsToggle_->setToolTip("显示所选算子的详细属性");tools->addWidget(detailsToggle_);
+  search_=new quesail::ui::TextInput;search_->setObjectName("estimatedPlanSearch");search_->setAccessibleName("搜索执行计划");search_->setPlaceholderText("搜索算子、对象、索引或条件…");search_->setClearButtonEnabled(true);tools->addWidget(search_,1);
+  search_->addAction(quesail::ui::quickActionIcon(Icon::Search, false), QLineEdit::LeadingPosition);
+  expand_=new quesail::ui::Button("展开","expandEstimatedPlan",Icon::Unfold);collapse_=new quesail::ui::Button("收起","collapseEstimatedPlan",Icon::Fold);tools->addWidget(expand_);tools->addWidget(collapse_);
+  detailsToggle_=new quesail::ui::Button("详情","estimatedPlanToggleDetails",Icon::Info);detailsToggle_->setCheckable(true);detailsToggle_->setToolTip("显示所选算子的详细属性");tools->addWidget(detailsToggle_);
   connect(detailsToggle_,&QToolButton::toggled,this,[this](bool show){details_->setVisible(show && pages_->currentIndex()<2);});
   layout->addLayout(tools);
   split_=new QSplitter;pages_=new QStackedWidget;pages_->setObjectName("estimatedPlanModes");
@@ -131,9 +131,9 @@ EstimatedPlanView::EstimatedPlanView(QWidget *parent):QWidget(parent) {
   model_=new QStandardItemModel(tree_);model_->setHorizontalHeaderLabels({"算子","对象 / 索引","估计行数","服务端 COST","行宽（字节）","估计时间（μs）"});
   proxy_=new QSortFilterProxyModel(tree_);proxy_->setSourceModel(model_);proxy_->setRecursiveFilteringEnabled(true);proxy_->setFilterCaseSensitivity(Qt::CaseInsensitive);proxy_->setFilterKeyColumn(0);proxy_->setFilterRole(Qt::UserRole+1);proxy_->setSortRole(Qt::UserRole+2);
   tree_->setModel(proxy_);tree_->setSortingEnabled(true);tree_->sortByColumn(-1,Qt::AscendingOrder);tree_->header()->resizeSection(0,230);tree_->header()->resizeSection(1,180);pages_->addWidget(tree_);
-  table_=new navidog::ui::ObjectGrid;table_->setObjectName("estimatedPlanTable");flat_=new FlatPlanModel(&plan_,table_);
+  table_=new quesail::ui::ObjectGrid;table_->setObjectName("estimatedPlanTable");flat_=new FlatPlanModel(&plan_,table_);
   flatProxy_=new QSortFilterProxyModel(table_);flatProxy_->setSourceModel(flat_);flatProxy_->setFilterCaseSensitivity(Qt::CaseInsensitive);flatProxy_->setFilterKeyColumn(0);flatProxy_->setFilterRole(Qt::UserRole+1);flatProxy_->setSortRole(Qt::UserRole+2);
-  table_->setModel(flatProxy_);navidog::ui::configureResultGrid(table_);table_->setSortingEnabled(true);table_->sortByColumn(-1,Qt::AscendingOrder);table_->setEditTriggers(QAbstractItemView::NoEditTriggers);
+  table_->setModel(flatProxy_);quesail::ui::configureResultGrid(table_);table_->setSortingEnabled(true);table_->sortByColumn(-1,Qt::AscendingOrder);table_->setEditTriggers(QAbstractItemView::NoEditTriggers);
   table_->horizontalHeader()->setMaximumSectionSize(480);
   const int widths[]={220,180,100,110,125,110,160,100,110,85,85,100};
   for(int i=0;i<12;++i)table_->setColumnWidth(i,widths[i]);
@@ -149,14 +149,14 @@ EstimatedPlanView::EstimatedPlanView(QWidget *parent):QWidget(parent) {
   connect(expand_,&QToolButton::clicked,tree_,&QTreeView::expandAll);connect(collapse_,&QToolButton::clicked,tree_,&QTreeView::collapseAll);
   connect(tree_->selectionModel(),&QItemSelectionModel::currentChanged,this,[this](const QModelIndex &i){if(pages_->currentIndex()==0)showNode(i.isValid()?i.sibling(i.row(),0).data(Qt::UserRole).toInt():-1);});
   connect(table_->selectionModel(),&QItemSelectionModel::currentChanged,this,[this](const QModelIndex &i){if(pages_->currentIndex()==1)showNode(i.isValid()?i.data(nodeRole).toInt():-1);});
-  connect(copy_,&QToolButton::clicked,this,[this]{try{QApplication::clipboard()->setText(QString::fromUtf8(navidog::estimatedPlanJson(plan_)));}catch(const std::exception &e){navidog::ui::MessageDialog::warning(this,"复制失败",QString::fromUtf8(e.what()));}});
+  connect(copy_,&QToolButton::clicked,this,[this]{try{QApplication::clipboard()->setText(QString::fromUtf8(quesail::estimatedPlanJson(plan_)));}catch(const std::exception &e){quesail::ui::MessageDialog::warning(this,"复制失败",QString::fromUtf8(e.what()));}});
   auto exportData=[this](bool raw){try{
-    auto bytes=raw?plan_.raw:navidog::estimatedPlanJson(plan_);const bool xml=raw && plan_.format.contains("xml");
+    auto bytes=raw?plan_.raw:quesail::estimatedPlanJson(plan_);const bool xml=raw && plan_.format.contains("xml");
     const bool text = raw && (plan_.format.endsWith("-text") || plan_.format.endsWith("-fragments"));
-    auto path=navidog::ui::chooseExportFile(this,"导出数据库估计计划",exportContext_,raw?"原始执行计划":"执行计划",
+    auto path=quesail::ui::chooseExportFile(this,"导出数据库估计计划",exportContext_,raw?"原始执行计划":"执行计划",
         xml?"SQL Server 计划 (*.sqlplan);;XML (*.xml)":text?"文本 (*.txt)":"JSON (*.json)");
     if(path.isEmpty())return;QSaveFile file(path);if(!file.open(QIODevice::WriteOnly) || file.write(bytes)!=bytes.size() || !file.commit())throw std::runtime_error(file.errorString().toStdString());
-  }catch(const std::exception &e){navidog::ui::MessageDialog::warning(this,"导出失败",QString::fromUtf8(e.what()));}};
+  }catch(const std::exception &e){quesail::ui::MessageDialog::warning(this,"导出失败",QString::fromUtf8(e.what()));}};
   connect(save_,&QToolButton::clicked,this,[exportData]{exportData(false);});connect(raw_,&QToolButton::clicked,this,[exportData]{exportData(true);});setPlan({});
 }
 void EstimatedPlanView::showNode(int id) {
@@ -166,13 +166,13 @@ void EstimatedPlanView::showNode(int id) {
   if(n.estimatedTimeUs)text+="\n估计时间（μs）："+number(n.estimatedTimeUs);
   for(auto it=n.properties.begin();it!=n.properties.end() && text.size()<262144;++it)text+="\n"+it.key()+"："+it.value();details_->setPlainText(text.left(262144));
 }
-void EstimatedPlanView::setPlan(const navidog::EstimatedPlan &plan) {
+void EstimatedPlanView::setPlan(const quesail::EstimatedPlan &plan) {
   flat_->reset();model_->removeRows(0,model_->rowCount());plan_=plan;search_->clear();details_->clear();selected_=-1;
   rawDocument_->setPlainText(preview(plan_.raw));copy_->setEnabled(plan.complete);save_->setEnabled(plan.complete);raw_->setEnabled(!plan.raw.isEmpty());
   const auto &r=plan_.request;
   QString source;
   if(r.issued)source=QString("来源：%1数据库计划请求 · 连接：%2 · 数据库：%3%4 · 隔离会话 · %5 ms%6")
-    .arg(navidog::databaseKindName(plan.driver),r.connectionName,r.database,r.schema.isEmpty()?QString{}:" · Schema："+r.schema).arg(r.elapsedMs).arg(r.received?" · 已收到响应":" · 未取得完整响应");
+    .arg(quesail::databaseKindName(plan.driver),r.connectionName,r.database,r.schema.isEmpty()?QString{}:" · Schema："+r.schema).arg(r.elapsedMs).arg(r.received?" · 已收到响应":" · 未取得完整响应");
   else source=plan.raw.isEmpty()?"尚未取得数据库执行计划":"来源：已解析的计划文档，未附在线请求记录";
   if(r.genericParameters)source+=" · 通用参数计划（按占位符估算）";
   source_->setText(source);
@@ -218,6 +218,6 @@ void EstimatedPlanView::setPlan(const navidog::EstimatedPlan &plan) {
     w.parent->appendRow(row);for(auto it=n.children.rbegin();it!=n.children.rend();++it)work.append({*it,w.id,w.depth+1,row[0]});
   }
   flat_->reset(std::move(ids),std::move(parents),std::move(searches));
-  status_->setText(QString("%1 · %2 个算子 · 数据库估计值，COST 不跨库比较%3").arg(navidog::databaseKindName(plan.driver)).arg(plan.nodes.size()).arg(seen.size()<plan.nodes.size()?" · 界面显示前 1000 个，导出保留完整结果":""));
+  status_->setText(QString("%1 · %2 个算子 · 数据库估计值，COST 不跨库比较%3").arg(quesail::databaseKindName(plan.driver)).arg(plan.nodes.size()).arg(seen.size()<plan.nodes.size()?" · 界面显示前 1000 个，导出保留完整结果":""));
   tree_->expandToDepth(3);if(model_->rowCount())tree_->setCurrentIndex(proxy_->index(0,0));
 }

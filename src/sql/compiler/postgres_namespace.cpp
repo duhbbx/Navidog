@@ -1,13 +1,13 @@
 #include "postgres_namespace.hpp"
 #include "parser.hpp"
-#include "navidog/sql/compiler/dialect_features.hpp"
+#include "quesail/sql/compiler/dialect_features.hpp"
 
 #include <algorithm>
 #include <array>
 #include <charconv>
 #include <limits>
 
-namespace navidog::sql::compiler {
+namespace quesail::sql::compiler {
 namespace {
 using Kind = PgDatabaseOptionKind;
 using Action = PgNamespaceAction;
@@ -427,4 +427,4 @@ void Parser::postgresDropDatabase(DdlSyntax &ddl) {
   ddl.postgresNamespace = std::move(ns);
 }
 
-} // namespace navidog::sql::compiler
+} // namespace quesail::sql::compiler

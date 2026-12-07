@@ -1,12 +1,12 @@
-#include "navidog/database_sql.hpp"
+#include "quesail/database_sql.hpp"
 #include "editor.hpp"
 #include "connection_options_editor.hpp"
 #include "connection_form.hpp"
-#include "navidog/manual_jdbc_profiles.hpp"
-#include "navidog/native_wire_profiles.hpp"
-#include "navidog/ssh_tunnel.hpp"
-#include "navidog/secret_store.hpp"
-#include "navidog/credentials.hpp"
+#include "quesail/manual_jdbc_profiles.hpp"
+#include "quesail/native_wire_profiles.hpp"
+#include "quesail/ssh_tunnel.hpp"
+#include "quesail/secret_store.hpp"
+#include "quesail/credentials.hpp"
 #include "ssh_key_dialog.hpp"
 #include <QVBoxLayout>
 #include <QHBoxLayout>
@@ -18,11 +18,11 @@
 #include <QSignalBlocker>
 #include <QSaveFile>
 #include "message_dialog.hpp"
-#include "navidog/http_tunnel.hpp"
+#include "quesail/http_tunnel.hpp"
 namespace {
-using K=navidog::DatabaseKind;
-using namespace navidog::ui;
-using namespace navidog::ui::connectionForm;
+using K=quesail::DatabaseKind;
+using namespace quesail::ui;
+using namespace quesail::ui::connectionForm;
 
 }
 bool ConnectionOptionsEditor::sshEnabled() const { return check_.value("useSsh")->isChecked(); }
@@ -65,9 +65,9 @@ TextInput* ConnectionOptionsEditor::file(QFormLayout* form, QString key, QString
     return edit;
 }
 
-navidog::ui::CheckBox* ConnectionOptionsEditor::check(QFormLayout* form,QString key,QString label){auto* value=new navidog::ui::CheckBox(label);value->setObjectName("connection_"+key);check_[key]=value;form->addRow(value);watch(value);return value;}
-navidog::ui::NumberInput* ConnectionOptionsEditor::number(QFormLayout* form,QString key,QString label,int min,int max){auto* value=new navidog::ui::NumberInput;value->setObjectName("connection_"+key);value->setRange(min,max);value->setMaximumWidth(110);number_[key]=value;form->addRow(label,value);watch(value);return value;}
-navidog::ui::Select* ConnectionOptionsEditor::select(QFormLayout* form,QString key,QString label,const QStringList& values,bool editable){auto* value=new navidog::ui::Select;value->setObjectName("connection_"+key);value->setEditable(editable);value->addItems(values);select_[key]=value;form->addRow(label,value);watch(value);return value;}
+quesail::ui::CheckBox* ConnectionOptionsEditor::check(QFormLayout* form,QString key,QString label){auto* value=new quesail::ui::CheckBox(label);value->setObjectName("connection_"+key);check_[key]=value;form->addRow(value);watch(value);return value;}
+quesail::ui::NumberInput* ConnectionOptionsEditor::number(QFormLayout* form,QString key,QString label,int min,int max){auto* value=new quesail::ui::NumberInput;value->setObjectName("connection_"+key);value->setRange(min,max);value->setMaximumWidth(110);number_[key]=value;form->addRow(label,value);watch(value);return value;}
+quesail::ui::Select* ConnectionOptionsEditor::select(QFormLayout* form,QString key,QString label,const QStringList& values,bool editable){auto* value=new quesail::ui::Select;value->setObjectName("connection_"+key);value->setEditable(editable);value->addItems(values);select_[key]=value;form->addRow(label,value);watch(value);return value;}
 void ConnectionOptionsEditor::optionalNumber(QFormLayout* form, const QString& flag, const QString& key,
                                               const QString& label, int minimum, int maximum) {
     auto* row = new QWidget;
@@ -244,7 +244,7 @@ ConnectionOptionsEditor::ConnectionOptionsEditor(QWidget* parent) : QObject(pare
     auto* http = section(httpColumn, "HTTP 隧道", "globe");
     auto* proxy = section(httpColumn, "HTTP 代理", "network");
     check(http, "useHttp", "使用 HTTP 隧道");
-    input(http, "httpUrl", "隧道网址")->setPlaceholderText("https://example.com/navidog-tunnel.php");
+    input(http, "httpUrl", "隧道网址")->setPlaceholderText("https://example.com/quesail-tunnel.php");
     check(http, "httpAuthentication", "使用验证");
     input(http, "httpUser", "用户名");
     input(http, "httpPassword", "密码", true);
@@ -257,21 +257,21 @@ ConnectionOptionsEditor::ConnectionOptionsEditor(QWidget* parent) : QObject(pare
     script->setObjectName("exportHttpTunnelScript");
     buttonIcon(script, "file-code");
     http->addRow(QString{}, script);
-    auto* bridgeHelp = new QLabel("将脚本上传到启用 PDO 的 PHP 8+ 服务器，并配置 NAVIDOG_TUNNEL_USER、NAVIDOG_TUNNEL_PASSWORD、NAVIDOG_DB_HOSTS。交互式事务和表设计请使用直连或 SSH。");
+    auto* bridgeHelp = new QLabel("将脚本上传到启用 PDO 的 PHP 8+ 服务器，并配置 QUESAIL_TUNNEL_USER、QUESAIL_TUNNEL_PASSWORD、QUESAIL_DB_HOSTS。交互式事务和表设计请使用直连或 SSH。");
     bridgeHelp->setWordWrap(true);
     bridgeHelp->setObjectName("connectionHint");
     http->addRow(bridgeHelp);
     connect(script, &QPushButton::clicked, this, [this, parent] {
-        const auto path = chooseExportFile(parent, "导出 Navidog HTTP 隧道脚本",
+        const auto path = chooseExportFile(parent, "导出 Quesail HTTP 隧道脚本",
             outputContext ? outputContext() : ExportContext{}, "HTTP隧道脚本", "PHP (*.php)");
         if (path.isEmpty()) return;
         try {
             QSaveFile file(path);
-            const auto bytes = navidog::httpTunnelScript();
+            const auto bytes = quesail::httpTunnelScript();
             if (!file.open(QIODevice::WriteOnly) || file.write(bytes) != bytes.size() || !file.commit())
                 throw std::runtime_error("无法保存隧道脚本");
         } catch (const std::exception& error) {
-            navidog::ui::MessageDialog::warning(parent, "导出失败", QString::fromUtf8(error.what()));
+            quesail::ui::MessageDialog::warning(parent, "导出失败", QString::fromUtf8(error.what()));
         }
     });
     check(proxy, "useProxy", "使用 HTTP 代理");
@@ -291,26 +291,26 @@ ConnectionOptionsEditor::ConnectionOptionsEditor(QWidget* parent) : QObject(pare
     notes_->setMinimumHeight(270);
     notesForm->addRow(notes_);
     connect(notes_, &QPlainTextEdit::textChanged, this, [this] { notify(); });
-    savePassword=new navidog::ui::CheckBox("记住密码（本机加密）");savePassword->setObjectName("saveConnectionPassword");savePassword->setEnabled(navidog::localSecretStoreAvailable());watch(savePassword);
+    savePassword=new quesail::ui::CheckBox("记住密码（本机加密）");savePassword->setObjectName("saveConnectionPassword");savePassword->setEnabled(quesail::localSecretStoreAvailable());watch(savePassword);
 
-    oracleAddress=new navidog::ui::Select;oracleAddress->setObjectName("oracleAddressKind");oracleAddress->addItems({"基本","TNS"});watch(oracleAddress);
-    oracleRole=new navidog::ui::Select;oracleRole->setObjectName("oracleRole");oracleRole->addItems({"默认","SYSDBA","SYSOPER"});watch(oracleRole);
-    externalAuthentication=new navidog::ui::CheckBox("操作系统验证");externalAuthentication->setObjectName("oracleExternalAuthentication");watch(externalAuthentication);
+    oracleAddress=new quesail::ui::Select;oracleAddress->setObjectName("oracleAddressKind");oracleAddress->addItems({"基本","TNS"});watch(oracleAddress);
+    oracleRole=new quesail::ui::Select;oracleRole->setObjectName("oracleRole");oracleRole->addItems({"默认","SYSDBA","SYSOPER"});watch(oracleRole);
+    externalAuthentication=new quesail::ui::CheckBox("操作系统验证");externalAuthentication->setObjectName("oracleExternalAuthentication");watch(externalAuthentication);
     serviceName=new QRadioButton("服务名称");sid=new QRadioButton("SID");serviceName->setChecked(true);connect(serviceName,&QRadioButton::toggled,this,[this]{notify();});
     connect(check_["useSsh"],&QCheckBox::toggled,this,[this](bool enabled){if(enabled)check_["useHttp"]->setChecked(false);});connect(check_["useHttp"],&QCheckBox::toggled,this,[this](bool enabled){if(enabled)check_["useSsh"]->setChecked(false);});
 }
 void ConnectionOptionsEditor::resetHostKey(){hostKey.clear();notify();}
-void ConnectionOptionsEditor::setSshDefaults(const navidog::SshSessionOptions &options) {
+void ConnectionOptionsEditor::setSshDefaults(const quesail::SshSessionOptions &options) {
     sshDefaults_ = options;
     if (!check_["sshOverrideDefaults"]->isChecked()) showSshSessionOptions(options);
 }
-void ConnectionOptionsEditor::showSshSessionOptions(const navidog::SshSessionOptions &options) {
+void ConnectionOptionsEditor::showSshSessionOptions(const quesail::SshSessionOptions &options) {
     number_["sshTimeout"]->setValue(options.connectTimeout);
     number_["sshOperationTimeout"]->setValue(options.operationTimeout);
     number_["sshKeepAlive"]->setValue(options.keepAliveSeconds);
     check_["sshCompression"]->setChecked(options.compression);
 }
-void ConnectionOptionsEditor::setProfile(const navidog::ConnectionProfile& p){
+void ConnectionOptionsEditor::setProfile(const quesail::ConnectionProfile& p){
     text_["jdbcDriverJar"]->setText(p.jdbcDriverJar);
     text_["jdbcDriverClass"]->setText(p.jdbcDriverClass);
     text_["jdbcConnectionUrl"]->setText(p.jdbcConnectionUrl);
@@ -327,7 +327,7 @@ void ConnectionOptionsEditor::setProfile(const navidog::ConnectionProfile& p){
     kind_=p.driver;const auto& a=p.advanced;const auto& s=p.ssl;const auto& t=p.ssh;const auto& h=p.http;
     number_["connectTimeout"]->setValue(a.connectTimeout);number_["readTimeout"]->setValue(qMax(1,a.readTimeout));number_["writeTimeout"]->setValue(qMax(1,a.writeTimeout));number_["keepAliveSeconds"]->setValue(a.keepAliveSeconds);number_["maxSessions"]->setValue(qMax(1,a.maxSessions));
     check_["keepAlive"]->setChecked(a.keepAlive);check_["readTimeoutEnabled"]->setChecked(a.readTimeout>0);check_["writeTimeoutEnabled"]->setChecked(a.writeTimeout>0);check_["compression"]->setChecked(a.compression);check_["autoConnect"]->setChecked(a.autoConnect);check_["limitSessions"]->setChecked(a.maxSessions>0);check_["useSocket"]->setChecked(!a.socketFile.isEmpty());text_["socket"]->setText(a.socketFile);text_["applicationName"]->setText(a.applicationName);initialSql_->setPlainText(a.initialSql);
-    updateKind(p.driver);select_["charset"]->setCurrentText(navidog::connectionCharset(p));
+    updateKind(p.driver);select_["charset"]->setCurrentText(quesail::connectionCharset(p));
     text_["databendWarehouse"]->setText(p.databendWarehouse);
     text_["bigQueryLocation"]->setText(p.bigQueryLocation);
     text_["bigQueryMaxBilled"]->setText(p.bigQueryMaxBilled);
@@ -349,58 +349,58 @@ void ConnectionOptionsEditor::setProfile(const navidog::ConnectionProfile& p){
     tlsVersions->setCurrentIndex(versionIndex);
     text_["damengKeystoreDirectory"]->setText(s.damengKeystoreDirectory);
     text_["damengKeystorePassword"]->setText(s.damengKeystorePassword);
-    check_["saveDamengKeystorePassword"]->setChecked(s.saveDamengKeystorePassword && navidog::hasRememberedSecrets(p));
+    check_["saveDamengKeystorePassword"]->setChecked(s.saveDamengKeystorePassword && quesail::hasRememberedSecrets(p));
     check_["sshOverrideDefaults"]->setChecked(t.sessionOptions.has_value());
     showSshSessionOptions(t.sessionOptions.value_or(sshDefaults_));
     sshStartup_->setPlainText(t.startupCommand);
     check_["sshRunStartupCommand"]->setChecked(t.runStartupCommand);
-    check_["useSsh"]->setChecked(t.enabled);text_["sshHost"]->setText(t.host);number_["sshPort"]->setValue(t.port);text_["sshUser"]->setText(t.user);select_["sshAuthentication"]->setCurrentIndex(int(t.authentication));text_["sshPassword"]->setText(t.password);text_["sshKey"]->setText(t.keyFile);text_["sshPassphrase"]->setText(t.passphrase);text_["knownHosts"]->setText(t.knownHostsFile);check_["saveSshPassword"]->setChecked(t.savePassword && navidog::hasRememberedSecrets(p));check_["saveSshPassphrase"]->setChecked(t.savePassphrase && navidog::hasRememberedSecrets(p));hostKey=t.hostKey;
-    check_["useHttp"]->setChecked(h.enabled);text_["httpUrl"]->setText(h.url);check_["httpAuthentication"]->setChecked(h.authentication);text_["httpUser"]->setText(h.user);text_["httpPassword"]->setText(h.password);check_["saveHttpPassword"]->setChecked(h.savePassword && navidog::hasRememberedSecrets(p));check_["httpBase64"]->setChecked(h.base64);check_["useProxy"]->setChecked(h.proxyEnabled);text_["proxyHost"]->setText(h.proxyHost);number_["proxyPort"]->setValue(h.proxyPort);text_["proxyUser"]->setText(h.proxyUser);text_["proxyPassword"]->setText(h.proxyPassword);
+    check_["useSsh"]->setChecked(t.enabled);text_["sshHost"]->setText(t.host);number_["sshPort"]->setValue(t.port);text_["sshUser"]->setText(t.user);select_["sshAuthentication"]->setCurrentIndex(int(t.authentication));text_["sshPassword"]->setText(t.password);text_["sshKey"]->setText(t.keyFile);text_["sshPassphrase"]->setText(t.passphrase);text_["knownHosts"]->setText(t.knownHostsFile);check_["saveSshPassword"]->setChecked(t.savePassword && quesail::hasRememberedSecrets(p));check_["saveSshPassphrase"]->setChecked(t.savePassphrase && quesail::hasRememberedSecrets(p));hostKey=t.hostKey;
+    check_["useHttp"]->setChecked(h.enabled);text_["httpUrl"]->setText(h.url);check_["httpAuthentication"]->setChecked(h.authentication);text_["httpUser"]->setText(h.user);text_["httpPassword"]->setText(h.password);check_["saveHttpPassword"]->setChecked(h.savePassword && quesail::hasRememberedSecrets(p));check_["httpBase64"]->setChecked(h.base64);check_["useProxy"]->setChecked(h.proxyEnabled);text_["proxyHost"]->setText(h.proxyHost);number_["proxyPort"]->setValue(h.proxyPort);text_["proxyUser"]->setText(h.proxyUser);text_["proxyPassword"]->setText(h.proxyPassword);
     text_["serviceBusToken"]->setText(p.driver==K::ServiceBus?h.password:QString{});
-    check_["saveServiceBusToken"]->setChecked(p.driver==K::ServiceBus && h.savePassword && navidog::hasRememberedSecrets(p));
-    oracleAddress->setCurrentIndex(p.oracle.addressKind==navidog::OracleAddressKind::TNS?1:0);serviceName->setChecked(p.oracle.addressKind!=navidog::OracleAddressKind::SID);sid->setChecked(p.oracle.addressKind==navidog::OracleAddressKind::SID);oracleRole->setCurrentIndex(int(p.oracle.role));externalAuthentication->setChecked(p.oracle.externalAuthentication);text_["oracleClient"]->setText(p.oracle.clientDirectory);text_["oracleConfig"]->setText(p.oracle.configDirectory);savePassword->setChecked(p.savePassword && navidog::hasRememberedSecrets(p));notes_->setPlainText(p.notes);updateEnabled();
+    check_["saveServiceBusToken"]->setChecked(p.driver==K::ServiceBus && h.savePassword && quesail::hasRememberedSecrets(p));
+    oracleAddress->setCurrentIndex(p.oracle.addressKind==quesail::OracleAddressKind::TNS?1:0);serviceName->setChecked(p.oracle.addressKind!=quesail::OracleAddressKind::SID);sid->setChecked(p.oracle.addressKind==quesail::OracleAddressKind::SID);oracleRole->setCurrentIndex(int(p.oracle.role));externalAuthentication->setChecked(p.oracle.externalAuthentication);text_["oracleClient"]->setText(p.oracle.clientDirectory);text_["oracleConfig"]->setText(p.oracle.configDirectory);savePassword->setChecked(p.savePassword && quesail::hasRememberedSecrets(p));notes_->setPlainText(p.notes);updateEnabled();
 }
-void ConnectionOptionsEditor::apply(navidog::ConnectionProfile& p)const {
-    p.jdbcDriverJar=navidog::usesJdbcDriver(kind_)?text_["jdbcDriverJar"]->text().trimmed():QString{};
-    p.jdbcDriverClass=navidog::isManualJdbc(kind_)?text_["jdbcDriverClass"]->text().trimmed():QString{};
-    p.jdbcConnectionUrl=navidog::isManualJdbc(kind_)?text_["jdbcConnectionUrl"]->text().trimmed():QString{};
+void ConnectionOptionsEditor::apply(quesail::ConnectionProfile& p)const {
+    p.jdbcDriverJar=quesail::usesJdbcDriver(kind_)?text_["jdbcDriverJar"]->text().trimmed():QString{};
+    p.jdbcDriverClass=quesail::isManualJdbc(kind_)?text_["jdbcDriverClass"]->text().trimmed():QString{};
+    p.jdbcConnectionUrl=quesail::isManualJdbc(kind_)?text_["jdbcConnectionUrl"]->text().trimmed():QString{};
     p.cacheJava=kind_==K::Cache?text_["cacheJava"]->text().trimmed():QString{};
-    p.interSystemsAtelierPort=navidog::isInterSystems(kind_)?number_["atelierPort"]->value():0;
-    p.interSystemsAtelierTls=!navidog::isInterSystems(kind_) || check_["atelierTls"]->isChecked();
+    p.interSystemsAtelierPort=quesail::isInterSystems(kind_)?number_["atelierPort"]->value():0;
+    p.interSystemsAtelierTls=!quesail::isInterSystems(kind_) || check_["atelierTls"]->isChecked();
     p.bigQueryLocation=kind_==K::BigQuery?text_["bigQueryLocation"]->text().trimmed():QString{};
     p.bigQueryMaxBilled=kind_==K::BigQuery?text_["bigQueryMaxBilled"]->text().trimmed():QString{};
-    p.hiveHttpPath=navidog::isHiveThrift(kind_)?text_["hiveHttpPath"]->text().trimmed():QString{};
-    p.hivePrincipal=navidog::isHiveThrift(kind_)?text_["hivePrincipal"]->text().trimmed():QString{};
-    p.hiveJava=navidog::isHiveThrift(kind_)?text_["hiveJava"]->text().trimmed():QString{};
-    p.hiveKrb5Config=navidog::isHiveThrift(kind_)?text_["hiveKrb5Config"]->text().trimmed():QString{};
+    p.hiveHttpPath=quesail::isHiveThrift(kind_)?text_["hiveHttpPath"]->text().trimmed():QString{};
+    p.hivePrincipal=quesail::isHiveThrift(kind_)?text_["hivePrincipal"]->text().trimmed():QString{};
+    p.hiveJava=quesail::isHiveThrift(kind_)?text_["hiveJava"]->text().trimmed():QString{};
+    p.hiveKrb5Config=quesail::isHiveThrift(kind_)?text_["hiveKrb5Config"]->text().trimmed():QString{};
     p.iotdbTable=kind_==K::IoTDb && select_["iotdbModel"]->currentIndex()==1;
-    p.cassandraConsistency=navidog::isCqlFamily(kind_)?select_["cassandraConsistency"]->currentText():QString{};
+    p.cassandraConsistency=quesail::isCqlFamily(kind_)?select_["cassandraConsistency"]->currentText():QString{};
     auto& a=p.advanced;
-    a.sqlServerOdbcDriver=kind_==K::SQLServer?navidog::SqlServerOdbcDriver(select_["sqlServerOdbcDriver"]->currentIndex()):navidog::SqlServerOdbcDriver::Automatic;
-    a.connectTimeout=number_["connectTimeout"]->value();a.readTimeout=check_["readTimeoutEnabled"]->isChecked()?number_["readTimeout"]->value():0;a.writeTimeout=check_["writeTimeoutEnabled"]->isChecked()?number_["writeTimeout"]->value():0;a.keepAlive=check_["keepAlive"]->isChecked();a.keepAliveSeconds=number_["keepAliveSeconds"]->value();a.maxSessions=check_["limitSessions"]->isChecked()?number_["maxSessions"]->value():0;a.compression=check_["compression"]->isChecked();a.autoConnect=check_["autoConnect"]->isChecked();auto charset=select_["charset"]->currentText();if(!a.charset.isEmpty() || charset!=navidog::connectionCharset(p))a.charset=charset;a.socketFile=check_["useSocket"]->isChecked()?text_["socket"]->text().trimmed():QString{};a.applicationName=text_["applicationName"]->text();a.initialSql=initialSql_->toPlainText();
+    a.sqlServerOdbcDriver=kind_==K::SQLServer?quesail::SqlServerOdbcDriver(select_["sqlServerOdbcDriver"]->currentIndex()):quesail::SqlServerOdbcDriver::Automatic;
+    a.connectTimeout=number_["connectTimeout"]->value();a.readTimeout=check_["readTimeoutEnabled"]->isChecked()?number_["readTimeout"]->value():0;a.writeTimeout=check_["writeTimeoutEnabled"]->isChecked()?number_["writeTimeout"]->value():0;a.keepAlive=check_["keepAlive"]->isChecked();a.keepAliveSeconds=number_["keepAliveSeconds"]->value();a.maxSessions=check_["limitSessions"]->isChecked()?number_["maxSessions"]->value():0;a.compression=check_["compression"]->isChecked();a.autoConnect=check_["autoConnect"]->isChecked();auto charset=select_["charset"]->currentText();if(!a.charset.isEmpty() || charset!=quesail::connectionCharset(p))a.charset=charset;a.socketFile=check_["useSocket"]->isChecked()?text_["socket"]->text().trimmed():QString{};a.applicationName=text_["applicationName"]->text();a.initialSql=initialSql_->toPlainText();
     p.tdWsLibrary=kind_==K::Tdengine?text_["tdWsLibrary"]->text().trimmed():QString{};
     p.cnosTenant=kind_==K::CnosDb?text_["cnosTenant"]->text().trimmed():QString{};
     p.kafkaSasl=kind_==K::Kafka?select_["kafkaSasl"]->currentText():QString{};
     p.databendWarehouse=kind_==K::Databend?text_["databendWarehouse"]->text().trimmed():QString{};
-    p.tls=tls->isChecked();auto& s=p.ssl;s.verification=navidog::SslVerification(select_["sslVerification"]->currentIndex());s.keyFile=text_["sslKey"]->text().trimmed();s.certificateFile=text_["sslCertificate"]->text().trimmed();s.caFile=text_["sslCA"]->text().trimmed();s.serverName=text_["sslServerName"]->text().trimmed();s.ciphers=text_["sslCiphers"]->text().trimmed();s.tlsVersions=select_["tlsVersions"]->currentData().toString();s.walletDirectory=text_["oracleWallet"]->text().trimmed();s.serverDN=text_["oracleServerDN"]->text().trimmed();
+    p.tls=tls->isChecked();auto& s=p.ssl;s.verification=quesail::SslVerification(select_["sslVerification"]->currentIndex());s.keyFile=text_["sslKey"]->text().trimmed();s.certificateFile=text_["sslCertificate"]->text().trimmed();s.caFile=text_["sslCA"]->text().trimmed();s.serverName=text_["sslServerName"]->text().trimmed();s.ciphers=text_["sslCiphers"]->text().trimmed();s.tlsVersions=select_["tlsVersions"]->currentData().toString();s.walletDirectory=text_["oracleWallet"]->text().trimmed();s.serverDN=text_["oracleServerDN"]->text().trimmed();
     s.damengKeystoreDirectory = kind_ == K::Dameng ? text_["damengKeystoreDirectory"]->text().trimmed() : QString{};
     s.damengKeystorePassword = kind_ == K::Dameng && p.tls ? text_["damengKeystorePassword"]->text() : QString{};
     s.saveDamengKeystorePassword = kind_ == K::Dameng && p.tls && check_["saveDamengKeystorePassword"]->isChecked();
     if(s.saveDamengKeystorePassword && s.damengKeystorePassword.isEmpty())
         s.damengKeystorePassword = "changeit";
-    auto& t=p.ssh;t.enabled=kind_==K::Ssh || check_["useSsh"]->isChecked();t.host=text_["sshHost"]->text().trimmed();t.port=number_["sshPort"]->value();t.user=text_["sshUser"]->text().trimmed();t.authentication=navidog::SshAuthentication(select_["sshAuthentication"]->currentIndex());t.password=text_["sshPassword"]->text();t.keyFile=text_["sshKey"]->text().trimmed();t.passphrase=text_["sshPassphrase"]->text();t.knownHostsFile=text_["knownHosts"]->text().trimmed();t.hostKey=hostKey;t.savePassword=check_["saveSshPassword"]->isChecked();t.savePassphrase=check_["saveSshPassphrase"]->isChecked();
+    auto& t=p.ssh;t.enabled=kind_==K::Ssh || check_["useSsh"]->isChecked();t.host=text_["sshHost"]->text().trimmed();t.port=number_["sshPort"]->value();t.user=text_["sshUser"]->text().trimmed();t.authentication=quesail::SshAuthentication(select_["sshAuthentication"]->currentIndex());t.password=text_["sshPassword"]->text();t.keyFile=text_["sshKey"]->text().trimmed();t.passphrase=text_["sshPassphrase"]->text();t.knownHostsFile=text_["knownHosts"]->text().trimmed();t.hostKey=hostKey;t.savePassword=check_["saveSshPassword"]->isChecked();t.savePassphrase=check_["saveSshPassphrase"]->isChecked();
     if (kind_ == K::Ssh) {
         a = {};
         if (check_["sshOverrideDefaults"]->isChecked())
-            t.sessionOptions = navidog::SshSessionOptions{number_["sshKeepAlive"]->value(),number_["sshTimeout"]->value(),
+            t.sessionOptions = quesail::SshSessionOptions{number_["sshKeepAlive"]->value(),number_["sshTimeout"]->value(),
                 number_["sshOperationTimeout"]->value(),check_["sshCompression"]->isChecked()};
         else t.sessionOptions.reset();
         t.startupCommand = sshStartup_->toPlainText();
         t.runStartupCommand = check_["sshRunStartupCommand"]->isChecked() && !t.startupCommand.trimmed().isEmpty();
-        const bool key = t.authentication == navidog::SshAuthentication::PublicKey ||
-            t.authentication == navidog::SshAuthentication::PasswordAndKey;
-        const bool password = t.authentication == navidog::SshAuthentication::Password ||
-            t.authentication == navidog::SshAuthentication::PasswordAndKey;
+        const bool key = t.authentication == quesail::SshAuthentication::PublicKey ||
+            t.authentication == quesail::SshAuthentication::PasswordAndKey;
+        const bool password = t.authentication == quesail::SshAuthentication::Password ||
+            t.authentication == quesail::SshAuthentication::PasswordAndKey;
         if (!key) {
             t.keyFile.clear();
             t.passphrase.clear();
@@ -419,13 +419,13 @@ void ConnectionOptionsEditor::apply(navidog::ConnectionProfile& p)const {
         h.password=text_["serviceBusToken"]->text();
         h.savePassword=check_["saveServiceBusToken"]->isChecked();
     }
-    p.oracle.addressKind=oracleAddress->currentIndex()==1?navidog::OracleAddressKind::TNS:sid->isChecked()?navidog::OracleAddressKind::SID:navidog::OracleAddressKind::ServiceName;p.oracle.role=navidog::OracleRole(oracleRole->currentIndex());p.oracle.externalAuthentication=externalAuthentication->isChecked();p.oracle.clientDirectory=text_["oracleClient"]->text().trimmed();p.oracle.configDirectory=text_["oracleConfig"]->text().trimmed();p.savePassword=savePassword->isChecked();p.notes=notes_->toPlainText();
+    p.oracle.addressKind=oracleAddress->currentIndex()==1?quesail::OracleAddressKind::TNS:sid->isChecked()?quesail::OracleAddressKind::SID:quesail::OracleAddressKind::ServiceName;p.oracle.role=quesail::OracleRole(oracleRole->currentIndex());p.oracle.externalAuthentication=externalAuthentication->isChecked();p.oracle.clientDirectory=text_["oracleClient"]->text().trimmed();p.oracle.configDirectory=text_["oracleConfig"]->text().trimmed();p.savePassword=savePassword->isChecked();p.notes=notes_->toPlainText();
 }
 void ConnectionOptionsEditor::updateKind(K kind){kind_=kind;
-    initialSql_->setHighlightDialect(navidog::compilerDialectFor(kind).value_or(navidog::sql::compiler::Dialect::PostgreSQL));
-    const auto wire = navidog::nativeWireProfile(kind);
-    const bool mysql = navidog::isMySqlFamily(kind) || (wire && wire->protocol == K::MySQL);
-    const bool pg = navidog::usesNativePostgres(kind) || (wire && wire->protocol == K::PostgreSQL);
+    initialSql_->setHighlightDialect(quesail::compilerDialectFor(kind).value_or(quesail::sql::compiler::Dialect::PostgreSQL));
+    const auto wire = quesail::nativeWireProfile(kind);
+    const bool mysql = quesail::isMySqlFamily(kind) || (wire && wire->protocol == K::MySQL);
+    const bool pg = quesail::usesNativePostgres(kind) || (wire && wire->protocol == K::PostgreSQL);
     const bool oracle = kind == K::Oracle, obOracle = kind == K::OceanBaseOracle;
     const bool local = kind == K::SQLite;
     behaviorForm_->parentWidget()->setVisible(!local);
@@ -434,11 +434,11 @@ void ConnectionOptionsEditor::updateKind(K kind){kind_=kind;
     showRow(behaviorForm_, number_["connectTimeout"], !local);
     showRow(behaviorForm_, rows_["readTimeout"], !local);
     showRow(behaviorForm_, rows_["keepAliveSeconds"], pg || mysql);
-    showRow(behaviorForm_, rows_["writeTimeout"], pg || mysql || obOracle || navidog::isRedisFamily(kind));
+    showRow(behaviorForm_, rows_["writeTimeout"], pg || mysql || obOracle || quesail::isRedisFamily(kind));
     showRow(behaviorForm_, check_["compression"], mysql);
     showRow(behaviorForm_, check_["useSocket"], mysql);
     showRow(behaviorForm_, rows_["socket"], mysql);
-    showRow(advancedForm, rows_["jdbcDriverJar"], navidog::usesJdbcDriver(kind));
+    showRow(advancedForm, rows_["jdbcDriverJar"], quesail::usesJdbcDriver(kind));
     showRow(advancedForm, rows_["oracleClient"], oracle);
     showRow(advancedForm, rows_["oracleConfig"], oracle);
     showRow(advancedForm, select_["charset"], mysql || pg || oracle);
@@ -450,8 +450,8 @@ void ConnectionOptionsEditor::updateKind(K kind){kind_=kind;
     showRow(advancedForm,select_["kafkaSasl"],kind==K::Kafka);
     showRow(advancedForm,text_["serviceBusToken"],kind==K::ServiceBus);
     showRow(advancedForm,check_["saveServiceBusToken"],kind==K::ServiceBus);
-    check_["saveServiceBusToken"]->setEnabled(navidog::localSecretStoreAvailable());
-    const auto manual=navidog::manualJdbcProfile(kind);
+    check_["saveServiceBusToken"]->setEnabled(quesail::localSecretStoreAvailable());
+    const auto manual=quesail::manualJdbcProfile(kind);
     showRow(advancedForm,text_["jdbcDriverClass"],manual);
     showRow(advancedForm,text_["jdbcConnectionUrl"],manual);
     if (manual) {
@@ -461,43 +461,43 @@ void ConnectionOptionsEditor::updateKind(K kind){kind_=kind;
     }
 
     showRow(advancedForm,rows_["cacheJava"],kind==K::Cache);
-    showRow(advancedForm,number_["atelierPort"],navidog::isInterSystems(kind));
-    showRow(advancedForm,check_["atelierTls"],navidog::isInterSystems(kind));
+    showRow(advancedForm,number_["atelierPort"],quesail::isInterSystems(kind));
+    showRow(advancedForm,check_["atelierTls"],quesail::isInterSystems(kind));
     showRow(advancedForm,text_["bigQueryLocation"],kind==K::BigQuery);
     showRow(advancedForm,text_["bigQueryMaxBilled"],kind==K::BigQuery);
     showRow(advancedForm,select_["sqlServerOdbcDriver"],kind==K::SQLServer);
-    showRow(advancedForm,text_["hiveHttpPath"],navidog::isHiveThrift(kind));
-    showRow(advancedForm,text_["hivePrincipal"],navidog::isHiveThrift(kind));
-    showRow(advancedForm,rows_["hiveJava"],navidog::isHiveThrift(kind));
-    showRow(advancedForm,rows_["hiveKrb5Config"],navidog::isHiveThrift(kind));
+    showRow(advancedForm,text_["hiveHttpPath"],quesail::isHiveThrift(kind));
+    showRow(advancedForm,text_["hivePrincipal"],quesail::isHiveThrift(kind));
+    showRow(advancedForm,rows_["hiveJava"],quesail::isHiveThrift(kind));
+    showRow(advancedForm,rows_["hiveKrb5Config"],quesail::isHiveThrift(kind));
     showRow(advancedForm,select_["iotdbModel"],kind==K::IoTDb);
-    showRow(advancedForm,select_["cassandraConsistency"],navidog::isCqlFamily(kind));
+    showRow(advancedForm,select_["cassandraConsistency"],quesail::isCqlFamily(kind));
     auto* charset=select_["charset"];auto previous=charset->currentText();{QSignalBlocker block(charset);charset->clear();charset->addItems(mysql?QStringList{"utf8mb4","utf8mb3","latin1","gbk","gb18030","big5","sjis","ascii"}:pg?QStringList{"UTF8","LATIN1","WIN1252","GBK","GB18030","BIG5","SJIS"}:QStringList{"UTF8"});if(charset->findText(previous)>=0)charset->setCurrentText(previous);charset->setEditable(mysql || pg);}
     auto* ssl = sslForm_;
     const bool dameng = kind == K::Dameng;
-    const bool spanner = navidog::isSpanner(kind);
-    const bool redis = navidog::isRedisFamily(kind);
+    const bool spanner = quesail::isSpanner(kind);
+    const bool redis = quesail::isRedisFamily(kind);
     tls->setText(redis ? "使用 TLS 并验证服务器身份" : spanner ? "使用云端 TLS（本机模拟器关闭）" : "使用 SSL");
     showRow(ssl,rows_["damengKeystoreDirectory"],dameng);
     showRow(ssl,text_["damengKeystorePassword"],dameng);
     showRow(ssl,check_["saveDamengKeystorePassword"],dameng);
     showRow(ssl,rows_["damengTlsHelp"],dameng);
-    const bool httpVerification = navidog::isHttpMetadataService(kind) || kind==K::Mqtt || kind==K::Nats || kind==K::NebulaGraph || kind==K::BigQuery || kind==K::Neo4j || navidog::isCqlFamily(kind) || kind==K::RabbitMq || kind==K::Databend || kind==K::CnosDb || navidog::isEtcd(kind) || navidog::isTrinoFamily(kind);
+    const bool httpVerification = quesail::isHttpMetadataService(kind) || kind==K::Mqtt || kind==K::Nats || kind==K::NebulaGraph || kind==K::BigQuery || kind==K::Neo4j || quesail::isCqlFamily(kind) || kind==K::RabbitMq || kind==K::Databend || kind==K::CnosDb || quesail::isEtcd(kind) || quesail::isTrinoFamily(kind);
     if (auto* label=qobject_cast<QLabel*>(ssl->labelForField(rows_["sslCA"])))
-        label->setText(navidog::isTrinoFamily(kind)?"Java 信任库：":"CA 证书：");
-    showRow(ssl,select_["sslVerification"],!redis && !dameng && !spanner && !httpVerification && kind!=K::Kafka && kind!=K::Tdengine && !navidog::isCqlFamily(kind));
-    for(auto key:{"sslKey","sslCertificate","sslCA"}){auto* row=rows_[key];showRow(ssl,row,(!redis || QString(key)=="sslCA") && !oracle && !dameng && !spanner && kind!=K::SQLServer && kind!=K::Tdengine && kind!=K::Neo4j && ((!httpVerification && !navidog::isCqlFamily(kind)) || kind==K::RavenDb || QString(key)=="sslCA"));}
+        label->setText(quesail::isTrinoFamily(kind)?"Java 信任库：":"CA 证书：");
+    showRow(ssl,select_["sslVerification"],!redis && !dameng && !spanner && !httpVerification && kind!=K::Kafka && kind!=K::Tdengine && !quesail::isCqlFamily(kind));
+    for(auto key:{"sslKey","sslCertificate","sslCA"}){auto* row=rows_[key];showRow(ssl,row,(!redis || QString(key)=="sslCA") && !oracle && !dameng && !spanner && kind!=K::SQLServer && kind!=K::Tdengine && kind!=K::Neo4j && ((!httpVerification && !quesail::isCqlFamily(kind)) || kind==K::RavenDb || QString(key)=="sslCA"));}
     showRow(ssl, rows_["oracleWallet"], oracle);
     showRow(ssl, select_["tlsVersions"], (mysql || pg || obOracle) && !spanner);
     const bool showSslTextFields = !dameng && !spanner && kind != K::Neo4j && kind != K::Kafka &&
-        kind != K::Tdengine && !navidog::isCqlFamily(kind);
+        kind != K::Tdengine && !quesail::isCqlFamily(kind);
     showRow(ssl, text_["sslCiphers"], showSslTextFields && (mysql || obOracle));
     showRow(ssl, text_["sslServerName"],
-        showSslTextFields && !oracle && !obOracle && !navidog::isTrinoFamily(kind) && kind != K::NebulaGraph);
+        showSslTextFields && !oracle && !obOracle && !quesail::isTrinoFamily(kind) && kind != K::NebulaGraph);
     showRow(ssl, text_["oracleServerDN"], showSslTextFields && oracle);
     updateEnabled();
 }
-void ConnectionOptionsEditor::updateEnabled(){if(check_.isEmpty() || !check_.contains("useProxy"))return;bool ssh=kind_==K::Ssh || check_["useSsh"]->isChecked(),http=check_["useHttp"]->isChecked();check_["useSsh"]->setEnabled(kind_!=K::Access && navidog::sshAvailable() && !http);check_["useHttp"]->setEnabled((navidog::isMySqlFamily(kind_) || navidog::usesNativePostgres(kind_) || kind_==K::SQLite) && !ssh);
+void ConnectionOptionsEditor::updateEnabled(){if(check_.isEmpty() || !check_.contains("useProxy"))return;bool ssh=kind_==K::Ssh || check_["useSsh"]->isChecked(),http=check_["useHttp"]->isChecked();check_["useSsh"]->setEnabled(kind_!=K::Access && quesail::sshAvailable() && !http);check_["useHttp"]->setEnabled((quesail::isMySqlFamily(kind_) || quesail::usesNativePostgres(kind_) || kind_==K::SQLite) && !ssh);
     const bool standalone = kind_ == K::Ssh;
     sshHeading_->setText(standalone ? "连接地址" : "SSH 隧道");
     showRow(sshForm, check_["useSsh"], !standalone);
@@ -514,8 +514,8 @@ void ConnectionOptionsEditor::updateEnabled(){if(check_.isEmpty() || !check_.con
     for(auto key:{"sslKey","sslCertificate","sslCA","oracleWallet"})rows_[key]->setEnabled(tls->isChecked() && !http);for(auto key:{"sslServerName","sslCiphers","oracleServerDN"})text_[key]->setEnabled(tls->isChecked() && !http);select_["tlsVersions"]->setEnabled(tls->isChecked() && !http);select_["sslVerification"]->setEnabled(tls->isChecked() && !http);tls->setEnabled(!http);
     rows_["damengKeystoreDirectory"]->setEnabled(tls->isChecked());
     text_["damengKeystorePassword"]->setEnabled(tls->isChecked());
-    check_["saveDamengKeystorePassword"]->setEnabled(tls->isChecked() && navidog::localSecretStoreAvailable());
-    for(auto key:{"sshHost","sshUser","sshPassword","sshPassphrase","knownHosts","sshKey"})text_[key]->setEnabled(ssh);number_["sshPort"]->setEnabled(ssh);select_["sshAuthentication"]->setEnabled(ssh);int method=select_["sshAuthentication"]->currentIndex();bool password=method==0 || method==2,key=method==1 || method==2;text_["sshPassword"]->setEnabled(ssh && password);rows_["sshKey"]->setEnabled(ssh && key);text_["sshPassphrase"]->setEnabled(ssh && key);check_["saveSshPassword"]->setEnabled(ssh && password && navidog::localSecretStoreAvailable());check_["saveSshPassphrase"]->setEnabled(ssh && key && navidog::localSecretStoreAvailable());
+    check_["saveDamengKeystorePassword"]->setEnabled(tls->isChecked() && quesail::localSecretStoreAvailable());
+    for(auto key:{"sshHost","sshUser","sshPassword","sshPassphrase","knownHosts","sshKey"})text_[key]->setEnabled(ssh);number_["sshPort"]->setEnabled(ssh);select_["sshAuthentication"]->setEnabled(ssh);int method=select_["sshAuthentication"]->currentIndex();bool password=method==0 || method==2,key=method==1 || method==2;text_["sshPassword"]->setEnabled(ssh && password);rows_["sshKey"]->setEnabled(ssh && key);text_["sshPassphrase"]->setEnabled(ssh && key);check_["saveSshPassword"]->setEnabled(ssh && password && quesail::localSecretStoreAvailable());check_["saveSshPassphrase"]->setEnabled(ssh && key && quesail::localSecretStoreAvailable());
     auto showAuth = [this](QWidget* field, bool visible) {
 #if QT_VERSION >= QT_VERSION_CHECK(6, 4, 0)
         sshAuthForm_->setRowVisible(field, visible);
@@ -528,5 +528,5 @@ void ConnectionOptionsEditor::updateEnabled(){if(check_.isEmpty() || !check_.con
     showAuth(rows_["sshKey"], !standalone || key);
     showAuth(text_["sshPassphrase"], !standalone || key);
     showAuth(check_["saveSshPassphrase"], !standalone || key);
-    text_["httpUrl"]->setEnabled(http);check_["httpAuthentication"]->setEnabled(http);check_["httpBase64"]->setEnabled(http);bool auth=http && check_["httpAuthentication"]->isChecked();text_["httpUser"]->setEnabled(auth);text_["httpPassword"]->setEnabled(auth);check_["saveHttpPassword"]->setEnabled(auth && navidog::localSecretStoreAvailable());check_["useProxy"]->setEnabled(http);bool proxy=http && check_["useProxy"]->isChecked();for(auto key:{"proxyHost","proxyUser","proxyPassword"})text_[key]->setEnabled(proxy);number_["proxyPort"]->setEnabled(proxy);
+    text_["httpUrl"]->setEnabled(http);check_["httpAuthentication"]->setEnabled(http);check_["httpBase64"]->setEnabled(http);bool auth=http && check_["httpAuthentication"]->isChecked();text_["httpUser"]->setEnabled(auth);text_["httpPassword"]->setEnabled(auth);check_["saveHttpPassword"]->setEnabled(auth && quesail::localSecretStoreAvailable());check_["useProxy"]->setEnabled(http);bool proxy=http && check_["useProxy"]->isChecked();for(auto key:{"proxyHost","proxyUser","proxyPassword"})text_[key]->setEnabled(proxy);number_["proxyPort"]->setEnabled(proxy);
 }

@@ -1,11 +1,11 @@
-#include "navidog/sql/compiler/compiler.hpp"
-#include "navidog/sql/compiler/conversion.hpp"
-#include "navidog/sql/compiler/formatter.hpp"
-#include "navidog/sql/compiler/script_context.hpp"
+#include "quesail/sql/compiler/compiler.hpp"
+#include "quesail/sql/compiler/conversion.hpp"
+#include "quesail/sql/compiler/formatter.hpp"
+#include "quesail/sql/compiler/script_context.hpp"
 #include <future>
 #include <iostream>
 #include <stdexcept>
-using namespace navidog::sql::compiler;
+using namespace quesail::sql::compiler;
 void check(bool yes,const char *text){if(!yes)throw std::runtime_error(text);}
 std::unique_ptr<Compilation> parse(Dialect d,const std::string &sql,const CatalogSnapshot *catalog=nullptr,NameResolutionContext names={}) {
   auto c=compile(d,sql,{},catalog,std::move(names));

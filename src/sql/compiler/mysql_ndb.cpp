@@ -8,7 +8,7 @@
 #include <unordered_set>
 #include <utility>
 
-namespace navidog::sql::compiler {
+namespace quesail::sql::compiler {
 bool mysqlNdbEngine(std::string_view name) {
   const auto engine = asciiUpper(name);
   return engine == "NDB" || engine == "NDBCLUSTER";
@@ -448,4 +448,4 @@ std::optional<Diagnostic> MySqlNdbDiskCatalog::observe(const ModelStatement &sta
   objects_.insert_or_assign(file, Entry{fileKind, command.name});
   return {};
 }
-} // namespace navidog::sql::compiler
+} // namespace quesail::sql::compiler

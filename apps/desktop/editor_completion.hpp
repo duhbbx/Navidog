@@ -1,6 +1,6 @@
 #pragma once
-#include "navidog/metadata_cache.hpp"
-#include "navidog/sql/compiler/completion.hpp"
+#include "quesail/metadata_cache.hpp"
+#include "quesail/sql/compiler/completion.hpp"
 #include <QObject>
 #include <QTimer>
 #include <atomic>
@@ -25,8 +25,8 @@ public:
   using Read = std::function<std::pair<QString, int>()>;
   SqlCompletionController(Read, QObject *parent = nullptr);
   ~SqlCompletionController() override;
-  void setContext(navidog::DatabaseKind, const QString &, const QString &, bool calciteExtensions, navidog::sql::compiler::ServerVersionOptions versions = {});
-  void setMetadataSnapshot(navidog::MetadataSnapshotPtr, QVector<navidog::MetadataSnapshotPtr> related);
+  void setContext(quesail::DatabaseKind, const QString &, const QString &, bool calciteExtensions, quesail::sql::compiler::ServerVersionOptions versions = {});
+  void setMetadataSnapshot(quesail::MetadataSnapshotPtr, QVector<quesail::MetadataSnapshotPtr> related);
   void invalidate();
   void setRedisKeys(QVector<QByteArray> keys) { redisKeys_ = std::move(keys); invalidate(); }
   void setSnippets(QVector<QPair<QString,QString>> items) { snippets_ = std::move(items); invalidate(); }
@@ -39,13 +39,13 @@ private:
   Read read_;
   QVector<QPair<QString,QString>> snippets_;
   QTimer timer_;
-  navidog::DatabaseKind kind_ = navidog::DatabaseKind::Unknown;
+  quesail::DatabaseKind kind_ = quesail::DatabaseKind::Unknown;
   QString database_, schema_;
   QVector<QByteArray> redisKeys_;
-  navidog::MetadataSnapshotPtr metadata_;
-  QVector<navidog::MetadataSnapshotPtr> related_;
+  quesail::MetadataSnapshotPtr metadata_;
+  QVector<quesail::MetadataSnapshotPtr> related_;
   bool calciteExtensions_ = false;
-  navidog::sql::compiler::ServerVersionOptions serverVersions_;
+  quesail::sql::compiler::ServerVersionOptions serverVersions_;
   std::uint64_t generation_ = 0;
   bool running_ = false, requested_ = false, activeRequest_ = false;
   Activation activation_ = Activation::Automatic;

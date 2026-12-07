@@ -11,7 +11,7 @@ class QResizeEvent;
 class QToolButton;
 class QTreeWidget;
 
-namespace navidog::ui {
+namespace quesail::ui {
 
 class WorkspaceTabs final : public QTabWidget {
     Q_OBJECT
@@ -61,4 +61,4 @@ private:
     bool pickerAllTabs_ = true;
 };
 
-} // namespace navidog::ui
+} // namespace quesail::ui

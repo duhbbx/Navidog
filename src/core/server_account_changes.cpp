@@ -1,27 +1,27 @@
 #include "ignite3_accounts.hpp"
-#include "navidog/intersystems.hpp"
-#include "navidog/materialize.hpp"
+#include "quesail/intersystems.hpp"
+#include "quesail/materialize.hpp"
 #include "dremio.hpp"
-#include "navidog/nacos_accounts.hpp"
-#include "navidog/informix.hpp"
+#include "quesail/nacos_accounts.hpp"
+#include "quesail/informix.hpp"
 #include "databend_table.hpp"
 #include "postgres_catalog_names.hpp"
 #include "server_accounts_internal.hpp"
-#include "navidog/vector_service.hpp"
-#include "navidog/etcd_commands.hpp"
-#include "navidog/tdengine.hpp"
-#include "navidog/iotdb.hpp"
-#include "navidog/cnosdb.hpp"
-#include "navidog/manticore.hpp"
-#include "navidog/spanner.hpp"
-#include "navidog/namespace_design.hpp"
-#include "navidog/snowflake_catalog.hpp"
-#include "navidog/databricks_catalog.hpp"
-#include "navidog/tablespaces.hpp"
+#include "quesail/vector_service.hpp"
+#include "quesail/etcd_commands.hpp"
+#include "quesail/tdengine.hpp"
+#include "quesail/iotdb.hpp"
+#include "quesail/cnosdb.hpp"
+#include "quesail/manticore.hpp"
+#include "quesail/spanner.hpp"
+#include "quesail/namespace_design.hpp"
+#include "quesail/snowflake_catalog.hpp"
+#include "quesail/databricks_catalog.hpp"
+#include "quesail/tablespaces.hpp"
 #include <QVersionNumber>
 #include <QJsonDocument>
 
-namespace navidog {
+namespace quesail {
 using E = AccountEngine;
 using A = AccountAction;
 using S = AccountScope;
@@ -1741,4 +1741,4 @@ void applyServerAccountChange(Database &db, const ConnectionProfile &p, const Se
         fail("服务器拒绝账号变更。请核对账号范围、当前权限和服务器密码策略。");
     }
 }
-} // namespace navidog
+} // namespace quesail

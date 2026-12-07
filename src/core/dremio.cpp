@@ -10,7 +10,7 @@
 #include <algorithm>
 #include <stdexcept>
 
-namespace navidog {
+namespace quesail {
 namespace {
 constexpr auto kind=DatabaseKind::Dremio;
 

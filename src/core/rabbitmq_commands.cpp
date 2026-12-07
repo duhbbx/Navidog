@@ -1,11 +1,11 @@
-#include "navidog/rabbitmq_commands.hpp"
+#include "quesail/rabbitmq_commands.hpp"
 
 #include "../drivers/collector.hpp"
 
 #include <QRegularExpression>
 #include <QUrl>
 
-namespace navidog {
+namespace quesail {
 namespace {
 
 using native::fail;

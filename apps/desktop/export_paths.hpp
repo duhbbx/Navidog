@@ -4,7 +4,7 @@
 #include <QFileDialog>
 #include <QString>
 
-namespace navidog {
+namespace quesail {
 struct ConnectionProfile;
 struct QueryResult;
 struct TableDefinition;
@@ -29,4 +29,4 @@ QString exportCachedResult(QWidget *, const QueryResult &, const ExportContext &
                            const QString &purpose, DatabaseKind, QString tableName,
                            const TableDefinition *tableDefinition = nullptr);
 } // namespace ui
-} // namespace navidog
+} // namespace quesail

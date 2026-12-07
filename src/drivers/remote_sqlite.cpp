@@ -1,11 +1,11 @@
-#include "navidog/remote_sqlite.hpp"
+#include "quesail/remote_sqlite.hpp"
 #include "collector.hpp"
 
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QSet>
 
-namespace navidog {
+namespace quesail {
 using native::fail;
 
 bool isSqliteHttpInfoCommand(const QString& text) {

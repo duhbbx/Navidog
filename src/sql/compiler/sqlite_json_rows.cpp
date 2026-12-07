@@ -1,6 +1,6 @@
 #include "parser.hpp"
 
-namespace navidog::sql::compiler {
+namespace quesail::sql::compiler {
 std::optional<SqliteJsonWalkKind> sqliteJsonWalkKind(std::string_view name) {
   const auto upper = asciiUpper(name);
   if (upper == "JSON_EACH") return SqliteJsonWalkKind::Each;
@@ -112,4 +112,4 @@ void validateSqliteJsonWalks(Compilation &c) {
       }
     }
 }
-} // namespace navidog::sql::compiler
+} // namespace quesail::sql::compiler

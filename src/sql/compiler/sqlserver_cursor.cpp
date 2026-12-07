@@ -2,7 +2,7 @@
 #include <algorithm>
 #include <charconv>
 
-namespace navidog::sql::compiler {
+namespace quesail::sql::compiler {
 bool Parser::sqlServerCursorAhead() const {
   if (context_.dialect != Dialect::SQLServer) return false;
   if (at("OPEN") || at("FETCH") || at("CLOSE") || at("DEALLOCATE")) return true;
@@ -178,4 +178,4 @@ Statement Parser::sqlServerCursor() {
   result.sqlServerCursor = std::make_shared<const SqlServerCursorSyntax>(std::move(cursor));
   return result;
 }
-} // namespace navidog::sql::compiler
+} // namespace quesail::sql::compiler

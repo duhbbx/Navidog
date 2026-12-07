@@ -1,11 +1,11 @@
 #include "parser.hpp"
 #include "firebird_temporal.hpp"
-#include "navidog/sql/compiler/dialect_features.hpp"
+#include "quesail/sql/compiler/dialect_features.hpp"
 #include <algorithm>
 #include <array>
 #include <set>
 
-namespace navidog::sql::compiler {
+namespace quesail::sql::compiler {
 namespace {
 constexpr std::array<const char *,7> fields={"","YEAR","MONTH","DAY","HOUR","MINUTE","SECOND"};
 constexpr std::array<int, 7> trinoLeadingPrecision = {0, 9, 10, 9, 10, 12, 13};
@@ -270,4 +270,4 @@ ExprId Parser::extractExpression() {
   take();expect("FROM");auto value=expression();requireScalar(value);expect(")");
   return node({ExprKind::Extract,{begin,previous().range.end},spelling,{}, {value}});
 }
-} // namespace navidog::sql::compiler
+} // namespace quesail::sql::compiler

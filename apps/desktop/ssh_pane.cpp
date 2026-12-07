@@ -2,8 +2,8 @@
 #include "ssh_terminal.hpp"
 #include "ssh_key_dialog.hpp"
 #include "components.hpp"
-#include "navidog/ssh_session.hpp"
-#include "navidog/local_store.hpp"
+#include "quesail/ssh_session.hpp"
+#include "quesail/local_store.hpp"
 #include <algorithm>
 #include <QClipboard>
 #include <QCompleter>
@@ -46,26 +46,26 @@
 #include <map>
 #include <limits>
 
-Q_DECLARE_METATYPE(navidog::SftpDirectory)
+Q_DECLARE_METATYPE(quesail::SftpDirectory)
 
 namespace {
-using navidog::ui::Button;
-using navidog::ui::NumberInput;
-using navidog::ui::TextInput;
-using Icon = navidog::ui::QuickActionIcon;
-using Profile = navidog::ConnectionProfile;
-using Session = navidog::SshSession;
+using quesail::ui::Button;
+using quesail::ui::NumberInput;
+using quesail::ui::TextInput;
+using Icon = quesail::ui::QuickActionIcon;
+using Profile = quesail::ConnectionProfile;
+using Session = quesail::SshSession;
 
 class Worker final : public QObject {
     Q_OBJECT
 public:
-    using FileOperation = std::function<void(Session&, const navidog::SftpProgress&)>;
+    using FileOperation = std::function<void(Session&, const quesail::SftpProgress&)>;
     explicit Worker(Profile profile) : profile_(std::move(profile)) {}
 
-    void connectShell(const QSize &size, const navidog::Cancellation &cancel, const QString &startupCommand) {
+    void connectShell(const QSize &size, const quesail::Cancellation &cancel, const QString &startupCommand) {
         try {
-            session_ = navidog::openSshSession(profile_, cancel, [this](int index) { emit connecting(index); });
-        } catch (const navidog::SshHostKeyError &error) {
+            session_ = quesail::openSshSession(profile_, cancel, [this](int index) { emit connecting(index); });
+        } catch (const quesail::SshHostKeyError &error) {
             emit untrusted(error.publicKey, error.fingerprint, error.mismatch, error.hop);
             return;
         } catch (const std::exception &error) {
@@ -100,8 +100,8 @@ public:
 
     void files(const QString &directory, const FileOperation &operation, bool listAfterward) {
         try {
-            if (!session_) session_ = navidog::openSshSession(profile_);
-            if (!fileKeepAlive_ && navidog::effectiveSshSessionOptions(profile_).keepAliveSeconds>0) {
+            if (!session_) session_ = quesail::openSshSession(profile_);
+            if (!fileKeepAlive_ && quesail::effectiveSshSessionOptions(profile_).keepAliveSeconds>0) {
                 fileKeepAlive_ = new QTimer(this);
                 connect(fileKeepAlive_, &QTimer::timeout, this, [this] {
                     if (!session_) return;
@@ -131,7 +131,7 @@ public:
             auto transport = profile_;
             transport.host = remote;
             transport.port = port;
-            auto tunnel = navidog::openSshTunnel(transport, local);
+            auto tunnel = quesail::openSshTunnel(transport, local);
             const int listening = tunnel->port();
             forwards_.emplace(listening, std::move(tunnel));
             if (!forwardTimer_) {
@@ -169,7 +169,7 @@ signals:
     void shellOutput(const QByteArray &bytes);
     void shellEnded(const QString &message);
     void sendFailed(const QString &message);
-    void directoryReady(const navidog::SftpDirectory &directory);
+    void directoryReady(const quesail::SftpDirectory &directory);
     void progress(qint64 bytes);
     void jobDone(const QString &error);
     void forwardOpened(int local, const QString &host, int remote);
@@ -198,7 +198,7 @@ private:
 
     Profile profile_;
     std::unique_ptr<Session> session_;
-    std::map<int, std::unique_ptr<navidog::SshTunnel>> forwards_;
+    std::map<int, std::unique_ptr<quesail::SshTunnel>> forwards_;
     QTimer *forwardTimer_ = nullptr, *fileKeepAlive_ = nullptr;
     bool outputPending_ = false;
 };
@@ -290,7 +290,7 @@ protected:
             })) return;
         QDrag drag(this);
         auto *mime = new QMimeData;
-        mime->setData("application/x-navidog-sftp-file", "file");
+        mime->setData("application/x-quesail-sftp-file", "file");
         drag.setMimeData(mime);
         drag.exec(Qt::CopyAction);
     }
@@ -318,13 +318,13 @@ class SshPane::State {
 public:
     State(SshPane* pane, QWidget* content, TrustHostKey trust, std::function<void()> status, RequestSplit split)
         : pane_(pane), trust_(std::move(trust)), statusChanged_(std::move(status)) {
-        qRegisterMetaType<navidog::SftpDirectory>();
+        qRegisterMetaType<quesail::SftpDirectory>();
         auto* root = new QVBoxLayout(content);
         root->setContentsMargins(12, 10, 12, 10);
         root->setSpacing(8);
         auto* header = new QHBoxLayout;
         auto* icon = new QLabel;
-        icon->setPixmap(navidog::ui::quickActionIcon(Icon::Terminal).pixmap(30, 30));
+        icon->setPixmap(quesail::ui::quickActionIcon(Icon::Terminal).pixmap(30, 30));
         header->addWidget(icon);
         auto* titles = new QVBoxLayout;
         titles->setSpacing(1);
@@ -392,15 +392,15 @@ public:
     void start(Profile profile, bool allowStartup = true, bool connectNow = true) {
         stop({});
         profile_ = std::move(profile);
-        const auto environment = navidog::sshEnvironmentLabel(profile_.ssh.environment);
+        const auto environment = quesail::sshEnvironmentLabel(profile_.ssh.environment);
         host_->setText(endpoint(profile_.ssh) + (environment.isEmpty() ? QString{} : QString("  [%1]").arg(environment)));
-        if (profile_.ssh.environment == navidog::SshEnvironment::Production) {
+        if (profile_.ssh.environment == quesail::SshEnvironment::Production) {
             const auto dark = host_->palette().window().color().lightness() < 128;
             host_->setStyleSheet(dark ? "color:#ff9a92" : "color:#a0352d");
         } else host_->setStyleSheet({});
         {
             const QSignalBlocker block(autoSave_);
-            autoSave_->setChecked(profile_.ssh.environment != navidog::SshEnvironment::Production &&
+            autoSave_->setChecked(profile_.ssh.environment != quesail::SshEnvironment::Production &&
                                  QSettings().value(autoSaveKey(), false).toBool());
         }
         QStringList hops{QStringLiteral("本机")};
@@ -481,7 +481,7 @@ public:
             terminal_->setSender({});
             notice_->setText(message);
         });
-        connectionCancel_ = navidog::cancellation();
+        connectionCancel_ = quesail::cancellation();
         const auto startup = allowStartup && profile_.ssh.runStartupCommand ? profile_.ssh.startupCommand : QString{};
         call(shell_, [size = terminal_->cells(), cancel = connectionCancel_, startup](Worker* worker) {
             worker->connectShell(size, cancel, startup);
@@ -518,7 +518,7 @@ public:
                 notice_->setText("这个连接尚未保存登录命令。");
                 return;
             }
-            const auto scope = navidog::sshEnvironmentLabel(profile->ssh.environment);
+            const auto scope = quesail::sshEnvironmentLabel(profile->ssh.environment);
             if (!confirmTransfer("重连并执行登录命令",
                     QString("%1  %2\n将重新打开 SSH 会话并执行以下命令。\n\n%3")
                         .arg(scope, endpoint(profile->ssh), profile->ssh.startupCommand))) return;
@@ -535,12 +535,12 @@ public:
         tabs_->setCurrentIndex(qBound(0, state["view"].toInt(), tabs_->count() - 1));
     }
     bool usesProfile(const QString &id) const { return profile_.id == id || profile_.ssh.jumpIds.contains(id); }
-    navidog::SshEnvironment profileEnvironment() const { return profile_.ssh.environment; }
+    quesail::SshEnvironment profileEnvironment() const { return profile_.ssh.environment; }
     void focusTerminal() { tabs_->setCurrentIndex(0); terminal_->setFocus(Qt::ShortcutFocusReason); }
     void setCursorAppearance(SshCursorStyle style, bool blinking) { terminal_->setCursorAppearance(style, blinking); }
 
 private:
-    static QString endpoint(const navidog::SshConnectionOptions &options) {
+    static QString endpoint(const quesail::SshConnectionOptions &options) {
         return QString("%1@%2:%3").arg(options.user, options.host).arg(options.port);
     }
 
@@ -558,16 +558,16 @@ private:
             return;
         }
         const auto key = publicKey.read(16385);
-        const auto fingerprint = navidog::sshPublicKeyFingerprint(key);
+        const auto fingerprint = quesail::sshPublicKeyFingerprint(key);
         if (fingerprint.isEmpty()) { notice_->setText("所选公钥无效。"); return; }
         if (!confirmTransfer("部署 SSH 公钥", QString("向 %1 的 ~/.ssh/authorized_keys 追加以下公钥，并尝试以此密钥登录。\n\n%2")
                 .arg(host_->text(), fingerprint))) return;
         auto verification = profile_;
-        verification.ssh.authentication = navidog::SshAuthentication::PublicKey;
+        verification.ssh.authentication = quesail::SshAuthentication::PublicKey;
         verification.ssh.password.clear();
         verification.ssh.passphrase = profile_.ssh.keyFile == path ? profile_.ssh.passphrase : QString{};
         verification.ssh.keyFile = path;
-        if (verification.ssh.passphrase.isEmpty() && !navidog::hasSshKeychainPassphrase(path)) {
+        if (verification.ssh.passphrase.isEmpty() && !quesail::hasSshKeychainPassphrase(path)) {
             bool accepted = false;
             verification.ssh.passphrase = QInputDialog::getText(pane_, "验证新密钥",
                 "请输入私钥密码。未加密的私钥可留空。", QLineEdit::Password, {}, &accepted);
@@ -578,7 +578,7 @@ private:
             const bool deployed = session.authorizePublicKey(key);
             const auto status = deployed ? QStringLiteral("公钥已写入") : QStringLiteral("服务端已存在此公钥");
             try {
-                navidog::openSshSession(verification);
+                quesail::openSshSession(verification);
                 *result = status + " · 公钥登录验证成功";
             } catch (const std::exception &e) {
                 *result = status + " · 登录验证失败：" + QString::fromUtf8(e.what());
@@ -589,7 +589,7 @@ private:
     }
 
     void showCommands() {
-        navidog::ui::Dialog dialog(pane_);
+        quesail::ui::Dialog dialog(pane_);
         dialog.setWindowTitle("SSH 命令");
         dialog.resize(590, 410);
         auto *layout = new QVBoxLayout(&dialog);
@@ -610,7 +610,7 @@ private:
         input->setMaxLength(4096);
         input->setFont(QFontDatabase::systemFont(QFontDatabase::FixedFont));
         layout->addWidget(input);
-        auto *remember = new navidog::ui::CheckBox("记录通过此窗口执行的命令");
+        auto *remember = new quesail::ui::CheckBox("记录通过此窗口执行的命令");
         remember->setToolTip("请勿在命令中保存密码、令牌等凭据。终端输入和输出不会进入历史。");
         layout->addWidget(remember);
         auto *error = label("sshCommandFeedback");
@@ -620,7 +620,7 @@ private:
         const auto storagePath = profile_.credentialStorePath;
         try {
             if (!storagePath.isEmpty()) {
-                const auto json = QJsonDocument::fromJson(navidog::LocalStore(storagePath).document(storageKey)
+                const auto json = QJsonDocument::fromJson(quesail::LocalStore(storagePath).document(storageKey)
                                                               .value_or(QByteArray{})).object();
                 remember->setChecked(json["remember"].toBool());
                 for (const auto &value : json["snippets"].toArray()) snippets->addItem(value.toString());
@@ -655,7 +655,7 @@ private:
             try {
                 const QJsonObject json{{"remember", remember->isChecked()}, {"snippets", entries(snippets)},
                                        {"history", entries(history)}};
-                navidog::LocalStore(storagePath).putDocument(storageKey, QJsonDocument(json).toJson(QJsonDocument::Compact));
+                quesail::LocalStore(storagePath).putDocument(storageKey, QJsonDocument(json).toJson(QJsonDocument::Compact));
             } catch (const std::exception &e) {
                 error->setText(QString::fromUtf8(e.what()));
             }
@@ -729,7 +729,7 @@ private:
         auto *layout = new QVBoxLayout(page);
         layout->setContentsMargins(0, 5, 0, 0);
         auto *actions = new QHBoxLayout;
-        navidog::ui::compactToolbarRow(actions, 0, 0, 0);
+        quesail::ui::compactToolbarRow(actions, 0, 0, 0);
         button(actions, "命令", "sshCommands", Icon::Terminal, [this] { showCommands(); });
         button(actions, "密钥", "sshKeys", Icon::Key, [this] { showKeys(); });
         actions->addStretch();
@@ -745,8 +745,8 @@ private:
         query->setPlaceholderText("查找终端输出");
         query->setMaxLength(256);
         row->addWidget(query, 1);
-        auto *regex = new navidog::ui::CheckBox("正则");
-        auto *matchCase = new navidog::ui::CheckBox("区分大小写");
+        auto *regex = new quesail::ui::CheckBox("正则");
+        auto *matchCase = new quesail::ui::CheckBox("区分大小写");
         row->addWidget(regex);
         row->addWidget(matchCase);
         auto *count = label("sshSearchCount");
@@ -775,7 +775,7 @@ private:
         searchBar->hide();
         layout->addWidget(searchBar);
         layout->addWidget(terminal_, 1);
-        tabs_->addTab(page, navidog::ui::quickActionIcon(Icon::Terminal, false), "终端");
+        tabs_->addTab(page, quesail::ui::quickActionIcon(Icon::Terminal, false), "终端");
     }
     static QLabel* label(const QString &name) {
         auto* result = new QLabel;
@@ -833,7 +833,7 @@ private:
         refresh_ = button(location, "刷新", "sftpRefresh", Icon::Refresh, [this] { list(remotePath_->text()); });
         QObject::connect(remotePath_, &QLineEdit::returnPressed, pane_, [this] { list(remotePath_->text()); });
         remoteLayout->addLayout(location);
-        follow_ = new navidog::ui::CheckBox("跟随终端目录");
+        follow_ = new quesail::ui::CheckBox("跟随终端目录");
         follow_->setObjectName("sftpFollowTerminal");
         follow_->setToolTip("接收当前 SSH 终端的 OSC 7 目录通知。可在帮助中查看 Bash 和 Zsh 设置。");
         QObject::connect(follow_, &QCheckBox::toggled, pane_, [this] {
@@ -841,9 +841,9 @@ private:
             followDirectory();
         });
         auto *integration = new QHBoxLayout;
-        navidog::ui::compactToolbarRow(integration, 0, 0, 0);
+        quesail::ui::compactToolbarRow(integration, 0, 0, 0);
         integration->addWidget(follow_);
-        autoSave_ = new navidog::ui::CheckBox("自动上传编辑");
+        autoSave_ = new quesail::ui::CheckBox("自动上传编辑");
         autoSave_->setObjectName("sftpAutoSaveEdits");
         autoSave_->setToolTip("本地编辑器保存后自动上传。发现远端变化时暂停并保留本地文件。");
         integration->addWidget(autoSave_);
@@ -856,7 +856,7 @@ private:
         button(integration, "Shell 集成", "sftpShellIntegration", Icon::Terminal, [this] { showShellIntegration(); });
         remoteLayout->addLayout(integration);
         auto* tools = new QHBoxLayout;
-        navidog::ui::compactToolbarRow(tools, 0, 0, 0);
+        quesail::ui::compactToolbarRow(tools, 0, 0, 0);
         upload_ = button(tools, "上传", "sftpUpload", Icon::Import, [this]{ upload(); });
         download_ = button(tools, "下载", "sftpDownload", Icon::Export, [this]{ download(); });
         const QKeySequence uploadKey("Ctrl+Shift+U"), downloadKey("Ctrl+Shift+D");
@@ -938,7 +938,7 @@ private:
             auto *item = filesTree_->itemAt(point);
             if (!item) return;
             if (!item->isSelected()) filesTree_->setCurrentItem(item);
-            navidog::ui::ContextMenu menu(filesTree_);
+            quesail::ui::ContextMenu menu(filesTree_);
             menu.addAction("下载到本地目录", download_, &QToolButton::click)->setEnabled(download_->isEnabled());
             menu.addAction("另存为", pane_, [this] { downloadAs(); })
                 ->setEnabled(download_->isEnabled() && filesTree_->selectedItems().size() == 1);
@@ -957,11 +957,11 @@ private:
             auto *selection = localFiles_->selectionModel();
             if (!selection->isSelected(index))
                 selection->setCurrentIndex(index, QItemSelectionModel::ClearAndSelect | QItemSelectionModel::Rows);
-            navidog::ui::ContextMenu menu(localFiles_);
+            quesail::ui::ContextMenu menu(localFiles_);
             menu.addAction("上传到远程目录", upload_, &QToolButton::click)->setEnabled(upload_->isEnabled());
             menu.execAt(localFiles_->viewport()->mapToGlobal(point), localFiles_);
         });
-        tabs_->addTab(page, navidog::ui::quickActionIcon(Icon::Folder, false), "SFTP 文件");
+        tabs_->addTab(page, quesail::ui::quickActionIcon(Icon::Folder, false), "SFTP 文件");
     }
 
     void buildLocalFiles(QSplitter *split) {
@@ -1026,7 +1026,7 @@ private:
     static QTreeWidgetItem* newDirectory(const QString &name, const QString &path) {
         auto* item = new QTreeWidgetItem({name});
         item->setData(0, Qt::UserRole, path);
-        item->setIcon(0, navidog::ui::quickActionIcon(Icon::Folder, false));
+        item->setIcon(0, quesail::ui::quickActionIcon(Icon::Folder, false));
         item->setChildIndicatorPolicy(QTreeWidgetItem::ShowIndicator);
         return item;
     }
@@ -1056,7 +1056,7 @@ private:
         return item;
     }
 
-    void updateDirectoryTree(const navidog::SftpDirectory &result) {
+    void updateDirectoryTree(const quesail::SftpDirectory &result) {
         const QSignalBlocker block(folders_);
         auto* item = directoryItem(result.path);
         QSet<QString> names;
@@ -1080,7 +1080,7 @@ private:
         auto* page = new QWidget;
         auto* layout = new QVBoxLayout(page);
         auto* tools = new QHBoxLayout;
-        navidog::ui::compactToolbarRow(tools, 0, 0, 0);
+        quesail::ui::compactToolbarRow(tools, 0, 0, 0);
         addForward_ = button(tools, "添加本地转发", "sshAddForward", Icon::Add, [this]{ addForward(); });
         stopForward_ = button(tools, "停止转发", "sshStopForward", Icon::Stop, [this] {
             auto* item = forwardsTree_->currentItem();
@@ -1098,12 +1098,12 @@ private:
         description->setText("本地端口仅监听 127.0.0.1。目标地址从 SSH 服务器访问。");
         description->setWordWrap(true);
         layout->addWidget(description);
-        tabs_->addTab(page, navidog::ui::quickActionIcon(Icon::Network, false), "端口转发");
+        tabs_->addTab(page, quesail::ui::quickActionIcon(Icon::Network, false), "端口转发");
     }
 
     void addForward() {
         if (!online_ || busy_) return;
-        navidog::ui::Dialog dialog(pane_);
+        quesail::ui::Dialog dialog(pane_);
         dialog.setWindowTitle("添加本地转发");
         auto* layout = new QVBoxLayout(&dialog);
         auto* form = new QFormLayout;
@@ -1139,7 +1139,7 @@ private:
     void wireFiles() {
         auto* worker = files_.start(profile_);
         const auto generation = generation_;
-        QObject::connect(worker, &Worker::directoryReady, pane_, [this, generation](const navidog::SftpDirectory &result){
+        QObject::connect(worker, &Worker::directoryReady, pane_, [this, generation](const quesail::SftpDirectory &result){
             if (generation != generation_) return;
             directory_ = result.path;
             remotePath_->setText(directory_);
@@ -1154,7 +1154,7 @@ private:
                 const auto size = entry.size < 0 || entry.directory ? QString{} : QLocale().formattedDataSize(entry.size);
                 auto* item = new QTreeWidgetItem(filesTree_, {entry.name, size,
                     entry.modified.isValid() ? QLocale().toString(entry.modified, QLocale::ShortFormat) : QString{}});
-                item->setIcon(0, navidog::ui::quickActionIcon(entry.directory ? Icon::Folder :
+                item->setIcon(0, quesail::ui::quickActionIcon(entry.directory ? Icon::Folder :
                                                             entry.symlink ? Icon::Link : Icon::Document, false));
                 item->setData(0, Qt::UserRole, entry.name);
                 item->setData(0, Qt::UserRole + 1, entry.directory);
@@ -1240,7 +1240,7 @@ private:
     }
 
     void showShellIntegration() {
-        navidog::ui::Dialog dialog(pane_);
+        quesail::ui::Dialog dialog(pane_);
         dialog.setWindowTitle("SFTP 跟随终端");
         dialog.resize(660, 340);
         auto *layout = new QVBoxLayout(&dialog);
@@ -1248,18 +1248,18 @@ private:
         description->setText("启用「跟随终端目录」。如果远程 Shell 未发送 OSC 7，可在当前 Bash 或 Zsh 中运行以下脚本。脚本需要 Python 3，只对本次会话生效。");
         description->setWordWrap(true);
         layout->addWidget(description);
-        auto *script = new navidog::ui::MultiLineInput;
+        auto *script = new quesail::ui::MultiLineInput;
         script->setReadOnly(true);
-        script->setPlainText(QString::fromLatin1(R"OSC7(navidog_cwd() {
+        script->setPlainText(QString::fromLatin1(R"OSC7(quesail_cwd() {
     python3 -c 'import os, urllib.parse; print("\\033]7;file://" + urllib.parse.quote(os.getcwd()) + "\\007", end="")'
 }
 if [ -n "${ZSH_VERSION-}" ]; then
     autoload -Uz add-zsh-hook
-    add-zsh-hook chpwd navidog_cwd
+    add-zsh-hook chpwd quesail_cwd
 elif [ -n "${BASH_VERSION-}" ]; then
-    PROMPT_COMMAND+=(navidog_cwd)
+    PROMPT_COMMAND+=(quesail_cwd)
 fi
-navidog_cwd)OSC7"));
+quesail_cwd)OSC7"));
         layout->addWidget(script, 1);
         auto *buttons = new QDialogButtonBox(QDialogButtonBox::Close);
         auto *copy = buttons->addButton("复制脚本", QDialogButtonBox::ActionRole);
@@ -1278,7 +1278,7 @@ navidog_cwd)OSC7"));
 
     struct RemoteEdit {
         QString remote, local, endpoint, hostKey;
-        navidog::SftpFileSnapshot base;
+        quesail::SftpFileSnapshot base;
     };
 
     bool canEditRemote() const {
@@ -1310,13 +1310,13 @@ navidog_cwd)OSC7"));
         }
         if (edit_ && !confirmTransfer("打开另一个远程文件",
                 "当前编辑文件保留在本机，接下来将跟踪新文件。\n" + edit_->local)) return;
-        const auto result = std::make_shared<navidog::SftpFileSnapshot>();
+        const auto result = std::make_shared<quesail::SftpFileSnapshot>();
         fileJob(directory_, [result, remote](Session &session, const auto&) {
             *result = session.readFile(remote);
         }, false, [this, result, remote, name](const QString &error) {
             if (!error.isEmpty()) return;
             if (!readableText(result->content)) { notice_->setText("请选择 UTF-8 文本文件。"); return; }
-            QTemporaryDir draft(QDir::temp().filePath("navidog-sftp-edit-XXXXXX"));
+            QTemporaryDir draft(QDir::temp().filePath("quesail-sftp-edit-XXXXXX"));
             const auto path = draft.filePath(name);
             QSaveFile file(path);
             if (!draft.isValid() || !file.open(QIODevice::WriteOnly) ||
@@ -1386,11 +1386,11 @@ navidog_cwd)OSC7"));
             remote = childPath(remote.left(remote.lastIndexOf('/') + 1), name);
             expected.reset();
         }
-        const bool production = profile_.ssh.environment == navidog::SshEnvironment::Production;
+        const bool production = profile_.ssh.environment == quesail::SshEnvironment::Production;
         if (manual || production) {
             if (!confirmTransfer("上传编辑文件", QString("将本地文件写入 %1\n%2").arg(host_->text(), remote))) return;
         }
-        struct Result { std::optional<navidog::SftpFileSnapshot> conflict; navidog::SftpFileSnapshot saved; };
+        struct Result { std::optional<quesail::SftpFileSnapshot> conflict; quesail::SftpFileSnapshot saved; };
         const auto result = std::make_shared<Result>();
         fileJob(directory_, [result, remote, data, expected](Session &session, const auto&) {
             result->conflict = session.saveFile(remote, data, expected, &result->saved);
@@ -1412,7 +1412,7 @@ navidog_cwd)OSC7"));
 
     void showEditConflict() {
         if (!edit_ || !editConflict_) return;
-        navidog::ui::Dialog dialog(pane_);
+        quesail::ui::Dialog dialog(pane_);
         dialog.setWindowTitle("远程文件版本冲突");
         dialog.resize(850, 510);
         auto *layout = new QVBoxLayout(&dialog);
@@ -1429,7 +1429,7 @@ navidog_cwd)OSC7"));
             auto *column = new QWidget(versions);
             auto *body = new QVBoxLayout(column);
             body->addWidget(new QLabel(version.first));
-            auto *preview = new navidog::ui::MultiLineInput;
+            auto *preview = new quesail::ui::MultiLineInput;
             preview->setReadOnly(true);
             preview->setPlainText(readableText(version.second) ? QString::fromUtf8(version.second) : QStringLiteral("该版本不是 UTF-8 文本"));
             body->addWidget(preview, 1);
@@ -1450,7 +1450,7 @@ navidog_cwd)OSC7"));
         const auto current = item->data(0, Qt::UserRole + 4).toInt();
         if (current < 0 || item->data(0, Qt::UserRole + 2).toBool()) return;
         const auto remote = childPath(directory_, item->data(0, Qt::UserRole).toString());
-        navidog::ui::Dialog dialog(pane_);
+        quesail::ui::Dialog dialog(pane_);
         dialog.setWindowTitle("远程文件权限");
         auto *layout = new QVBoxLayout(&dialog);
         auto *path = label("sftpPermissionsPath");
@@ -1469,7 +1469,7 @@ navidog_cwd)OSC7"));
             grid->addWidget(new QLabel(roles[row]), row + 1, 0);
             for (int column = 0; column < 3; ++column) {
                 const int bit = 1 << (8 - row * 3 - column);
-                auto *box = new navidog::ui::CheckBox;
+                auto *box = new quesail::ui::CheckBox;
                 box->setAccessibleName(roles[row] + " " + access[column]);
                 box->setChecked(current & bit);
                 grid->addWidget(box, row + 1, column + 1);
@@ -1594,7 +1594,7 @@ navidog_cwd)OSC7"));
             if (file.size < 0 || file.size > std::numeric_limits<qint64>::max() - transferTotal_) { transferTotal_ = -1; break; }
             transferTotal_ += file.size;
         }
-        transfer_ = navidog::cancellation();
+        transfer_ = quesail::cancellation();
         transferClock_.start();
         previousTransferBytes_ = -1;
         completedTransfers_ = std::make_shared<std::atomic<int>>(0);
@@ -1683,7 +1683,7 @@ navidog_cwd)OSC7"));
         retry_->setVisible(!pendingTransfer_.isEmpty() && !transfer_);
         retry_->setEnabled(ready);
         editButton_->setEnabled(canEditRemote() || bool(edit_));
-        autoSave_->setEnabled(profile_.ssh.environment != navidog::SshEnvironment::Production);
+        autoSave_->setEnabled(profile_.ssh.environment != quesail::SshEnvironment::Production);
         addForward_->setEnabled(ready);
         stopForward_->setEnabled(ready && forwardsTree_->currentItem());
     }
@@ -1705,7 +1705,7 @@ navidog_cwd)OSC7"));
     WorkerThread shell_, files_;
     int generation_ = 0;
     bool online_ = false, waiting_ = false, busy_ = false, authenticated_ = false;
-    navidog::Cancellation transfer_, connectionCancel_;
+    quesail::Cancellation transfer_, connectionCancel_;
     qint64 transferTotal_ = 0;
     qint64 previousTransferBytes_ = -1;
     QElapsedTimer transferClock_;
@@ -1714,7 +1714,7 @@ navidog_cwd)OSC7"));
     QString terminalDirectory_, followedDirectory_;
     std::function<void(const QString &)> fileCompleted_;
     std::optional<RemoteEdit> edit_;
-    std::optional<navidog::SftpFileSnapshot> editConflict_;
+    std::optional<quesail::SftpFileSnapshot> editConflict_;
     QFileSystemWatcher *editWatcher_;
     QTimer *editTimer_;
     QVector<TransferFile> pendingTransfer_;
@@ -1729,7 +1729,7 @@ navidog_cwd)OSC7"));
     QFileSystemModel *localModel_;
     RemoteFilesView *filesTree_;
     QTreeWidget *folders_, *forwardsTree_;
-    navidog::ui::CheckBox *follow_, *autoSave_;
+    quesail::ui::CheckBox *follow_, *autoSave_;
     Button *reconnect_, *disconnect_, *up_, *refresh_, *upload_, *download_, *mkdir_, *rename_, *remove_,
            *cancel_, *retry_, *editButton_, *addForward_, *stopForward_;
 };
@@ -1759,7 +1759,7 @@ SshPane::SshPane(Profile profile, int sessionNumber, TrustHostKey trust,
     auto *content = new QWidget(splitter_);
     state_ = std::make_unique<State>(this, content, std::move(trust), std::move(onStatus), std::move(split));
     setObjectName("sshWorkspace");
-    kind = navidog::WorkspaceTabKind::Ssh;
+    kind = quesail::WorkspaceTabKind::Ssh;
     profileId = profile.id;
     state_->resolveProfile = std::move(resolveProfile);
     state_->start(std::move(profile), connectNow, connectNow);
@@ -1817,7 +1817,7 @@ void SshPane::closeSplit() {
 }
 QString SshPane::tabTitle(const QString &profileName) const {
     const auto title = sessionNumber_ == 1 ? profileName : QString("%1 (%2)").arg(profileName).arg(sessionNumber_);
-    const auto environment = navidog::sshEnvironmentLabel(state_->profileEnvironment());
+    const auto environment = quesail::sshEnvironmentLabel(state_->profileEnvironment());
     return environment.isEmpty() ? title : QString("[%1] %2").arg(environment, title);
 }
 

@@ -1,8 +1,8 @@
 #pragma once
-#include "navidog/sql/optimizer/optimizer.hpp"
+#include "quesail/sql/optimizer/optimizer.hpp"
 #include <map>
 #include <set>
-namespace navidog::sql::optimizer {
+namespace quesail::sql::optimizer {
 constexpr bool nativePostgres(compiler::DialectProfile profile) {
   return profile.dialect == compiler::Dialect::PostgreSQL && profile.extension == compiler::SqlExtension::None;
 }
@@ -109,4 +109,4 @@ void lowerLogical(PlannerContext &, const compiler::ModelProgram &);
 RelId runHep(PlannerContext &);
 void searchMemo(PlannerContext &);
 void inspectAdvice(PlannerContext &);
-} // namespace navidog::sql::optimizer
+} // namespace quesail::sql::optimizer

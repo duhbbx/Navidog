@@ -1,4 +1,4 @@
-# Navidog 0.53.24
+# Quesail 0.53.24
 
 - PostgreSQL 与 SQL Server 的索引编辑补全识别 `INCLUDE` 和 `WHERE`。在 `INCLUDE` 列表中，候选来自目标表，并跳过已作为直接索引键或包含列的字段。
 - PostgreSQL 本地规划可以从 `IS NOT DISTINCT FROM` 和整数常量推导唯一键的行数上限，也可以用与 `NULL` 的安全比较确定非空或互斥条件。隔离 PostgreSQL 核对了生成 SQL 的结果和带空值的分支。

@@ -4,7 +4,7 @@
 #include <set>
 #include <unordered_set>
 
-namespace navidog::sql::compiler {
+namespace quesail::sql::compiler {
 const char *partitionOperationName(PartitionOperationKind kind) {
   switch (kind) {
   case PartitionOperationKind::Remove: return "REMOVE PARTITIONING";
@@ -630,4 +630,4 @@ void validateTablePartition(Compilation &c, const ModelStatement &q,
 void validatePartitionAlterBounds(Compilation &c, const ModelStatement &q) {
   PartitionSemantics(c, q).runAlter();
 }
-} // namespace navidog::sql::compiler
+} // namespace quesail::sql::compiler

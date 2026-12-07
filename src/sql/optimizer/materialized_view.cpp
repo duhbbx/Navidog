@@ -1,5 +1,5 @@
-#include "navidog/sql/optimizer/materialized_view.hpp"
-#include "navidog/sql/compiler/operator_catalog.hpp"
+#include "quesail/sql/optimizer/materialized_view.hpp"
+#include "quesail/sql/compiler/operator_catalog.hpp"
 #include "optimizer_internal.hpp"
 #include <algorithm>
 #include <charconv>
@@ -8,7 +8,7 @@
 #include <set>
 #include <stdexcept>
 
-namespace navidog::sql::optimizer {
+namespace quesail::sql::optimizer {
 namespace {
 using namespace compiler;
 
@@ -437,7 +437,7 @@ GeneratedSql reducePartialGroups(const GeneratedSql &joined, const ModelProgram 
     columns += "state_" + std::to_string(i);
   }
   const auto prefix = "SELECT " + columns + " FROM (";
-  const auto suffix = ") AS navidog_partial_state (" + columns + ");";
+  const auto suffix = ") AS quesail_partial_state (" + columns + ");";
   if (joined.sql.empty() || joined.sql.back() != ';')
     decline(requested.origin, "aggregate compensation requires a complete UNION ALL", DiagnosticCode::InvalidQueryShape);
   if (prefix.size() + suffix.size() > options.maxBytes ||
@@ -928,4 +928,4 @@ MaterializationSearch rewriteMaterializedViews(const ModelProgram &query,
   if (result.candidates.empty()) result.diagnostics=std::move(firstFailure);
   return result;
 }
-} // namespace navidog::sql::optimizer
+} // namespace quesail::sql::optimizer

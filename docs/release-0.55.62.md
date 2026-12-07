@@ -1,4 +1,4 @@
-# Navidog 0.55.62
+# Quesail 0.55.62
 
 ## English
 

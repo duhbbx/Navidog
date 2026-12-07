@@ -1,7 +1,7 @@
 #include "mysql_routine_debugger.hpp"
-#include "navidog/database_sql.hpp"
-#include "navidog/sql.hpp"
-#include "navidog/sql/compiler/conversion.hpp"
+#include "quesail/database_sql.hpp"
+#include "quesail/sql.hpp"
+#include "quesail/sql/compiler/conversion.hpp"
 #include <QElapsedTimer>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -13,7 +13,7 @@
 #include <future>
 #include <thread>
 
-namespace navidog {
+namespace quesail {
 namespace {
 namespace compiler = sql::compiler;
 using Kind = compiler::ProceduralKind;
@@ -372,7 +372,7 @@ QString helperSql(const QString &name, const QString &mailbox) {
            "    DO SLEEP(0.02);\n"
            "  END LOOP;\n"
            "  IF NOT released OR end_run THEN\n"
-           "    SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='Navidog test debug "
+           "    SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='Quesail test debug "
            "paused without a controller';\n"
            "  END IF;\n"
            "END";
@@ -797,4 +797,4 @@ DebugSnapshot MySqlRoutineDebugger::heartbeat() {
         return d.failure(QString::fromUtf8(e.what()));
     }
 }
-} // namespace navidog
+} // namespace quesail

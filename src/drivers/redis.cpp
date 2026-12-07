@@ -1,7 +1,7 @@
-#include "navidog/catalog.hpp"
-#include "navidog/redis_commands.hpp"
-#include "navidog/driver_packages.hpp"
-#include "navidog/ssh_tunnel.hpp"
+#include "quesail/catalog.hpp"
+#include "quesail/redis_commands.hpp"
+#include "quesail/driver_packages.hpp"
+#include "quesail/ssh_tunnel.hpp"
 #include <QCoreApplication>
 #include <QCryptographicHash>
 #include <QDateTime>
@@ -27,11 +27,11 @@
 #include <limits>
 #include <map>
 
-namespace navidog {
+namespace quesail {
 namespace {
 using Reply = std::unique_ptr<redisReply, decltype(&freeReplyObject)>;
 
-#ifdef NAVIDOG_MANAGED_REDIS
+#ifdef QUESAIL_MANAGED_REDIS
 QString redisLibraryPath() {
     const auto name = redisPackageLibraryName();
     const auto installed = QDir(driverPackageDirectory(DriverPackage::Redis)).filePath(name);
@@ -53,7 +53,7 @@ QString redisLibraryPath() {
 }
 
 struct RedisApi {
-#ifdef NAVIDOG_MANAGED_REDIS
+#ifdef QUESAIL_MANAGED_REDIS
     QLibrary library{redisLibraryPath()};
     template<class F> F symbol(const char* name) {
         if (library.fileName().isEmpty()) fail("请在「工具 → 驱动与运行时」安装 Redis 原生驱动");
@@ -1630,7 +1630,7 @@ public:
 }
 
 bool redisDriverAvailable() {
-#ifdef NAVIDOG_MANAGED_REDIS
+#ifdef QUESAIL_MANAGED_REDIS
     return !redisLibraryPath().isEmpty();
 #else
     return true;

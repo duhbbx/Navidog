@@ -1,7 +1,7 @@
 #include "parser.hpp"
-#include "navidog/sql/compiler/dialect_features.hpp"
+#include "quesail/sql/compiler/dialect_features.hpp"
 
-namespace navidog::sql::compiler {
+namespace quesail::sql::compiler {
 bool Parser::oracleDatabaseLinkAhead() const {
   if (context_.dialect != Dialect::Oracle || context_.options.extension != SqlExtension::None ||
       (!at("CREATE") && !at("ALTER") && !at("DROP"))) return false;
@@ -212,4 +212,4 @@ Statement Parser::oracleDatabaseLinkStatement() {
     fail("unexpected clause in Oracle database link statement");
   return statement;
 }
-} // namespace navidog::sql::compiler
+} // namespace quesail::sql::compiler

@@ -7,7 +7,7 @@
 #include <map>
 #include <set>
 
-namespace navidog::sql::compiler {
+namespace quesail::sql::compiler {
 
 bool AuroraDsqlParser::createDialectNamespace(DdlSyntax &ddl) {
   if (ddl.object != ObjectKind::Index) return false;
@@ -654,4 +654,4 @@ void validateAuroraDsqlStorage(Compilation &c) {
   }
 }
 
-} // namespace navidog::sql::compiler
+} // namespace quesail::sql::compiler

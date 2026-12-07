@@ -1,12 +1,12 @@
-#include "navidog/jdbc_routine_call.hpp"
+#include "quesail/jdbc_routine_call.hpp"
 #include "jdbc_catalog.hpp"
-#include "navidog/package_members.hpp"
-#include "navidog/query_context.hpp"
-#include "navidog/sql.hpp"
-#include "navidog/database_tools.hpp"
-#include "navidog/debugger.hpp"
-#include "navidog/redshift_routines.hpp"
-#include "navidog/vendor_routines.hpp"
+#include "quesail/package_members.hpp"
+#include "quesail/query_context.hpp"
+#include "quesail/sql.hpp"
+#include "quesail/database_tools.hpp"
+#include "quesail/debugger.hpp"
+#include "quesail/redshift_routines.hpp"
+#include "quesail/vendor_routines.hpp"
 
 #include <QElapsedTimer>
 
@@ -14,7 +14,7 @@
 #include <QScopeGuard>
 #include <algorithm>
 
-namespace navidog {
+namespace quesail {
 namespace {
 constexpr auto driver = DatabaseKind::Dameng;
 [[noreturn]] void fail(const QString& message) { throw std::runtime_error(message.toStdString()); }
@@ -131,7 +131,7 @@ MySqlCall mysqlCall(DatabaseKind kind,const SourceDefinition& definition, const 
             continue;
         }
         if (omittedDefault) fail("只可省略末尾连续的默认参数。");
-        const auto variable = "@navidog_arg_" + QString::number(i + 1);
+        const auto variable = "@quesail_arg_" + QString::number(i + 1);
         variables << variable;
         call.setup << "SET " + variable + " = ?";
         QVariant value;
@@ -154,8 +154,8 @@ MySqlCall mysqlCall(DatabaseKind kind,const SourceDefinition& definition, const 
     if (function != hasReturn) fail("函数缺少返回类型，请重新读取签名。");
     const auto invocation = target + "(" + variables.join(", ") + ")";
     if (function && !outputs.isEmpty()) {
-        call.invoke = "SET @navidog_return = " + invocation;
-        outputs.prepend("@navidog_return AS `result`");
+        call.invoke = "SET @quesail_return = " + invocation;
+        outputs.prepend("@quesail_return AS `result`");
     } else {
         call.invoke = function ? "SELECT " + invocation + " AS `result`" : "CALL " + invocation;
     }
@@ -185,7 +185,7 @@ QString jdbcDebugCallSql(DatabaseKind kind, const SourceDefinition& definition, 
             jdbcType(type);
             if (!scalarType.match(type).hasMatch()) fail("无法生成函数返回变量声明。");
             if (QStringList{"CHAR","VARCHAR","VARCHAR2","NCHAR","NVARCHAR","NVARCHAR2","RAW"}.contains(type)) type += "(32767)";
-            declarations << "    navidog_debug_return " + type + ";";
+            declarations << "    quesail_debug_return " + type + ";";
             continue;
         }
         auto expression = inputs.value(i,"NULL").trimmed();
@@ -211,14 +211,14 @@ QString jdbcDebugCallSql(DatabaseKind kind, const SourceDefinition& definition, 
             if (!scalarType.match(type).hasMatch()) fail("请手动声明此输出参数的类型。");
             if (yashan && QStringList{"CHAR","VARCHAR","VARCHAR2","NCHAR","NVARCHAR","NVARCHAR2","RAW"}.contains(type)) type += "(32767)";
             if (yashan && QStringList{"CURSOR","REF CURSOR"}.contains(type)) type = "SYS_REFCURSOR";
-            const auto name = "navidog_debug_arg_" + QString::number(i+1);
+            const auto name = "quesail_debug_arg_" + QString::number(i+1);
             declarations << "    " + name + " " + type + (mode.input ? " := " + expression : QString{}) + ";";
             expression = name;
         }
         arguments << (omitted ? identifier(parameter.name, kind) + " => " + expression : expression);
     }
     const QString prefix = !yashan ? QString("CALL ") :
-        node.kind == "function" ? QString("navidog_debug_return := ") : QString{};
+        node.kind == "function" ? QString("quesail_debug_return := ") : QString{};
     const auto call = prefix + target + "(" + arguments.join(", ") + ");";
     if (declarations.isEmpty()) return yashan ? "BEGIN\n    " + call + "\nEND;" : call;
     return "DECLARE\n" + declarations.join('\n') + "\nBEGIN\n    " + call + "\nEND;\n/";

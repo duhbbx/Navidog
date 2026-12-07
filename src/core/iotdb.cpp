@@ -1,6 +1,6 @@
-#include "navidog/iotdb.hpp"
-#include "navidog/database_sql.hpp"
-#include "navidog/result_export.hpp"
+#include "quesail/iotdb.hpp"
+#include "quesail/database_sql.hpp"
+#include "quesail/result_export.hpp"
 #include "table_design_internal.hpp"
 
 #include <algorithm>
@@ -15,7 +15,7 @@
 #include <cmath>
 #include <stdexcept>
 
-namespace navidog {
+namespace quesail {
 namespace {
 constexpr auto driver = DatabaseKind::IoTDb;
 [[noreturn]] void fail(const QString& message) { throw std::runtime_error(message.toStdString()); }
@@ -992,7 +992,7 @@ TaskResult exportIoTDbCachedSql(const QString& path,const ConnectionProfile& pro
         fail("IoTDB SQL 导出需要时间戳字段，查询结果请将时间列命名为 time");
     QSaveFile file(path);
     if (!file.open(QIODevice::WriteOnly)) fail(file.errorString());
-    put(file,"-- Navidog IoTDB cached rows\n",task);
+    put(file,"-- Quesail IoTDB cached rows\n",task);
     qint64 written=0;
     for (const auto& values:result.rows) {
         if (values.size()!=schema.columns.size()) fail("IoTDB 缓存记录不完整");
@@ -1019,7 +1019,7 @@ QString exportIoTDbSql(const ConnectionProfile& profile, const CatalogNode& scop
         auto db=connectDatabase(target);
         QSaveFile file(path);
         if (!file.open(QIODevice::WriteOnly)) fail(file.errorString());
-        put(file,profile.iotdbTable?"-- Navidog IoTDB table model\n":"-- Navidog IoTDB tree model\n",task);
+        put(file,profile.iotdbTable?"-- Quesail IoTDB table model\n":"-- Quesail IoTDB tree model\n",task);
         if (withData) put(file,"-- Rows are paged from the source without a transactional snapshot.\n",task);
         auto relations=QVector<CatalogNode>{scope};
         if (scope.kind=="database") {
@@ -1049,4 +1049,4 @@ QString exportIoTDbSql(const ConnectionProfile& profile, const CatalogNode& scop
     }
 }
 
-} // namespace navidog
+} // namespace quesail

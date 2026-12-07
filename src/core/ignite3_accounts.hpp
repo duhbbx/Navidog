@@ -1,8 +1,8 @@
 #pragma once
 
-#include "navidog/server_accounts.hpp"
+#include "quesail/server_accounts.hpp"
 
-namespace navidog {
+namespace quesail {
 ServerAccountCatalog ignite3AccountCatalog(const QJsonValue& providers,const QString& currentUser);
 QJsonObject ignite3AccountPatch(const ServerAccountChange&,bool preview);
 }

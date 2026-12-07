@@ -1,8 +1,8 @@
 #pragma once
 
 #include "application_settings.hpp"
-#include "navidog/catalog.hpp"
-#include "navidog/query_snippets.hpp"
+#include "quesail/catalog.hpp"
+#include "quesail/query_snippets.hpp"
 #include <QJsonObject>
 #include <QList>
 #include <QPersistentModelIndex>
@@ -16,7 +16,7 @@
 class QMenu;
 class QLabel;
 class QTreeWidgetItem;
-namespace navidog {
+namespace quesail {
 struct ConnectionGroup;
 struct ConnectionProfile;
 class ProfileStore;
@@ -27,19 +27,19 @@ class ObjectTree;
 class TextInput;
 class Button;
 } // namespace ui
-} // namespace navidog
+} // namespace quesail
 
 class NavigationPane final : public QWidget {
     Q_OBJECT
 
   public:
-    using CredentialPrompt = std::function<bool(navidog::ConnectionProfile &)>;
-    using NodePredicate = std::function<bool(const navidog::CatalogNode &)>;
+    using CredentialPrompt = std::function<bool(quesail::ConnectionProfile &)>;
+    using NodePredicate = std::function<bool(const quesail::CatalogNode &)>;
     using SaveTableSettings = std::function<bool(const QJsonObject &)>;
 
-    NavigationPane(navidog::QueryService &service,
-                   QVector<navidog::ConnectionProfile> &profiles,
-                   const navidog::ProfileStore &profileStore,
+    NavigationPane(quesail::QueryService &service,
+                   QVector<quesail::ConnectionProfile> &profiles,
+                   const quesail::ProfileStore &profileStore,
                    QString metadataPath,
                    QJsonObject &tableSettings,
                    SaveTableSettings saveTableSettings, CredentialPrompt prompt,
@@ -49,34 +49,34 @@ class NavigationPane final : public QWidget {
     QTreeWidgetItem *currentItem() const;
     QTreeWidgetItem *connectionItem(const QString &id) const;
     QTreeWidgetItem *catalogItem(const QString &id,
-                                 const navidog::CatalogNode &node) const;
+                                 const quesail::CatalogNode &node) const;
     QTreeWidgetItem *findCatalogItem(const QString &id,
                                      const NodePredicate &matches) const;
-    QVector<navidog::CatalogNode> namespaces(const QString &id) const;
+    QVector<quesail::CatalogNode> namespaces(const QString &id) const;
     void selectItem(QTreeWidgetItem *, bool reveal = false);
     void focusTree();
     QPersistentModelIndex indexFor(QTreeWidgetItem *) const;
     QTreeWidgetItem *itemFor(const QPersistentModelIndex &) const;
 
-    const QVector<navidog::ConnectionGroup> &connectionGroups() const;
-    void setConnectionGroups(QVector<navidog::ConnectionGroup> groups);
+    const QVector<quesail::ConnectionGroup> &connectionGroups() const;
+    void setConnectionGroups(QVector<quesail::ConnectionGroup> groups);
     static bool isConnectionGroup(const QTreeWidgetItem *);
     QString selectedConnectionGroup() const;
     QString selectedObjectCategory() const;
     void addConnectionGroup();
     void renameSelection();
-    void appendGroupAction(QMenu &, navidog::NodeAction, QTreeWidgetItem *);
+    void appendGroupAction(QMenu &, quesail::NodeAction, QTreeWidgetItem *);
     static QString tableSettingsKey(const QString &,
-                                    const navidog::CatalogNode &);
+                                    const quesail::CatalogNode &);
     void updateTableSettingsForObjectChange(const QString &id,
-                                            const navidog::CatalogNode &,
+                                            const quesail::CatalogNode &,
                                             const QString &newName = {});
-    void removeTableSettings(const QString &, const QVector<navidog::CatalogNode> &);
+    void removeTableSettings(const QString &, const QVector<quesail::CatalogNode> &);
     void rebuild();
-    void setSnippetLibrary(navidog::QuerySnippetLibrary);
+    void setSnippetLibrary(quesail::QuerySnippetLibrary);
     void refreshQueryLibraryTree();
     int refreshConnectionStates(const QString &disconnectingProfile);
-    void updateConnectionTooltip(const navidog::ConnectionProfile &profile);
+    void updateConnectionTooltip(const quesail::ConnectionProfile &profile);
     void clearConnectionCatalog(QTreeWidgetItem *);
     bool namespaceOpen(QTreeWidgetItem *) const;
     void clearNamespace(QTreeWidgetItem *);
@@ -90,8 +90,8 @@ class NavigationPane final : public QWidget {
                        bool isolated = false);
     void queueRefresh(const QString &profileId);
     void scheduleRefresh();
-    void invalidateTable(const QString &id, const navidog::CatalogNode &table);
-    void refreshFolder(const QString &id, const navidog::CatalogNode &context,
+    void invalidateTable(const QString &id, const quesail::CatalogNode &table);
+    void refreshFolder(const QString &id, const quesail::CatalogNode &context,
                        const QString &kind, bool onlyExpanded = false);
 
     void navigateFolder(const QString &kind);
@@ -116,28 +116,28 @@ class NavigationPane final : public QWidget {
     void tableChildRequested(QTreeWidgetItem *item);
     void sourceRequested(QTreeWidgetItem *item);
     void populateContextMenu(QMenu *menu, QTreeWidgetItem *item);
-    void populateBatchContextMenu(QMenu *menu, const QString &profileId, const QVector<navidog::CatalogNode>&);
+    void populateBatchContextMenu(QMenu *menu, const QString &profileId, const QVector<quesail::CatalogNode>&);
     void catalogActivityChanged();
     void serverInfoReceived(const QString &id, const QString &version,
-                            navidog::DatabaseVersion detected);
-    void catalogLoaded(const QString &id, const navidog::CatalogNode &node,
-                       const navidog::CatalogResult &result);
+                            quesail::DatabaseVersion detected);
+    void catalogLoaded(const QString &id, const quesail::CatalogNode &node,
+                       const quesail::CatalogResult &result);
     void statusChanged(const QString &message);
     void errorOccurred(const QString &title, const QString &detail);
 
   private:
-    navidog::QueryService &service_;
-    QVector<navidog::ConnectionProfile> &profiles_;
-    const navidog::ProfileStore &profileStore_;
-    QVector<navidog::ConnectionGroup> groups_;
+    quesail::QueryService &service_;
+    QVector<quesail::ConnectionProfile> &profiles_;
+    const quesail::ProfileStore &profileStore_;
+    QVector<quesail::ConnectionGroup> groups_;
     CredentialPrompt prompt_;
-    navidog::ui::ObjectTree *tree_;
-    navidog::ui::TextInput *search_;
-    navidog::ui::Button *locate_;
+    quesail::ui::ObjectTree *tree_;
+    quesail::ui::TextInput *search_;
+    quesail::ui::Button *locate_;
     const QString metadataPath_;
     QWidget *cachedResults_;
     QLabel *cachedResultsTitle_;
-    navidog::ui::ObjectTree *cachedTree_;
+    quesail::ui::ObjectTree *cachedTree_;
     QTimer cachedSearchDelay_;
     quint64 cachedSearchRevision_ = 0;
     bool cachedSearchRunning_ = false;
@@ -151,7 +151,7 @@ class NavigationPane final : public QWidget {
         QPersistentModelIndex parent;
         QVector<QPersistentModelIndex> folders;
         QString request;
-        navidog::Cancellation stop;
+        quesail::Cancellation stop;
     };
     std::optional<CountPrefetch> countPrefetch_;
     struct FolderNavigation {
@@ -161,7 +161,7 @@ class NavigationPane final : public QWidget {
     std::optional<FolderNavigation> pendingFolder_;
     struct CachedLocation {
         QString profileId;
-        QVector<navidog::CatalogNode> path;
+        QVector<quesail::CatalogNode> path;
         QPersistentModelIndex waiting;
         QSet<QPersistentModelIndex> checked;
     };
@@ -169,9 +169,9 @@ class NavigationPane final : public QWidget {
     bool refreshScheduled_ = false;
     bool menuOpen_ = false;
     bool dialogOpen_ = false;
-    QList<std::pair<QString, navidog::CatalogResult>> deferredResults_;
+    QList<std::pair<QString, quesail::CatalogResult>> deferredResults_;
 
-    navidog::QuerySnippetLibrary snippets_;
+    quesail::QuerySnippetLibrary snippets_;
     bool snippetRefreshPending_ = false;
     void refreshSnippetNodes();
     void renderSnippetChildren(QTreeWidgetItem *, const QString &groupId = {});
@@ -184,15 +184,15 @@ class NavigationPane final : public QWidget {
                            const QTreeWidgetItem *anchor, bool after);
     void reparentConnection(QTreeWidgetItem *source, QTreeWidgetItem *oldParent,
                             QTreeWidgetItem *parent);
-    bool saveConnectionLayout(QVector<navidog::ConnectionProfile> profiles,
-                              QVector<navidog::ConnectionGroup> groups);
-    bool persistConnectionLayout(QVector<navidog::ConnectionProfile> profiles,
-                                 QVector<navidog::ConnectionGroup> groups);
+    bool saveConnectionLayout(QVector<quesail::ConnectionProfile> profiles,
+                              QVector<quesail::ConnectionGroup> groups);
+    bool persistConnectionLayout(QVector<quesail::ConnectionProfile> profiles,
+                                 QVector<quesail::ConnectionGroup> groups);
     QString askName(const QString &title, const QString &label,
                     const QString &current = {});
-    void manageTableGroup(const QString &id, const navidog::CatalogNode &,
+    void manageTableGroup(const QString &id, const quesail::CatalogNode &,
                           TableGroupAction, QString name = {});
-    void regroupTables(const QString &id, const navidog::CatalogNode &);
+    void regroupTables(const QString &id, const quesail::CatalogNode &);
     void activate(QTreeWidgetItem *);
     void updateTreePresentation();
     void updateLocateAvailability();
@@ -204,17 +204,17 @@ class NavigationPane final : public QWidget {
     bool prefetchCountsEnabled() const;
     void queueCountPrefetch(QTreeWidgetItem *);
     void prefetchNextCounts();
-    void applyPrefetchedCounts(const QString &, const QVector<navidog::CatalogChildCount> &);
+    void applyPrefetchedCounts(const QString &, const QVector<quesail::CatalogChildCount> &);
     void invalidatePrefetchedCounts(const QString &profileId = {});
-    void applyCatalogResult(const QString &request, const navidog::CatalogResult &);
+    void applyCatalogResult(const QString &request, const quesail::CatalogResult &);
     bool openNavigationFolder(QTreeWidgetItem *parent, const QString &kind);
     QTreeWidgetItem *addCatalogItem(QTreeWidgetItem *, const QString &,
-                                    const navidog::CatalogNode &);
+                                    const quesail::CatalogNode &);
     void reconcileCatalogChildren(QTreeWidgetItem *,
-                                  const QVector<navidog::CatalogNode> &,
+                                  const QVector<quesail::CatalogNode> &,
                                   bool truncated);
     void renderTableFolder(QTreeWidgetItem *,
-                           const QVector<navidog::CatalogNode> &,
+                           const QVector<quesail::CatalogNode> &,
                            bool truncated = false);
     QString databaseKey(QTreeWidgetItem *) const;
 };

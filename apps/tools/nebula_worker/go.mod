@@ -1,4 +1,4 @@
-module navidog.local/nebula-worker
+module quesail.local/nebula-worker
 
 go 1.21
 

@@ -3,7 +3,7 @@
 #include <array>
 #include <utility>
 
-namespace navidog::sql::compiler {
+namespace quesail::sql::compiler {
 
 ExprId BabelfishParser::topExpression() {
   if (at("SELECT") || at("WITH"))
@@ -176,4 +176,4 @@ void BabelfishParser::validateDialectStatement(const Statement &statement) {
   if (statement.kind == StatementKind::Merge) reject("Babelfish does not support MERGE");
 }
 
-} // namespace navidog::sql::compiler
+} // namespace quesail::sql::compiler

@@ -1,4 +1,4 @@
-# Navidog 0.57.98
+# Quesail 0.57.98
 
 - 修复 MinGW 8.1 编译 Spanner 变更流、Athena 表属性及 Vitess 对象检查时的兼容问题。
 - 统一对象管理、远程 SQLite 和结果集界面的 Qt 5、Qt 6 兼容用法。

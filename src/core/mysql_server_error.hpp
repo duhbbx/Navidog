@@ -3,7 +3,7 @@
 #include <QString>
 #include <stdexcept>
 
-namespace navidog {
+namespace quesail {
 class MySqlServerError final : public std::runtime_error {
 public:
     const unsigned code;

@@ -1,12 +1,12 @@
 #include "frontends.hpp"
-#include "navidog/sql/compiler/dialect_features.hpp"
+#include "quesail/sql/compiler/dialect_features.hpp"
 
 #include <algorithm>
 #include <charconv>
 #include <limits>
 #include <set>
 
-namespace navidog::sql::compiler {
+namespace quesail::sql::compiler {
 namespace {
 using Kind = MonetDbTableKind;
 using Strategy = MonetDbPartitionStrategy;
@@ -341,4 +341,4 @@ void validateMonetDbDdl(Compilation &c, const ModelStatement &query, const Table
     c.report(DiagnosticCode::InvalidQueryShape, link.relationOrigin, "MonetDB member columns must match the parent table");
 }
 
-} // namespace navidog::sql::compiler
+} // namespace quesail::sql::compiler

@@ -1,10 +1,10 @@
 #pragma once
 
-#include "navidog/sql/compiler/types.hpp"
+#include "quesail/sql/compiler/types.hpp"
 #include <array>
 #include <string_view>
 
-namespace navidog::sql::compiler {
+namespace quesail::sql::compiler {
 
 inline SqlType firebirdDecimalFloat(int digits) {
   SqlType type;
@@ -109,4 +109,4 @@ inline TypeResolution firebirdAggregateType(std::string_view name, const SqlType
   return result;
 }
 
-} // namespace navidog::sql::compiler
+} // namespace quesail::sql::compiler

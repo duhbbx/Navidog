@@ -1,7 +1,7 @@
-#include "navidog/informix.hpp"
-#include "navidog/database.hpp"
-#include "navidog/database_sql.hpp"
-#include "navidog/sql.hpp"
+#include "quesail/informix.hpp"
+#include "quesail/database.hpp"
+#include "quesail/database_sql.hpp"
+#include "quesail/sql.hpp"
 #include "jdbc_catalog.hpp"
 #include <QCryptographicHash>
 #include <QDataStream>
@@ -10,7 +10,7 @@
 #include <QUuid>
 #include <stdexcept>
 
-namespace navidog {
+namespace quesail {
 namespace {
 [[noreturn]] void fail(const QString& message) {
     throw std::runtime_error(message.toStdString());

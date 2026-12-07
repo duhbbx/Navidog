@@ -4,7 +4,7 @@
 #include <charconv>
 #include <unordered_set>
 
-namespace navidog::sql::compiler {
+namespace quesail::sql::compiler {
 namespace {
 using Action = OraclePartitionOperationKind;
 using Method = OraclePartitionMethod;
@@ -308,4 +308,4 @@ void validateOraclePartitionOperation(Compilation &c, const ModelStatement &stat
   for (const auto &values : operation.splitValues)
     validateTuple(values, operation.splitKind == OraclePartitionSplitKind::At);
 }
-} // namespace navidog::sql::compiler
+} // namespace quesail::sql::compiler

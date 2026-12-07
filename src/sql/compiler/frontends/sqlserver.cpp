@@ -3,10 +3,10 @@
 #include "../sqlserver_type_methods.hpp"
 #include "../sqlserver_session.hpp"
 #include "../sql_literal.hpp"
-#include "navidog/sql/compiler/dialect_features.hpp"
+#include "quesail/sql/compiler/dialect_features.hpp"
 #include <algorithm>
 #include <set>
-namespace navidog::sql::compiler {
+namespace quesail::sql::compiler {
 const SqlServerSetSpelling *sqlServerSetSpelling(SqlServerSetOption option) {
   const auto found = std::find_if(sqlServerSetSpellings.begin(), sqlServerSetSpellings.end(),
                                   [&](const auto &entry) { return entry.option == option; });
@@ -915,4 +915,4 @@ int SQLServerParser::precedence(std::string_view op) const {
     return 81;
   return Parser::precedence(op);
 }
-} // namespace navidog::sql::compiler
+} // namespace quesail::sql::compiler

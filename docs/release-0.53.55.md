@@ -1,4 +1,4 @@
-# Navidog 0.53.55
+# Quesail 0.53.55
 
 - 八种方言的 `OVER (...)` 按当前语法补全 `PARTITION BY`、`ORDER BY` 和窗口帧边界。`NULLS FIRST/LAST`、`GROUPS` 和 `EXCLUDE` 依据当前方言基线显示。
 - 编辑未闭合的窗口表达式时，补全会保留原始列、表别名和嵌套查询作用域。分析用的补括号只存在于内部语句副本。

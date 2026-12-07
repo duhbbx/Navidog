@@ -1,6 +1,6 @@
-# Navidog 0.58.61
+# Quesail 0.58.61
 
-- ChromaDB result rows support editing and deletion from the context menu for servers with conditional transactions enabled. Navidog reloads the selected record with its collection UUID and commits only against the server’s read token.
+- ChromaDB result rows support editing and deletion from the context menu for servers with conditional transactions enabled. Quesail reloads the selected record with its collection UUID and commits only against the server’s read token.
 - Record updates submit the changed document, metadata, embedding or URI. Concurrent updates are reported as conflicts.
 
 ## 中文

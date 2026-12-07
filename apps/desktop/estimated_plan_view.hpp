@@ -1,9 +1,9 @@
 #pragma once
-#include "navidog/estimated_plan.hpp"
+#include "quesail/estimated_plan.hpp"
 #include "export_paths.hpp"
 #include <QWidget>
 class QTreeView;
-namespace navidog::ui { class ObjectGrid; }
+namespace quesail::ui { class ObjectGrid; }
 class QStandardItemModel;
 class QPlainTextEdit;
 class SqlReadOnlyView;
@@ -17,13 +17,13 @@ class FlatPlanModel;
 class EstimatedPlanView final : public QWidget {
 public:
   explicit EstimatedPlanView(QWidget *parent = nullptr);
-  void setPlan(const navidog::EstimatedPlan &);
-  void setExportContext(navidog::ui::ExportContext context) { exportContext_ = std::move(context); }
+  void setPlan(const quesail::EstimatedPlan &);
+  void setExportContext(quesail::ui::ExportContext context) { exportContext_ = std::move(context); }
 private:
-  navidog::EstimatedPlan plan_;
-  navidog::ui::ExportContext exportContext_;
+  quesail::EstimatedPlan plan_;
+  quesail::ui::ExportContext exportContext_;
   QTreeView *tree_;
-  navidog::ui::ObjectGrid *table_;
+  quesail::ui::ObjectGrid *table_;
   QStandardItemModel *model_;
   FlatPlanModel *flat_;
   QSortFilterProxyModel *proxy_,*flatProxy_;

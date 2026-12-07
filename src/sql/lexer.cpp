@@ -1,12 +1,12 @@
-#include "navidog/sql.hpp"
-#include "navidog/sql/compiler/compiler.hpp"
-#include "navidog/sql/warehouse_quoted_token.hpp"
+#include "quesail/sql.hpp"
+#include "quesail/sql/compiler/compiler.hpp"
+#include "quesail/sql/warehouse_quoted_token.hpp"
 #include <algorithm>
 #include <cctype>
 #include <stdexcept>
 #include <unordered_set>
 
-namespace navidog::sql {
+namespace quesail::sql {
 static bool wordStart(unsigned char c) { return std::isalpha(c) || c == '_' || c >= 128; }
 static bool wordPart(unsigned char c) { return wordStart(c) || std::isdigit(c) || c == '$'; }
 LexResult lex(std::string_view s, Dialect dialect) {

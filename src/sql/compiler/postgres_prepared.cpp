@@ -3,7 +3,7 @@
 #include <charconv>
 #include <set>
 
-namespace navidog::sql::compiler {
+namespace quesail::sql::compiler {
 std::optional<std::size_t> postgresParameterOrdinal(std::string_view marker) {
   if (marker.size() < 2 || marker.front() != '$') return {};
   std::size_t number = 0;

@@ -1,4 +1,4 @@
-# Navidog 0.58.1
+# Quesail 0.58.1
 
 - Keep Users and Permissions and Tablespaces at the bottom of each connection in the navigation tree, including after catalog refreshes.
 - Restore Preferences to the macOS application menu.

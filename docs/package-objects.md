@@ -1,12 +1,12 @@
 # 程序包、包头与包体
 
-Navidog 在支持程序包的连接下提供“包”目录。可以分别打开包头和包体，也可以将两边放在一个标签中并排编辑。
+Quesail 在支持程序包的连接下提供“包”目录。可以分别打开包头和包体，也可以将两边放在一个标签中并排编辑。
 
 ## 操作入口
 
 1. 展开数据库或 Schema 下的“包”目录，选择“新建包”。
 2. 编辑并保存包头中的声明。
-3. 右键包对象，选择“新建 / 打开包体”。Navidog 会先检查服务器是否已有包体；读取错误不会被当作不存在。
+3. 右键包对象，选择“新建 / 打开包体”。Quesail 会先检查服务器是否已有包体；读取错误不会被当作不存在。
 4. 在包体中实现包头声明的函数和过程，保存后查看服务器返回的诊断信息。
 5. 展开包对象，可以分别打开包头和已有的包体。
 
@@ -16,13 +16,13 @@ Navidog 在支持程序包的连接下提供“包”目录。可以分别打开
 
 已有包不能通过修改编辑器的名称字段重命名。新建包体沿用所属包的名称，包括引用名称中首尾的空格；保存与恢复草稿不会裁剪这些字符。包头和包体的草稿可随工作区恢复。
 
-每次修改已有定义前，Navidog 都会重新读取服务器定义。若其他会话已修改该部分，本次保存会停止，避免覆盖其他修改。保存时只提交当前包头或包体的一个完整定义。
+每次修改已有定义前，Quesail 都会重新读取服务器定义。若其他会话已修改该部分，本次保存会停止，避免覆盖其他修改。保存时只提交当前包头或包体的一个完整定义。
 
 事务回滚成功时会明确报告回滚。如果提交确认丢失，或非事务 DDL 执行中被取消，操作结果会标为需要重新核对；不会将后续回滚成功等同于原提交未发生。
 
 新建包结果不确定时，可在原标签中“重新读取”服务器对象，或保留草稿后重试创建；重试不会替换已经存在的包。此状态也会随工作区恢复。
 
-Oracle 的现代 `WRAPPED` 定义可以完整读取、保存、编译和导出回放；编码区域不会被当作普通 PL/SQL 补写 `END` 或分号。编辑器关闭 SQL 格式化、转换、优化和结构导航，工作区恢复后继续保留这项保护。编辑逻辑需要用原始未包装源码替换完整定义；保存为普通源码后重新启用 SQL 工具。Navidog 不解码被包装的程序。未知包装格式会停止保存或导出，并保留已读取文本。
+Oracle 的现代 `WRAPPED` 定义可以完整读取、保存、编译和导出回放；编码区域不会被当作普通 PL/SQL 补写 `END` 或分号。编辑器关闭 SQL 格式化、转换、优化和结构导航，工作区恢复后继续保留这项保护。编辑逻辑需要用原始未包装源码替换完整定义；保存为普通源码后重新启用 SQL 工具。Quesail 不解码被包装的程序。未知包装格式会停止保存或导出，并保留已读取文本。
 
 替换包头前会完整备份已有包体，并在提交后检查服务器是否仍保留实现。若服务器移除包体，会将备份恢复为包体草稿；已有包体编辑器中的本地修改仍会保留。草稿使用 `CREATE` 重新创建，不会覆盖其他会话已创建的包体；也可通过“重新读取”核对服务器当前定义。
 
@@ -58,7 +58,7 @@ Db2 需要已启用 PL/SQL 的 Oracle 兼容数据库，本功能不会更改服
 
 MariaDB 新建包使用专用会话的 Oracle 模式；修改已有包时恢复该对象记录的 SQL 模式、字符集和连接排序规则。不会更改查询标签的会话设置。
 
-MariaDB 的 `CREATE OR REPLACE PACKAGE` 会删除已有包体。Navidog 在替换包头前完整读取原包体；源码不可读时停止保存。保存包头后自动打开包体恢复草稿，保留已打开包体编辑器中的本地修改。核对新声明后保存包体草稿即可重新创建。恢复草稿保留原 SQL 模式、字符集和排序规则，且使用 `CREATE`，不会覆盖其他会话已经创建的包体。
+MariaDB 的 `CREATE OR REPLACE PACKAGE` 会删除已有包体。Quesail 在替换包头前完整读取原包体；源码不可读时停止保存。保存包头后自动打开包体恢复草稿，保留已打开包体编辑器中的本地修改。核对新声明后保存包体草稿即可重新创建。恢复草稿保留原 SQL 模式、字符集和排序规则，且使用 `CREATE`，不会覆盖其他会话已经创建的包体。
 
 MariaDB 10.6 / 11.4 / 13.0 另验证包和包体的 `EXECUTE`、`ALTER ROUTINE` 及转授权权限：保存包体、替换包头并恢复包体后，已有授权保持不变。
 
@@ -74,13 +74,13 @@ OpenTenBase 需要使用 `template0_ora / template1_ora` 创建的 Oracle 模式
 
 实测的 OpenTenBase 5.21 社区源码中，`DROP PACKAGE BODY` 会将包的排序规则写为未初始化内容，并更改运行代价字段。为避免破坏目录，本次仅提供整包删除，继续支持独立包体编辑与编译。参考固定提交的[包目录](https://github.com/OpenTenBase/OpenTenBase/blob/b2b129b35b58855ea0017650ab2abce192a4d93c/src/include/catalog/pg_package.h)、[包操作](https://github.com/OpenTenBase/OpenTenBase/blob/b2b129b35b58855ea0017650ab2abce192a4d93c/src/backend/commands/packagecmds.c)及[社区构建说明](https://github.com/OpenTenBase/OpenTenBase/tree/b2b129b35b58855ea0017650ab2abce192a4d93c)。
 
-GBase 8s 包 DDL 不能带 Schema 前缀，只能以所属用户创建、修改和删除；Navidog 在写入前核对服务器当前用户及实际数据库。手工 JDBC URL 需启用 `DELIMIDENT=y`，建议同时设置 `sqlmode=oracle`。保存使用专用会话的 Oracle SQL 模式。源码逐片段去除存储填充，保留中文、空格和换行；替换包头后也会恢复被删除的包体草稿。导出脚本注明所属用户，并将执行会话切换为 Oracle SQL 模式。
+GBase 8s 包 DDL 不能带 Schema 前缀，只能以所属用户创建、修改和删除；Quesail 在写入前核对服务器当前用户及实际数据库。手工 JDBC URL 需启用 `DELIMIDENT=y`，建议同时设置 `sqlmode=oracle`。保存使用专用会话的 Oracle SQL 模式。源码逐片段去除存储填充，保留中文、空格和换行；替换包头后也会恢复被删除的包体草稿。导出脚本注明所属用户，并将执行会话切换为 Oracle SQL 模式。
 
 UXDB 使用兼容模式的包目录，并通过 JDBC 简单查询协议提交完整 PL/SQL，避免驱动按包内分号拆分语句。包头的 `AUTHID DEFINER / CURRENT_USER` 及五种 `ACCESSIBLE BY` 成员从目录重建，保存和导出均保留。白名单名称含空格时，仅在现有目录能唯一定位其 Schema 与对象名时还原；无法确定的未来对象名称、未知目录格式或无法完整还原的运行设置会停止编辑与导出。修改前还会核对包 OID、拥有者和权限上下文。包体及带引号、分号和中文的绑定参数另经实机验证。
 
-崖山 23.4 的源码目录保存整份 CLOB，没有 Oracle 的 `LINE` 列；该版本也不提供 `ALL_ERRORS`。Navidog 使用完整源码和对象状态，编译错误显示厂商驱动返回的行列及子程序信息。新版厂商 JDBC 要求连接地址以 `/` 结尾，例如 `jdbc:yasdb://host:1688/`。
+崖山 23.4 的源码目录保存整份 CLOB，没有 Oracle 的 `LINE` 列；该版本也不提供 `ALL_ERRORS`。Quesail 使用完整源码和对象状态，编译错误显示厂商驱动返回的行列及子程序信息。新版厂商 JDBC 要求连接地址以 `/` 结尾，例如 `jdbc:yasdb://host:1688/`。
 
-神通的源码目录按行保存声明内容，Navidog 保留目录行中的换行并补齐可执行的包头与包体。`AUTHID` 从公开子程序的 `PROSECDEF` 还原，并核对包 OID 和拥有者。此版本没有独立的包体状态和 `ALL_ERRORS` 视图；保存后显式编译，错误显示驱动诊断，不使用包头状态替代包体状态。错误定义可能已经保存，修正源码后可继续保存、编译。没有公开子程序、且原始权限声明未保留的包头，以及公开成员权限不一致的包头，会停止还原与导出，避免猜测权限模式；包体仍按其完整目录源码处理。
+神通的源码目录按行保存声明内容，Quesail 保留目录行中的换行并补齐可执行的包头与包体。`AUTHID` 从公开子程序的 `PROSECDEF` 还原，并核对包 OID 和拥有者。此版本没有独立的包体状态和 `ALL_ERRORS` 视图；保存后显式编译，错误显示驱动诊断，不使用包头状态替代包体状态。错误定义可能已经保存，修正源码后可继续保存、编译。没有公开子程序、且原始权限声明未保留的包头，以及公开成员权限不一致的包头，会停止还原与导出，避免猜测权限模式；包体仍按其完整目录源码处理。
 
 Vastbase 的包头可能带有独立运行设置。优先读取完整原始语句以保留这些设置；完整语句不可读且目录记录了非空设置时，停止生成定义，避免在保存或导出时丢失设置。不会采用可能包含失败创建记录的 `DBE_PLDEVELOPER.gs_source` 代替当前有效对象。此次本地 Vastbase 镜像的试用许可已过期，未执行服务器生命周期验证，适配采用厂商目录、命令及源码格式回归测试。
 
@@ -105,8 +105,8 @@ MogDB 连接选择厂商 JDBC JAR 并填写 `jdbc:opengauss://host:5432/database
 ## 开发验证
 
 ```sh
-cmake --build build --target navidog-package-tests navidog-ui-tests
-ctest --test-dir build -R 'navidog-packages|navidog-ui' --output-on-failure
+cmake --build build --target quesail-package-tests quesail-ui-tests
+ctest --test-dir build -R 'quesail-packages|quesail-ui' --output-on-failure
 python3 scripts/test-package-objects.py mariadb firebird firebird3 opengauss oracle \
   --opengauss-jar /path/to/official-opengauss-jdbc.jar
 python3 scripts/test-package-objects.py ivorysql
@@ -120,7 +120,7 @@ python3 scripts/test-package-objects.py yashandb --yashandb-jar /path/to/yashand
 python3 scripts/test-package-objects.py xugudb --xugudb-jar /path/to/xugu-jdbc.jar
 # 在环境中提供厂商初始口令，仅用于此脚本新建的神通测试容器，并立即轮换。
 python3 scripts/test-package-objects.py oscar --oscar-jar /path/to/oscarJDBC8.jar
-docker build -t navidog-package-owned-opentenbase:source -f scripts/fixtures/opentenbase-packages.Dockerfile .
+docker build -t quesail-package-owned-opentenbase:source -f scripts/fixtures/opentenbase-packages.Dockerfile .
 python3 scripts/test-package-objects.py opentenbase
 python3 scripts/test-package-objects.py mariadb --mariadb-image mariadb:10.6
 python3 scripts/test-package-objects.py mariadb --mariadb-image mariadb:13.0
@@ -136,13 +136,13 @@ UXDB 验证使用厂商公开的 2.1.2.5B ARM64 软件包，在临时容器中�
 
 崖山验证使用 `yasdb/yashandb:23.4.7.100` ARM64 镜像和 1.10.7 JDBC 驱动，等待数据库完成打开后创建独立测试账号。虚谷使用 `12.10.13-20260521-aarch64` 镜像和 12.3.9 JDBC，服务器查询版本为 11.0.0；仅在全新测试集群中使用厂商初始账号，并立即将初始口令轮换为内存中的随机值。两者均验证含中文、空格的引用包名及中文长源码的保存和导出回放。
 
-神通验证使用 `shentongdata/shentongdb:7.0.8` ARM64 镜像及随附的 4.1.84 JDBC8 驱动，沿用镜像正常初始化的试用许可。脚本要求通过 `NAVIDOG_PACKAGE_OSCAR_BOOTSTRAP_PASSWORD` 环境变量提供厂商初始口令，仅对新建容器连接并立即轮换；不会读取既有数据库或连接配置。覆盖引用包名、中文长源码、权限模式切换、并发保护、编译错误修复、搜索与脚本回放。
+神通验证使用 `shentongdata/shentongdb:7.0.8` ARM64 镜像及随附的 4.1.84 JDBC8 驱动，沿用镜像正常初始化的试用许可。脚本要求通过 `QUESAIL_PACKAGE_OSCAR_BOOTSTRAP_PASSWORD` 环境变量提供厂商初始口令，仅对新建容器连接并立即轮换；不会读取既有数据库或连接配置。覆盖引用包名、中文长源码、权限模式切换、并发保护、编译错误修复、搜索与脚本回放。
 
 已在 14 类数据库的本地临时实例完成生命周期验证：IvorySQL 5.6、MogDB 5.0.0、Oracle、MariaDB 10.6 / 11.4 / 13.0、达梦、openGauss、Firebird 3 / 5、OpenTenBase 5.21、Db2 11.5.9、UXDB 2.1.2.5B、崖山 23.4.7.100、虚谷上述镜像、神通 7.0.8 和 GBase 8s V8.8 3.6.3_3x2_1 ARM64 / 3.6.3_3x4_2 x86_64，覆盖调用返回值、并发修改拦截、搜索、DDL 导出与回放；MariaDB 另验证中文文本与排序规则，GBase 8s 使用 3.6.2_2 JDBC 驱动验证源码跨片段的中文及空格，并覆盖包头替换后的包体恢复。OceanBase Oracle、GaussDB、KingbaseES、瀚高、Vastbase、GBase 8c、SUNDB、PolarDB Oracle 兼容版、GoldenDB Oracle 租户、Inceptor 和 ArgoDB 共 11 类适配另有目录与命令回归，尚未在这次开发中运行相应服务器实例。瀚高需要 V9.0.5 及以后版本的 Oracle 兼容目录，不查询未在其文档中提供的 `ALL_ERRORS`，编译失败信息由驱动返回。瀚高和 Vastbase 的搜索当前补充包目录，其余对象的完整元数据收集仍有提示。
 
 Vastbase 厂商参考：[包目录](https://docs.vastdata.com.cn/zh_CN/VastbaseG100/V3.0.8/1/464754e597774067a7e779ae6b451259)、[原始源码目录](https://docs.vastdata.com.cn/zh_CN/VastbaseG100/V3.0.8/1/db497a798a6f4773a8b4994460c438a3)、[创建包](https://docs.vastdata.com.cn/zh_CN/VastbaseG100/V3.0.8/1/a56185989b9845f383b57f8525a31a6d)、[编译包](https://docs.vastdata.com.cn/zh_CN/VastbaseG100/V3.0.8/1/7c7a47b2ab334d038f6e7ed6df26abc2)。
 
-SUNDB 需要安装数据库随附的字典模式视图，Navidog 不自动创建或修改这些视图。适配参考 [SUNDB 入门指南的字典模式说明](https://www.sundb.com.cn/docs/01-SUNDB数据库管理系统V5.0-入门指南.pdf)，目录字段与包语法另参考底层厂商 GOLDILOCKS 的[数据库信息](https://manual.sunjesoft.co.kr/goldilocks/22c_1/manual/en/cde56a0de7f1ec68)和 [PSM SQL](https://manual.sunjesoft.co.kr/goldilocks/22c_1/manual/en/866ac7ce70382841)；本次有目录和命令回归，尚未运行 SUNDB 实例。
+SUNDB 需要安装数据库随附的字典模式视图，Quesail 不自动创建或修改这些视图。适配参考 [SUNDB 入门指南的字典模式说明](https://www.sundb.com.cn/docs/01-SUNDB数据库管理系统V5.0-入门指南.pdf)，目录字段与包语法另参考底层厂商 GOLDILOCKS 的[数据库信息](https://manual.sunjesoft.co.kr/goldilocks/22c_1/manual/en/cde56a0de7f1ec68)和 [PSM SQL](https://manual.sunjesoft.co.kr/goldilocks/22c_1/manual/en/866ac7ce70382841)；本次有目录和命令回归，尚未运行 SUNDB 实例。
 
 虚谷厂商参考：[包操作](https://help.xugudb.com/content/reference/object/package)、[包目录及完整源码](https://docs.xugudb.com/content/reference/system-view/all/all_packages)、[Schema 目录](https://help.xugudb.com/content/reference/system-view/all/all_schemas)。源码中的 `FORCE` 和 `END schema.package` 会保留，编辑前会核对 JDBC 当前数据库，防止跨库同名对象误操作。
 
@@ -166,6 +166,6 @@ GoldenDB 需要可通过当前连接协议访问并提供 `ALL_SOURCE` 的 Oracl
 
 GreatSQL 社区版 `8.4.4-5` 临时实例中，Oracle SQL 模式仍拒绝 `CREATE PACKAGE`，因此此版本不显示包功能。万里 GreatDB 商业产品的包能力不能直接当作 GreatSQL 社区版能力。
 
-Inceptor / ArgoDB 需要已配置可用的厂商 JDBC 驱动及 Oracle PL/SQL 方言。命名空间从 `SYSTEM.DATABASES_V` 读取，包头与包体从 `SYSTEM.PACKAGES_V` 分别完整读取，保存前核对源码、拥有者、拥有者类型与创建时间。写入使用专用会话的 `USE` 及 `plsql.use.slash` 设置，完整提交一个包定义；不向服务器发送 Beeline 的客户端命令。导出脚本包含 `!set plsqlUseSlash true / false` 和独立的斜杠结束行，Navidog 的脚本拆分也识别这些指令，保留包内分号、除法及字符串中的指令文本。命名空间或包名含反斜杠时停止自动操作。包与成员的具体语言限制由厂商 PL/SQL 引擎执行。
+Inceptor / ArgoDB 需要已配置可用的厂商 JDBC 驱动及 Oracle PL/SQL 方言。命名空间从 `SYSTEM.DATABASES_V` 读取，包头与包体从 `SYSTEM.PACKAGES_V` 分别完整读取，保存前核对源码、拥有者、拥有者类型与创建时间。写入使用专用会话的 `USE` 及 `plsql.use.slash` 设置，完整提交一个包定义；不向服务器发送 Beeline 的客户端命令。导出脚本包含 `!set plsqlUseSlash true / false` 和独立的斜杠结束行，Quesail 的脚本拆分也识别这些指令，保留包内分号、除法及字符串中的指令文本。命名空间或包名含反斜杠时停止自动操作。包与成员的具体语言限制由厂商 PL/SQL 引擎执行。
 
 参考厂商[包语法](https://www.transwarp.cn/doc/argodb/6.0/developer-guide--sql-reference--oracle-plsql--plsql-packages)、[PL/SQL 命令及注意事项](https://www.transwarp.cn/doc/argodb/6.0/developer-guide--sql-reference--oracle-plsql--plsql-announcements)、[系统表](https://community.transwarp.cn/article/301)及[完整 JDBC 提交与脚本拆分](https://kbwp.transwarp.cn/?p=11514)。这两类本次有目录、源码、保存恢复、并发保护、属性、删除命令、脚本和界面回归，尚未运行对应服务器生命周期；仅提供已明确适配的整包删除，不显示未确认的独立编译或单独删除包体操作。

@@ -1,6 +1,6 @@
 #include "frontends.hpp"
 
-namespace navidog::sql::compiler {
+namespace quesail::sql::compiler {
 
 std::optional<Statement> EdbAdvancedServerParser::dialectStatement() {
   if (!at("CREATE") && !at("ALTER") && !at("DROP")) return std::nullopt;
@@ -267,4 +267,4 @@ void EdbAdvancedServerParser::applyDialectTypeRules(BasicTypeSpec<QualifiedName>
     type.origin.end = previous().range.end;
   }
 }
-} // namespace navidog::sql::compiler
+} // namespace quesail::sql::compiler

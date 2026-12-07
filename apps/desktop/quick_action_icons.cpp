@@ -4,7 +4,7 @@
 #include <QPixmap>
 #include <unordered_map>
 
-namespace navidog::ui {
+namespace quesail::ui {
 namespace {
 enum class Tone { Blue, Teal, Violet, Amber, Slate, Red };
 struct Glyph {
@@ -157,4 +157,4 @@ QIcon quickActionIcon(QuickActionIcon action, bool withTile, const QColor& foreg
     }
     return *icons.insert(key, QIcon(artwork));
 }
-} // namespace navidog::ui
+} // namespace quesail::ui

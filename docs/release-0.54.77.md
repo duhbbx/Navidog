@@ -1,4 +1,4 @@
-# Navidog 0.54.77
+# Quesail 0.54.77
 
 - Parse, check, and regenerate MySQL and MariaDB `CREATE EVENT` and `ALTER EVENT` with single-statement or compound bodies.
 - Complete tables, columns, functions, procedures, and local variables inside `DO`. Resolve unqualified references in the database named by a qualified event.

@@ -1,13 +1,13 @@
-#include "navidog/manual_jdbc_profiles.hpp"
-#include "navidog/database_sql.hpp"
-#include "navidog/types.hpp"
+#include "quesail/manual_jdbc_profiles.hpp"
+#include "quesail/database_sql.hpp"
+#include "quesail/types.hpp"
 
 #include <QRegularExpression>
 #include <QUrl>
 #include <algorithm>
 #include <stdexcept>
 
-namespace navidog {
+namespace quesail {
 namespace {
 using K = DatabaseKind;
 

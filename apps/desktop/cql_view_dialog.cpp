@@ -1,7 +1,7 @@
 #include "main_window.hpp"
 #include "database_action_form.hpp"
 #include "navigation_pane.hpp"
-#include "navidog/cql_views.hpp"
+#include "quesail/cql_views.hpp"
 
 #include <QDialogButtonBox>
 #include <QSignalBlocker>
@@ -12,7 +12,7 @@
 #include <limits>
 
 namespace {
-namespace ui = navidog::ui;
+namespace ui = quesail::ui;
 namespace appearance = ui::databaseActionForm;
 
 class CqlViewDialog final : public ui::Dialog {
@@ -30,12 +30,12 @@ void initializeList(ui::ObjectList& list, QStandardItemModel& model, const QStri
 }
 }
 
-void MainWindow::cqlViewDialog(const QString& profileId, const navidog::CatalogNode& node, bool edit) {
-    using navidog::CatalogNode;
+void MainWindow::cqlViewDialog(const QString& profileId, const quesail::CatalogNode& node, bool edit) {
+    using quesail::CatalogNode;
     if (service_.busy() || workspaceCloseFlow_) return;
     const auto profile = databaseToolProfile(profileId, node);
-    if (!profile || !navidog::isCqlFamily(profile->driver) || profile->readOnly || profile->http.enabled ||
-        node.schema.isEmpty() || navidog::protectedSchema(profile->driver, node.schema) ||
+    if (!profile || !quesail::isCqlFamily(profile->driver) || profile->readOnly || profile->http.enabled ||
+        node.schema.isEmpty() || quesail::protectedSchema(profile->driver, node.schema) ||
         node.tableProperties.value("indexStorageView").toBool()) return;
 
     CqlViewDialog dialog(this);
@@ -125,7 +125,7 @@ void MainWindow::cqlViewDialog(const QString& profileId, const navidog::CatalogN
     layout->addWidget(buttons);
     connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
 
-    navidog::CqlViewRequest request;
+    quesail::CqlViewRequest request;
     QStringList keys;
     QSet<QString> required;
     bool loading = true;
@@ -145,7 +145,7 @@ void MainWindow::cqlViewDialog(const QString& profileId, const navidog::CatalogN
                 if (projection.item(i)->checkState() == Qt::Checked) request.projection << projection.item(i)->text();
         }
         try {
-            preview->setSourceSql(navidog::cqlViewSql(*profile, node, request));
+            preview->setSourceSql(quesail::cqlViewSql(*profile, node, request));
             save->setEnabled(true);
         } catch (const std::exception& error) {
             preview->setSourceSql({});
@@ -158,15 +158,15 @@ void MainWindow::cqlViewDialog(const QString& profileId, const navidog::CatalogN
         comment->setEnabled(false);
         connect(grace, qOverload<int>(&QSpinBox::valueChanged), &dialog, rebuild);
         const auto requestId = QUuid::createUuid().toString(QUuid::Id128);
-        connect(&service_, &navidog::QueryService::objectDetailsCompleted, &dialog,
-                [&, requestId](const QString& id, const navidog::CatalogObjectDetails& result) {
+        connect(&service_, &quesail::QueryService::objectDetailsCompleted, &dialog,
+                [&, requestId](const QString& id, const quesail::CatalogObjectDetails& result) {
             if (id != requestId) return;
             const auto seconds = result.settings.value("gcGraceSeconds", -1).toInt();
             if (result.cancelled || !result.error.isEmpty() || seconds < 0) {
                 notice->setText(result.error.isEmpty() ? "未能读取当前属性，请刷新目录后重试。" : result.error);
                 return;
             }
-            request.previous = navidog::CqlViewOptions{result.settings.value("comment").toString(), seconds};
+            request.previous = quesail::CqlViewOptions{result.settings.value("comment").toString(), seconds};
             grace->setValue(seconds);
             comment->setPlainText(request.previous->comment);
             grace->setEnabled(true);
@@ -265,8 +265,8 @@ void MainWindow::cqlViewDialog(const QString& profileId, const navidog::CatalogN
             save->setEnabled(false);
             if (request.source.kind == "table") requestCatalog(request.source, "columns");
         });
-        connect(&service_, &navidog::QueryService::catalogCompleted, &dialog,
-                [&, source, extraKey, partitionCount, renderKeys](const QString& id, const navidog::CatalogResult& result) {
+        connect(&service_, &quesail::QueryService::catalogCompleted, &dialog,
+                [&, source, extraKey, partitionCount, renderKeys](const QString& id, const quesail::CatalogResult& result) {
             if (id != catalogId) return;
             source->setEnabled(node.kind != "table");
             if (result.cancelled || !result.error.isEmpty() || result.truncated) {
@@ -333,8 +333,8 @@ void MainWindow::cqlViewDialog(const QString& profileId, const navidog::CatalogN
         notice->setText("正在执行物化视图操作…");
         refreshWorkspaceActivity();
     });
-    connect(&service_, &navidog::QueryService::objectChangeCompleted, &dialog,
-            [&](const QString& id, const navidog::CatalogObjectChangeResult& result) {
+    connect(&service_, &quesail::QueryService::objectChangeCompleted, &dialog,
+            [&](const QString& id, const quesail::CatalogObjectChangeResult& result) {
         if (id != saveId) return;
         dialog.saving = false;
         refreshWorkspaceActivity();

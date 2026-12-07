@@ -1,25 +1,25 @@
-#include "navidog/intersystems.hpp"
-#include "navidog/analytical_jdbc.hpp"
+#include "quesail/intersystems.hpp"
+#include "quesail/analytical_jdbc.hpp"
 #include "ignite3_objects.hpp"
-#include "navidog/olap_workbench.hpp"
-#include "navidog/spanner.hpp"
-#include "navidog/neo4j.hpp"
-#include "navidog/bigquery.hpp"
-#include "navidog/kyuubi_backend.hpp"
-#include "navidog/spark_catalog.hpp"
-#include "navidog/impala_catalog.hpp"
+#include "quesail/olap_workbench.hpp"
+#include "quesail/spanner.hpp"
+#include "quesail/neo4j.hpp"
+#include "quesail/bigquery.hpp"
+#include "quesail/kyuubi_backend.hpp"
+#include "quesail/spark_catalog.hpp"
+#include "quesail/impala_catalog.hpp"
 #include "postgres_catalog_names.hpp"
-#include "navidog/namespace_design.hpp"
-#include "navidog/tdengine.hpp"
-#include "navidog/iotdb.hpp"
-#include "navidog/cnosdb.hpp"
-#include "navidog/sqlserver_dependency_drop.hpp"
-#include "navidog/database.hpp"
-#include "navidog/database_tools.hpp"
-#include "navidog/document_commands.hpp"
-#include "navidog/object_management.hpp"
-#include "navidog/snowflake_catalog.hpp"
-#include "navidog/databricks_catalog.hpp"
+#include "quesail/namespace_design.hpp"
+#include "quesail/tdengine.hpp"
+#include "quesail/iotdb.hpp"
+#include "quesail/cnosdb.hpp"
+#include "quesail/sqlserver_dependency_drop.hpp"
+#include "quesail/database.hpp"
+#include "quesail/database_tools.hpp"
+#include "quesail/document_commands.hpp"
+#include "quesail/object_management.hpp"
+#include "quesail/snowflake_catalog.hpp"
+#include "quesail/databricks_catalog.hpp"
 #include "jdbc_catalog.hpp"
 #include <QFile>
 #include <QFileInfo>
@@ -28,8 +28,8 @@
 #include <QRegularExpression>
 #include <sqlite3.h>
 
-namespace navidog {
-#ifdef NAVIDOG_HAS_FIREBIRD
+namespace quesail {
+#ifdef QUESAIL_HAS_FIREBIRD
 NamespaceResult changeFirebirdDatabase(const ConnectionProfile&, const QString&, bool, const Cancellation&);
 #endif
 
@@ -522,7 +522,7 @@ NamespaceResult dropNamespace(const ConnectionProfile& profile,NamespaceKind kin
         const auto sql=dropNamespaceSql(profile,kind,name,cascade);
         if(cancel->load()){result.cancelled=true;return result;}
         if (profile.driver == DatabaseKind::Firebird) {
-#ifdef NAVIDOG_HAS_FIREBIRD
+#ifdef QUESAIL_HAS_FIREBIRD
             return changeFirebirdDatabase(profile, {}, false, cancel);
 #else
             require(false,"此构建未包含 Firebird 客户端。");
@@ -868,13 +868,13 @@ QString namespaceSql(const ConnectionProfile& p,const NamespaceDraft& d) {
     if(d.kind==NamespaceKind::Schema) {
         require(!p.database.isEmpty() || p.driver==DatabaseKind::Exasol || p.driver==DatabaseKind::Vertica || supportsRestrictedSchemaDdl(p.driver), "请先选择数据库。");
         require(!protectedSchema(p.driver, d.name), "此名称由数据库保留。");
-        if (navidog::usesNativePostgres(p.driver) || usesPostgresDatabaseCatalogJdbc(p.driver))
+        if (quesail::usesNativePostgres(p.driver) || usesPostgresDatabaseCatalogJdbc(p.driver))
             require(!d.name.startsWith(PostgresCatalogNames(p.driver).prefix,Qt::CaseInsensitive),"此 Schema 前缀由系统保留。");
         require(p.driver!=DatabaseKind::DuckDb || d.owner.isEmpty(),"DuckDB Schema 没有所有者选项。");
         return "CREATE SCHEMA "+q(d.name)+(d.owner.isEmpty()?QString{}:" AUTHORIZATION "+q(d.owner))+";";
     }
     QString sql="CREATE DATABASE "+q(d.name);
-    if(navidog::usesNativePostgres(p.driver) || usesPostgresDatabaseCatalogJdbc(p.driver)) {
+    if(quesail::usesNativePostgres(p.driver) || usesPostgresDatabaseCatalogJdbc(p.driver)) {
         if (usesPostgresDatabaseCatalogJdbc(p.driver) || p.driver==DatabaseKind::Doltgres) {
             const auto name=d.name.toCaseFolded();
             const auto maintenance=p.driver==DatabaseKind::UxDb ? "uxdb" : "postgres";
@@ -891,7 +891,7 @@ QString namespaceSql(const ConnectionProfile& p,const NamespaceDraft& d) {
             require(QStringList{"A","B","C","PG"}.contains(d.sqlCompatibility), "请选择 GBase 8c 的库级兼容模式。");
             sql+=" DBCOMPATIBILITY '"+d.sqlCompatibility+"'";
         }
-    }else if(navidog::isMySqlFamily(p.driver)) {
+    }else if(quesail::isMySqlFamily(p.driver)) {
         require(!d.name.contains('/') && !d.name.contains('\\') && !d.name.contains('.') && !d.name.endsWith(' '),"数据库名称不能包含 /、\\、. 或以空格结尾。");
         if(!d.charset.isEmpty())sql+=" CHARACTER SET "+option(d.charset);
         if(!d.collation.isEmpty())sql+=" COLLATE "+option(d.collation);
@@ -918,10 +918,10 @@ NamespaceOptions loadNamespaceOptions(const ConnectionProfile& p,NamespaceKind k
                 const auto rows = read("SELECT data_center FROM system.local").rows;
                 if (!rows.isEmpty()) options.keyspaceDatacenter = rows.front().value(0).toString();
             }
-        } else if(navidog::isMySqlFamily(p.driver) || p.driver==DatabaseKind::GBase8a) {
+        } else if(quesail::isMySqlFamily(p.driver) || p.driver==DatabaseKind::GBase8a) {
             for(const auto& row:read("SHOW CHARACTER SET").rows)options.charsets<<row[0].toString();
             for(const auto& row:read("SHOW COLLATION").rows){options.collations<<row[0].toString();options.collationCharsets<<row[1].toString();}
-        }else if(navidog::usesNativePostgres(p.driver) || usesPostgresJdbcBindings(p.driver)) {
+        }else if(quesail::usesNativePostgres(p.driver) || usesPostgresJdbcBindings(p.driver)) {
             for(const auto& row:read("SELECT rolname FROM " + PostgresCatalogNames(p.driver).object("roles") + " ORDER BY rolname").rows)options.owners<<row[0].toString();
         } else if (supportsRestrictedSchemaDdl(p.driver)) {
             const auto owners = p.driver == DatabaseKind::Db2
@@ -968,7 +968,7 @@ NamespaceResult createNamespace(const ConnectionProfile& p,const NamespaceDraft&
         const auto sql=namespaceSql(p,d);
         if(cancel->load()){result.cancelled=true;return result;}
         if (p.driver == DatabaseKind::Firebird) {
-#ifdef NAVIDOG_HAS_FIREBIRD
+#ifdef QUESAIL_HAS_FIREBIRD
             auto target = p;
             target.database = firebirdDatabaseLocation(d.name);
             target.advanced.initialSql.clear();

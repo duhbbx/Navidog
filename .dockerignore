@@ -6,9 +6,9 @@
 !apps/sql/
 !apps/sql/**
 !include/
-!include/navidog/
-!include/navidog/sql/
-!include/navidog/sql/**
+!include/quesail/
+!include/quesail/sql/
+!include/quesail/sql/**
 !src/
 !src/sql/
 !src/sql/**

@@ -4,7 +4,7 @@
 #include <charconv>
 #include <limits>
 
-namespace navidog::sql::compiler {
+namespace quesail::sql::compiler {
 namespace {
 // Bound the work per numeric constant. The lexical form and decimal sum are
 // independent of the user's locale and floating-point rounding mode.
@@ -199,4 +199,4 @@ void validateTeradataSamples(Compilation &c) {
     }
   }
 }
-} // namespace navidog::sql::compiler
+} // namespace quesail::sql::compiler

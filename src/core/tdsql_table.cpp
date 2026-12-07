@@ -1,6 +1,6 @@
-#include "navidog/tdsql_table.hpp"
-#include "navidog/database_tools.hpp"
-#include "navidog/database_sql.hpp"
+#include "quesail/tdsql_table.hpp"
+#include "quesail/database_tools.hpp"
+#include "quesail/database_sql.hpp"
 #include "table_design_internal.hpp"
 
 #include <QCryptographicHash>
@@ -9,7 +9,7 @@
 #include <QVersionNumber>
 #include <algorithm>
 
-namespace navidog {
+namespace quesail {
 namespace {
 constexpr auto driver = DatabaseKind::TdSql;
 
@@ -209,4 +209,4 @@ QString tdSqlTableIdentity(Database& db, const CatalogNode& node, const Cancella
     return QString::fromLatin1(hash.result().toHex());
 }
 
-} // namespace navidog
+} // namespace quesail

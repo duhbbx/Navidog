@@ -3,7 +3,7 @@
 #include <charconv>
 #include <cstdlib>
 
-namespace navidog::sql::compiler {
+namespace quesail::sql::compiler {
 
 std::pair<std::string, int> DuckDbParser::binaryOperator() const {
   if (at("//")) return {"//", 90};
@@ -112,4 +112,4 @@ SqlType inferDuckDbDivision(const ModelStatement &query, const ModelExpression &
   return result;
 }
 
-} // namespace navidog::sql::compiler
+} // namespace quesail::sql::compiler

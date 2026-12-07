@@ -3,7 +3,7 @@
 #include <QColor>
 #include <QIcon>
 
-namespace navidog::ui {
+namespace quesail::ui {
 
 enum class QuickActionIcon {
     Connection, NewQuery, NewTable, EditTable, Tables, Views,
@@ -19,4 +19,4 @@ enum class QuickActionIcon {
 QIcon quickActionIcon(QuickActionIcon action, bool withTile = true,
                       const QColor& foreground = {});
 
-} // namespace navidog::ui
+} // namespace quesail::ui

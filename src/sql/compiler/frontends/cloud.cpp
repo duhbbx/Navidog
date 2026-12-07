@@ -4,7 +4,7 @@
 #include <array>
 #include <stdexcept>
 
-namespace navidog::sql::compiler {
+namespace quesail::sql::compiler {
 
 namespace {
 constexpr std::array redshiftSuperOptions{
@@ -673,4 +673,4 @@ void validateSnowflakeSemiStructuredCall(Compilation &c, const ModelStatement &q
   }
 }
 
-} // namespace navidog::sql::compiler
+} // namespace quesail::sql::compiler

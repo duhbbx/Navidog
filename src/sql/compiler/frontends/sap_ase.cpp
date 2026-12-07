@@ -2,7 +2,7 @@
 
 #include <charconv>
 
-namespace navidog::sql::compiler {
+namespace quesail::sql::compiler {
 
 bool SapAseParser::nameToken() const {
   if ((at("AT") && at("ISOLATION", 1)) || (at("ROWS") && (at("LIMIT", 1) || at("OFFSET", 1))))
@@ -168,4 +168,4 @@ void SapAseParser::validateDialectStatement(const Statement &statement) {
     fail("SAP ASE SELECT INTO does not take AT ISOLATION or FOR BROWSE");
 }
 
-} // namespace navidog::sql::compiler
+} // namespace quesail::sql::compiler

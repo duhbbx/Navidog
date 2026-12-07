@@ -1,4 +1,4 @@
-# Navidog 0.57.90
+# Quesail 0.57.90
 
 - MonetDB understands `SET SCHEMA`, `SET CURRENT_SCHEMA`, and the `CURRENT_SCHEMA` value. Schema selection changes unqualified table binding and persists across rollback and savepoints, as verified on MonetDB 11.55.1.
 - Exasol reuses semantic validation across projection expressions with shared `LOCAL` dependencies. A regression test compiles a chain of 2,048 aliases.

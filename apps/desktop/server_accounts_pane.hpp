@@ -1,7 +1,7 @@
 #pragma once
 
 #include "workspace_pane.hpp"
-#include "navidog/server_accounts.hpp"
+#include "quesail/server_accounts.hpp"
 #include <functional>
 
 class QCheckBox;
@@ -17,31 +17,31 @@ class QTreeView;
 class ServerAccountsPane final : public WorkspacePane {
     Q_OBJECT
 public:
-    using ProfileProvider = std::function<std::optional<navidog::ConnectionProfile>()>;
-    ServerAccountsPane(const navidog::ConnectionProfile &, const QString &database, ProfileProvider);
+    using ProfileProvider = std::function<std::optional<quesail::ConnectionProfile>()>;
+    ServerAccountsPane(const quesail::ConnectionProfile &, const QString &database, ProfileProvider);
     ~ServerAccountsPane() override;
     QJsonObject sessionState() const override;
     void restoreState(const QJsonObject &);
     void refresh();
 
 private:
-    using Profile = navidog::ConnectionProfile;
-    using Catalog = navidog::ServerAccountCatalog;
-    using Details = navidog::ServerAccountDetails;
-    using Principal = navidog::ServerPrincipal;
-    using Change = navidog::ServerAccountChange;
+    using Profile = quesail::ConnectionProfile;
+    using Catalog = quesail::ServerAccountCatalog;
+    using Details = quesail::ServerAccountDetails;
+    using Principal = quesail::ServerPrincipal;
+    using Change = quesail::ServerAccountChange;
     struct Result {
         QString error, notice, issuedCredential;
         std::optional<Catalog> catalog;
         std::optional<Details> details;
         QStringList choices;
-        navidog::AccountTablespaces tablespaces;
+        quesail::AccountTablespaces tablespaces;
     };
-    using Read = std::function<Result(navidog::Database &, const Profile &, const navidog::Cancellation &)>;
+    using Read = std::function<Result(quesail::Database &, const Profile &, const quesail::Cancellation &)>;
     using Done = std::function<void(const Result &)>;
 
     void dispatch(Read, Done);
-    void setRealm(navidog::AccountRealm, bool refresh);
+    void setRealm(quesail::AccountRealm, bool refresh);
     void installCatalog(const Catalog &, const QString &preferred = {});
     void rebuild(const QString &preferred = {});
     void selectPrincipal(bool read = true);
@@ -50,16 +50,16 @@ private:
     void updateScope();
     void scopeChanged();
     void loadObjects();
-    void principalAction(navidog::AccountAction, navidog::PrincipalKind = navidog::PrincipalKind::User);
-    void permissionAction(navidog::AccountAction);
+    void principalAction(quesail::AccountAction, quesail::PrincipalKind = quesail::PrincipalKind::User);
+    void permissionAction(quesail::AccountAction);
     void confirm(Change);
 
     Profile previewProfile_;
     ProfileProvider authenticate_;
-    navidog::AccountEngine engine_;
-    navidog::AccountRealm realm_ = navidog::AccountRealm::Database;
+    quesail::AccountEngine engine_;
+    quesail::AccountRealm realm_ = quesail::AccountRealm::Database;
     Catalog catalog_;
-    navidog::Cancellation cancel_;
+    quesail::Cancellation cancel_;
     bool busy_ = false, loaded_ = false, writable_ = false;
     bool genericJdbc_ = false;
     QStringList ignite2Known_;

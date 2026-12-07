@@ -1,5 +1,5 @@
 #pragma once
-#include "navidog/sql_analysis.hpp"
+#include "quesail/sql_analysis.hpp"
 #include <QWidget>
 #include <QHash>
 #include <QJsonArray>
@@ -13,7 +13,7 @@ public:
   explicit SqlAstView(QWidget *parent = nullptr);
   ~SqlAstView() override;
   void prepareForClose();
-  void setReport(const navidog::SqlExecutionAnalysis &);
+  void setReport(const quesail::SqlExecutionAnalysis &);
   void reset();
   std::function<void(int, int, const QByteArray &)> sourceActivated;
 

@@ -21,7 +21,7 @@
 #include <algorithm>
 #include <memory>
 #include <stdexcept>
-namespace navidog::ui {
+namespace quesail::ui {
 namespace {
 constexpr qint64 maxCopyCells=10000,maxCopyChars=2*1024*1024;
 QString valueText(const QVariant& value){
@@ -156,7 +156,7 @@ void chooseColumns(QTableView& grid, bool visibility) {
 
 void copySelection(QTableView* grid,bool headers){
     try{auto text=resultSelectionText(grid,headers);if(!text.isNull())QApplication::clipboard()->setText(text);}
-    catch(const std::exception& e){navidog::ui::MessageDialog::information(grid,"选择范围过大",QString::fromUtf8(e.what()));}
+    catch(const std::exception& e){quesail::ui::MessageDialog::information(grid,"选择范围过大",QString::fromUtf8(e.what()));}
 }
 void inspectCell(QTableView* grid,const QModelIndex& index){
     if(!index.isValid())return;

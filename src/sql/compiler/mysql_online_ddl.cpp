@@ -1,11 +1,11 @@
 #include "mysql_online_ddl.hpp"
-#include "navidog/sql/compiler/dialect_features.hpp"
+#include "quesail/sql/compiler/dialect_features.hpp"
 #include "parser.hpp"
 
 #include <algorithm>
 #include <utility>
 
-namespace navidog::sql::compiler {
+namespace quesail::sql::compiler {
 namespace {
 
 using Algorithm = MySqlAlterAlgorithm;
@@ -148,4 +148,4 @@ bool Parser::mysqlAlterDirective(DdlSyntax &ddl) {
   return true;
 }
 
-} // namespace navidog::sql::compiler
+} // namespace quesail::sql::compiler

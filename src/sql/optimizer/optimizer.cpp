@@ -1,11 +1,11 @@
 #include "optimizer_internal.hpp"
-#include "navidog/sql/compiler/operator_catalog.hpp"
+#include "quesail/sql/compiler/operator_catalog.hpp"
 #include <algorithm>
 #include <charconv>
 #include <cmath>
 #include <stdexcept>
 #include <tuple>
-namespace navidog::sql::optimizer {
+namespace quesail::sql::optimizer {
 std::string uppercase(std::string value) {
   for (auto &c : value)
     if (c >= 'a' && c <= 'z')
@@ -1239,4 +1239,4 @@ const char *statisticsSourceName(StatisticsSource source) {
   }
   return "unknown";
 }
-} // namespace navidog::sql::optimizer
+} // namespace quesail::sql::optimizer

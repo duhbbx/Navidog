@@ -1,7 +1,7 @@
 #include "table_design_internal.hpp"
-#include "navidog/trigger_design.hpp"
+#include "quesail/trigger_design.hpp"
 
-namespace navidog::design {
+namespace quesail::design {
 QString firebirdFieldTypeSql() {
     return "CASE WHEN COALESCE(f.RDB$DIMENSIONS,0)>0 THEN 'ARRAY' "
            "WHEN f.RDB$FIELD_TYPE IN (7,8,16,26) AND f.RDB$FIELD_SUB_TYPE IN (1,2) "

@@ -1,7 +1,7 @@
-#include "navidog/cockroach_schema_export.hpp"
-#include "navidog/database_tools.hpp"
-#include "navidog/result_export.hpp"
-#include "navidog/sql.hpp"
+#include "quesail/cockroach_schema_export.hpp"
+#include "quesail/database_tools.hpp"
+#include "quesail/result_export.hpp"
+#include "quesail/sql.hpp"
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QMap>
@@ -12,7 +12,7 @@
 #include <QVersionNumber>
 #include <algorithm>
 
-namespace navidog {
+namespace quesail {
 namespace {
 constexpr auto engine=DatabaseKind::CockroachDb;
 constexpr qint64 byteCap=256*1024*1024;
@@ -220,7 +220,7 @@ void writeCockroachSchemaSql(Database& db,const ConnectionProfile& profile,const
     const auto rollback=qScopeGuard([&] { try { db.execute("ROLLBACK",{},cancellation()); } catch (...) {} });
     if (fetch(db,task,"SELECT current_database()",{},1).rows.value(0).value(0).toString()!=database)
         fail("无法确认导出数据库。");
-    append("-- Navidog CockroachDB logical SQL export. Restore into an empty target.\n"
+    append("-- Quesail CockroachDB logical SQL export. Restore into an empty target.\n"
            "-- Database-level storage policies, grants and sequence positions belong to a native BACKUP.\n"
            "-- Schema and table exports require external references to exist before restoration.\n\n");
     if (scope.kind=="database") {
@@ -319,7 +319,7 @@ QString exportCockroachSchemaSql(const ConnectionProfile& profile,const CatalogN
         auto target=scopeDatabase(profile,scope);
         target.advanced.initialSql.clear();
         auto db=connectDatabase(target);
-        QTemporaryFile file(QFileInfo(destination).absolutePath()+"/.navidog-cockroach-XXXXXX");
+        QTemporaryFile file(QFileInfo(destination).absolutePath()+"/.quesail-cockroach-XXXXXX");
         if (!file.open()) fail(file.errorString());
         file.setPermissions(QFileDevice::ReadOwner|QFileDevice::WriteOwner);
         writeCockroachSchemaSql(*db,target,scope,file,task,withData);

@@ -1,8 +1,8 @@
-#include "navidog/debugger.hpp"
+#include "quesail/debugger.hpp"
 #include "../src/core/intersystems_debugger.hpp"
-#include "navidog/jdbc_routine_call.hpp"
-#include "navidog/redshift_routines.hpp"
-#include "navidog/sql/compiler/conversion.hpp"
+#include "quesail/jdbc_routine_call.hpp"
+#include "quesail/redshift_routines.hpp"
+#include "quesail/sql/compiler/conversion.hpp"
 #include <QJsonDocument>
 #include <QFile>
 #include <QProcessEnvironment>
@@ -13,7 +13,7 @@
 #include <future>
 #include <mutex>
 #include <thread>
-using namespace navidog;
+using namespace quesail;
 namespace {
 QueryResult rows(std::initializer_list<QVector<QVariant>> data) {
     QueryResult r;
@@ -356,7 +356,7 @@ ConnectionProfile pg() {
     p.driver = DatabaseKind::PostgreSQL;
     p.version = DatabaseVersion::Auto;
     p.credentialSource = CredentialSource::Passwordless;
-    p.database = "navidog_debugger_test";
+    p.database = "quesail_debugger_test";
     return p;
 }
 CatalogNode node() {
@@ -1097,18 +1097,18 @@ done
     }
     void liveOpenGauss() {
         const auto port =
-            qEnvironmentVariableIntValue("NAVIDOG_DEBUG_OPENGAUSS_PORT");
+            qEnvironmentVariableIntValue("QUESAIL_DEBUG_OPENGAUSS_PORT");
         if (!port)
-            QSKIP("Set NAVIDOG_DEBUG_OPENGAUSS_PORT for a disposable owned "
+            QSKIP("Set QUESAIL_DEBUG_OPENGAUSS_PORT for a disposable owned "
                   "container");
         ConnectionProfile p;
         p.driver = DatabaseKind::OpenGauss;
         p.host = "127.0.0.1";
         p.port = port;
-        p.database = "navidog_debugger_test";
-        p.user = "navidog_debugger";
-        p.password = qEnvironmentVariable("NAVIDOG_DEBUG_OPENGAUSS_PASSWORD");
-        p.jdbcDriverJar = qEnvironmentVariable("NAVIDOG_DEBUG_OPENGAUSS_JAR");
+        p.database = "quesail_debugger_test";
+        p.user = "quesail_debugger";
+        p.password = qEnvironmentVariable("QUESAIL_DEBUG_OPENGAUSS_PASSWORD");
+        p.jdbcDriverJar = qEnvironmentVariable("QUESAIL_DEBUG_OPENGAUSS_JAR");
         p.secretsLoaded = true;
         p.tls = false;
         p.advanced.readTimeout = 15;
@@ -1121,16 +1121,16 @@ done
                     throw std::runtime_error(r.error.toStdString());
                 return r;
             };
-            exec("CREATE OR REPLACE FUNCTION public.navidog_debug_demo(p_value "
+            exec("CREATE OR REPLACE FUNCTION public.quesail_debug_demo(p_value "
                  "integer) RETURNS integer LANGUAGE plpgsql AS $b$\nDECLARE\n "
                  "v_total integer := 0;\nBEGIN\n v_total := p_value + 1;\n "
                  "RETURN v_total;\nEND;\n$b$");
             auto n = node();
-            n.object = n.name = "navidog_debug_demo";
+            n.object = n.name = "quesail_debug_demo";
             n.key =
                 exec("SELECT p.oid::text FROM pg_proc p JOIN pg_namespace n ON "
                      "n.oid=p.pronamespace WHERE "
-                     "p.proname='navidog_debug_demo' AND n.nspname='public'")
+                     "p.proname='quesail_debug_demo' AND n.nspname='public'")
                     .rows[0][0]
                     .toString();
             DebugSession session(p);
@@ -1142,7 +1142,7 @@ done
             DebugStart start;
             start.definition.node = n;
             start.definition.exists = true;
-            start.invocation = "SELECT public.navidog_debug_demo(2)";
+            start.invocation = "SELECT public.quesail_debug_demo(2)";
             auto snap = session.start(start, {}, {"p_value", "v_total"}, token,
                                       cancellation());
             qInfo() << "openGauss initial" << int(snap.state) << snap.line
@@ -1167,14 +1167,14 @@ done
             qInfo() << "openGauss stopping paused target";
             QCOMPARE(session.stop().state, DebugState::Stopped);
             QCOMPARE(exec("SELECT 9").rows[0][0].toInt(), 9);
-            exec("DROP FUNCTION public.navidog_debug_demo(integer)");
+            exec("DROP FUNCTION public.quesail_debug_demo(integer)");
         } catch (const std::exception &e) {
             QFAIL(e.what());
         }
     }
     void livePostgres() {
         const auto port =
-            qEnvironmentVariableIntValue("NAVIDOG_DEBUG_TEST_PORT");
+            qEnvironmentVariableIntValue("QUESAIL_DEBUG_TEST_PORT");
         if (!port)
             QSKIP("Run scripts/test-debugger-postgres.sh with an isolated "
                   "PostgreSQL cluster and pldbgapi");
@@ -1183,7 +1183,7 @@ done
         p.port = port;
         p.user = qEnvironmentVariable("USER");
         p.tls = false;
-        p.id = "navidog-debugger-test";
+        p.id = "quesail-debugger-test";
         auto db = connectDatabase(p);
         auto token = cancellation();
         auto exec = [&](const QString &sql) {
@@ -1192,21 +1192,21 @@ done
                 qFatal("fixture SQL failed: %s", qPrintable(r.error));
             return r;
         };
-        exec("CREATE OR REPLACE FUNCTION public.navidog_debug_child(p_value "
+        exec("CREATE OR REPLACE FUNCTION public.quesail_debug_child(p_value "
              "integer) RETURNS integer LANGUAGE plpgsql AS $b$\nDECLARE\n "
              "v_child integer;\nBEGIN\n v_child := p_value + 10;\n RETURN "
              "v_child;\nEND;\n$b$");
-        exec("CREATE OR REPLACE FUNCTION public.navidog_debug_demo(p_value "
+        exec("CREATE OR REPLACE FUNCTION public.quesail_debug_demo(p_value "
              "integer) RETURNS integer LANGUAGE plpgsql AS $b$\nDECLARE\n "
              "v_total integer := 0;\nBEGIN\n v_total := p_value + 1;\n v_total "
-             ":= public.navidog_debug_child(v_total);\n RETURN "
+             ":= public.quesail_debug_child(v_total);\n RETURN "
              "v_total;\nEND;\n$b$");
         auto n = node();
-        n.object = n.name = "navidog_debug_demo";
+        n.object = n.name = "quesail_debug_demo";
         n.key =
             exec(
                 "SELECT "
-                "'public.navidog_debug_demo(integer)'::regprocedure::oid::text")
+                "'public.quesail_debug_demo(integer)'::regprocedure::oid::text")
                 .rows[0][0]
                 .toString();
         DebugSession session(p);
@@ -1218,7 +1218,7 @@ done
         DebugStart start;
         start.definition.node = n;
         start.definition.exists = true;
-        start.invocation = "SELECT public.navidog_debug_demo(2)";
+        start.invocation = "SELECT public.quesail_debug_demo(2)";
         auto snap = session.start(start, {}, {"p_value", "v_total + p_value"},
                                   token, cancellation());
         qInfo() << "initial" << int(snap.state) << snap.line << snap.error;
@@ -1237,21 +1237,21 @@ done
         }
         QVERIFY(sawValue);
         QCOMPARE(snap.state, DebugState::Finished);
-        exec("CREATE OR REPLACE FUNCTION public.navidog_debug_composite() "
+        exec("CREATE OR REPLACE FUNCTION public.quesail_debug_composite() "
              "RETURNS integer LANGUAGE plpgsql AS $b$\nDECLARE\n v_array "
              "integer[] := ARRAY[1,2,3];\n v_json jsonb := '{\"a\":1}';\n "
              "v_record record;\nBEGIN\n RETURN 1;\nEND;\n$b$");
         auto compositeNode = n;
-        compositeNode.object = compositeNode.name = "navidog_debug_composite";
+        compositeNode.object = compositeNode.name = "quesail_debug_composite";
         compositeNode.key =
             exec("SELECT "
-                 "'public.navidog_debug_composite()'::regprocedure::oid::text")
+                 "'public.quesail_debug_composite()'::regprocedure::oid::text")
                 .rows[0][0]
                 .toString();
         QVERIFY(session.inspect(compositeNode, token).ready);
         auto composite = start;
         composite.definition.node = compositeNode;
-        composite.invocation = "SELECT public.navidog_debug_composite()";
+        composite.invocation = "SELECT public.quesail_debug_composite()";
         snap = session.start(composite, {}, {}, token, cancellation());
         QCOMPARE(snap.state, DebugState::Paused);
         bool array = false, json = false, record = false;
@@ -1267,7 +1267,7 @@ done
         QVERIFY(json);
         QVERIFY(record);
         session.stop();
-        exec("DROP FUNCTION public.navidog_debug_composite()");
+        exec("DROP FUNCTION public.quesail_debug_composite()");
         // Direct stop must terminate a paused target and permit a fresh
         // session.
         QVERIFY(session.inspect(n, token).ready);
@@ -1283,33 +1283,33 @@ done
         snap = session.advance(DebugCommand::StepOver, token);
         QCOMPARE(snap.line, 6);
         snap = session.advance(DebugCommand::StepInto, token);
-        QCOMPARE(snap.routine, QString("navidog_debug_child"));
+        QCOMPARE(snap.routine, QString("quesail_debug_child"));
         QVERIFY(snap.frames.size() >= 2);
         auto viewed = session.refresh(1, {}, {"v_total"}, token);
         QCOMPARE(viewed.selectedFrame, 1);
         QVERIFY(viewed.source.contains("v_total"));
         snap = session.advance(DebugCommand::StepOut, token);
         QCOMPARE(snap.state, DebugState::Paused);
-        QCOMPARE(snap.routine, QString("navidog_debug_demo"));
+        QCOMPARE(snap.routine, QString("quesail_debug_demo"));
         QCOMPARE(snap.line, 7);
         session.stop();
         // A real runtime error must remain an error, even though normal target
         // completion closes the same debugger transport.
-        exec("CREATE OR REPLACE FUNCTION public.navidog_debug_fail(p_value "
+        exec("CREATE OR REPLACE FUNCTION public.quesail_debug_fail(p_value "
              "integer) RETURNS integer LANGUAGE plpgsql AS $b$\nBEGIN\n RETURN "
              "1 / p_value;\nEND;\n$b$");
         auto failedNode = n;
-        failedNode.object = failedNode.name = "navidog_debug_fail";
+        failedNode.object = failedNode.name = "quesail_debug_fail";
         failedNode.key =
             exec(
                 "SELECT "
-                "'public.navidog_debug_fail(integer)'::regprocedure::oid::text")
+                "'public.quesail_debug_fail(integer)'::regprocedure::oid::text")
                 .rows[0][0]
                 .toString();
         QVERIFY(session.inspect(failedNode, token).ready);
         auto failing = start;
         failing.definition.node = failedNode;
-        failing.invocation = "SELECT public.navidog_debug_fail(0)";
+        failing.invocation = "SELECT public.quesail_debug_fail(0)";
         snap = session.start(failing, {}, {"p_value"}, token, cancellation());
         QCOMPARE(snap.state, DebugState::Paused);
         snap = session.advance(DebugCommand::Continue, token);
@@ -1319,22 +1319,22 @@ done
         // Repeated breakpoint hits and boolean conditions use actual live
         // values.
         exec(
-            "CREATE OR REPLACE FUNCTION public.navidog_debug_loop(p_value "
+            "CREATE OR REPLACE FUNCTION public.quesail_debug_loop(p_value "
             "integer) RETURNS integer LANGUAGE plpgsql AS $b$\nDECLARE\n "
             "v_total integer := 0;\nBEGIN\n FOR i IN 1..p_value LOOP\n  "
             "v_total := v_total + i;\n END LOOP;\n RETURN v_total;\nEND;\n$b$");
         auto loopNode = n;
-        loopNode.object = loopNode.name = "navidog_debug_loop";
+        loopNode.object = loopNode.name = "quesail_debug_loop";
         loopNode.key =
             exec(
                 "SELECT "
-                "'public.navidog_debug_loop(integer)'::regprocedure::oid::text")
+                "'public.quesail_debug_loop(integer)'::regprocedure::oid::text")
                 .rows[0][0]
                 .toString();
         QVERIFY(session.inspect(loopNode, token).ready);
         auto loop = start;
         loop.definition.node = loopNode;
-        loop.invocation = "SELECT public.navidog_debug_loop(4)";
+        loop.invocation = "SELECT public.quesail_debug_loop(4)";
         DebugBreakpoint bp;
         bp.routine = loopNode.object;
         bp.schema = "public";
@@ -1383,7 +1383,7 @@ done
                 r.error = "external debugger did not listen";
                 return r;
             }
-            return connection->execute("SELECT public.navidog_debug_demo(8)",
+            return connection->execute("SELECT public.quesail_debug_demo(8)",
                                        {}, cancel);
         });
         snap = session.start(external, {}, {}, token, cancellation());
@@ -1422,10 +1422,10 @@ done
         auto stopped = waiting.get();
         QCOMPARE(stopped.state, DebugState::Error);
         QVERIFY(!stopped.error.isEmpty());
-        exec("DROP FUNCTION public.navidog_debug_loop(integer)");
-        exec("DROP FUNCTION public.navidog_debug_fail(integer)");
-        exec("DROP FUNCTION public.navidog_debug_demo(integer)");
-        exec("DROP FUNCTION public.navidog_debug_child(integer)");
+        exec("DROP FUNCTION public.quesail_debug_loop(integer)");
+        exec("DROP FUNCTION public.quesail_debug_fail(integer)");
+        exec("DROP FUNCTION public.quesail_debug_demo(integer)");
+        exec("DROP FUNCTION public.quesail_debug_child(integer)");
     }
 };
 QTEST_GUILESS_MAIN(DebuggerTest)

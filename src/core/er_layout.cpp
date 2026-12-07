@@ -1,11 +1,11 @@
-#include "navidog/er_model.hpp"
+#include "quesail/er_model.hpp"
 #include <QMap>
 #include <QSet>
 #include <algorithm>
 #include <cmath>
 #include <limits>
 
-namespace navidog::er {
+namespace quesail::er {
 namespace {
 constexpr qreal slotWidth = cardWidth + 62;
 constexpr qreal slotHeight = cardHeight + 55;

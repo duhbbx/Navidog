@@ -1,10 +1,10 @@
-#include "navidog/questdb.hpp"
+#include "quesail/questdb.hpp"
 #include "table_design_internal.hpp"
 
 #include <QRegularExpression>
 #include <QSet>
 
-namespace navidog {
+namespace quesail {
 namespace {
 using K = DatabaseKind;
 using design::fail;

@@ -1,4 +1,4 @@
-# Navidog 0.57.84
+# Quesail 0.57.84
 
 - Apache Drill applies session and system quoting settings to subsequent statements, including resumed editor snapshots. The lexer and formatter support backtick, double-quote, and bracket modes.
 - Drill file table macros retain options and inline schema definitions in the model. The analyzer binds declared columns and defers other file columns to the engine.

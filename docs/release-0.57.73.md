@@ -1,4 +1,4 @@
-# Navidog 0.57.73
+# Quesail 0.57.73
 
 - Snowflake parses Time Travel row sources and zero-copy clones. The editor offers snapshot kinds, and AST and IR retain historical expressions, source relations, and clone options. Local catalog binding checks current clones and leaves historical clone columns unresolved.
 - Db2 LUW parses application-period table definitions and temporal UPDATE, DELETE, and MERGE branches. The compiler checks period columns, maps parameter markers to known date or timestamp types, and preserves the period in native SQL output.

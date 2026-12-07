@@ -1,5 +1,5 @@
-#include "navidog/cql_views.hpp"
-#include "navidog/namespace_design.hpp"
+#include "quesail/cql_views.hpp"
+#include "quesail/namespace_design.hpp"
 
 #include <algorithm>
 #include <QJsonDocument>
@@ -8,7 +8,7 @@
 #include <QSet>
 #include <QUuid>
 
-namespace navidog {
+namespace quesail {
 namespace {
 [[noreturn]] void fail(const QString& message) { throw std::runtime_error(message.toStdString()); }
 

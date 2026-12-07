@@ -1,7 +1,7 @@
 #include "components.hpp"
 #include <QCompleter>
 
-namespace navidog::ui {
+namespace quesail::ui {
 namespace {
 constexpr int rowPadding = 12;
 constexpr int trailingSpace = 27;
@@ -162,4 +162,4 @@ bool Select::eventFilter(QObject* watched, QEvent* event) {
     }
     return QComboBox::eventFilter(watched, event);
 }
-} // namespace navidog::ui
+} // namespace quesail::ui

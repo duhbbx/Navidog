@@ -1,11 +1,11 @@
-#include "navidog/database.hpp"
+#include "quesail/database.hpp"
 #include <QDir>
 #include <QFile>
 #include <QUuid>
 #include <sqlite3.h>
 #include <stdexcept>
 
-namespace navidog {
+namespace quesail {
 QString ensureDemoDatabase(const QString& directory) {
     if (!QDir().mkpath(directory)) throw std::runtime_error("无法创建示例目录");
     const auto path = QDir(directory).filePath("harbor-demo.db");
@@ -19,7 +19,7 @@ QString ensureDemoDatabase(const QString& directory) {
         bool owned = sqlite3_prepare_v2(check, "SELECT value FROM harbor_meta WHERE key='owner'", -1, &stmt, nullptr) == SQLITE_OK &&
             sqlite3_step(stmt) == SQLITE_ROW && QString::fromUtf8(reinterpret_cast<const char*>(sqlite3_column_text(stmt, 0))) == "harbor-demo-v1";
         sqlite3_finalize(stmt); sqlite3_close(check);
-        if (!owned) throw std::runtime_error("同名文件不是 Navidog 示例库，未作任何修改");
+        if (!owned) throw std::runtime_error("同名文件不是 Quesail 示例库，未作任何修改");
         return path;
     }
     const auto temp = path + "." + QUuid::createUuid().toString(QUuid::Id128) + ".tmp";

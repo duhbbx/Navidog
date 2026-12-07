@@ -1,4 +1,4 @@
-# Navidog 0.54.98
+# Quesail 0.54.98
 
 - Size the query toolbar's database and schema selectors to fit the selected name when space permits. Long names are available in the wider dropdown and in tooltips.
 - Recalculate an open dropdown as the database or schema catalog arrives. The list shows up to 12 rows, fits the available screen space and scrolls when more entries are available.

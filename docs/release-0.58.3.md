@@ -1,4 +1,4 @@
-# Navidog 0.58.3
+# Quesail 0.58.3
 
 - Edit Vertica table data and simple, schema-qualified query results. Writes require a native table with an enabled primary key and run in one JDBC transaction.
 - Manage Vertica SQL functions and PL/vSQL procedures by signature, with definition and invocation actions.

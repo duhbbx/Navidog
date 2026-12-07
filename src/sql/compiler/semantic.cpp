@@ -1,8 +1,8 @@
 #include "aggregate_functions.hpp"
 #include "db2i.hpp"
 #include "parser.hpp"
-#include "navidog/sql/compiler/dialect_features.hpp"
-#include "navidog/sql/compiler/operator_catalog.hpp"
+#include "quesail/sql/compiler/dialect_features.hpp"
+#include "quesail/sql/compiler/operator_catalog.hpp"
 #include "tidb_index.hpp"
 #include <algorithm>
 #include <charconv>
@@ -14,7 +14,7 @@
 #include <tuple>
 #include <unordered_set>
 #include <utility>
-namespace navidog::sql::compiler {
+namespace quesail::sql::compiler {
 bool possibleMySqlFullTextColumn(ValueType category, const SqlType *type) {
   if (!type || (type->family == TypeFamily::Unknown && type->opaqueName.empty()))
     return category == ValueType::Unknown || category == ValueType::String;
@@ -2708,4 +2708,4 @@ void validateTypedDialectSemantics(Compilation &c) {
                  "Oracle row limiting requires a numeric or numerically convertible scalar expression");
     }
 }
-} // namespace navidog::sql::compiler
+} // namespace quesail::sql::compiler

@@ -1,10 +1,10 @@
 #include "db2i.hpp"
-#include "navidog/sql/compiler/operator_catalog.hpp"
+#include "quesail/sql/compiler/operator_catalog.hpp"
 #include "parser.hpp"
 
 #include <algorithm>
 
-namespace navidog::sql::compiler {
+namespace quesail::sql::compiler {
 namespace {
 
 bool groupsRows(const ModelStatement &query) {
@@ -67,4 +67,4 @@ void validateDb2iRecordNumbers(Compilation &c) {
   }
 }
 
-} // namespace navidog::sql::compiler
+} // namespace quesail::sql::compiler

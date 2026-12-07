@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Create release assets separate from the Navidog application packages."""
+"""Create release assets separate from the Quesail application packages."""
 import argparse
 import hashlib
 import re
@@ -29,16 +29,16 @@ def main() -> None:
     if version is None:
         parser.error("build version missing from CMakeCache.txt")
     args.output.mkdir(parents=True, exist_ok=True)
-    stem = f"Navidog-{version[1]}"
+    stem = f"Quesail-{version[1]}"
     runtime = args.build / "jdbc" / "runtime"
     java = "java.exe" if args.platform.startswith("windows") else "java"
     if (runtime / "bin" / java).is_file() and (runtime / "release").is_file():
         write_asset(runtime, sorted(runtime.iterdir()), args.output / f"{stem}-JRE-{args.platform}.tar.gz")
     redis = args.build / "driver-runtime" / "redis"
     library = {
-        "macos": "libnavidog-hiredis.dylib",
-        "windows": "navidog-hiredis.dll",
-        "linux": "libnavidog-hiredis.so",
+        "macos": "libquesail-hiredis.dylib",
+        "windows": "quesail-hiredis.dll",
+        "linux": "libquesail-hiredis.so",
     }[args.platform.split("-")[0]]
     if (redis / library).is_file() and (redis / "COPYING").is_file():
         write_asset(redis, [redis / library, redis / "COPYING"],

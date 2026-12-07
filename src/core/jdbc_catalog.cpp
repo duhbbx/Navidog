@@ -1,19 +1,19 @@
-#include "navidog/intersystems.hpp"
+#include "quesail/intersystems.hpp"
 #include "h2_objects.hpp"
-#include "navidog/redshift_catalog.hpp"
-#include "navidog/sundb.hpp"
-#include "navidog/oscar.hpp"
-#include "navidog/analytical_jdbc.hpp"
-#include "navidog/access.hpp"
-#include "navidog/trigger_design.hpp"
-#include "navidog/db2_materialized_query.hpp"
-#include "navidog/snowflake_catalog.hpp"
-#include "navidog/databricks_catalog.hpp"
-#include "navidog/source_design.hpp"
+#include "quesail/redshift_catalog.hpp"
+#include "quesail/sundb.hpp"
+#include "quesail/oscar.hpp"
+#include "quesail/analytical_jdbc.hpp"
+#include "quesail/access.hpp"
+#include "quesail/trigger_design.hpp"
+#include "quesail/db2_materialized_query.hpp"
+#include "quesail/snowflake_catalog.hpp"
+#include "quesail/databricks_catalog.hpp"
+#include "quesail/source_design.hpp"
 #include "jdbc_catalog.hpp"
-#include "navidog/postgres_routine.hpp"
-#include "navidog/source_design.hpp"
-#include "navidog/trigger_design.hpp"
+#include "quesail/postgres_routine.hpp"
+#include "quesail/source_design.hpp"
+#include "quesail/trigger_design.hpp"
 #include "postgres_catalog_names.hpp"
 #include <QHash>
 #include <QRegularExpression>
@@ -21,7 +21,7 @@
 #include <QVersionNumber>
 #include <algorithm>
 
-namespace navidog {
+namespace quesail {
 QString verifiedJdbcTableIdentity(Database& db, DatabaseKind kind, const CatalogNode& node,
                                   const Cancellation& cancel) {
     if (kind==DatabaseKind::SunDb) return sunDbTableIdentity(db,node,cancel);

@@ -2,7 +2,7 @@
 #include "parser.hpp"
 #include <algorithm>
 
-namespace navidog::sql::compiler {
+namespace quesail::sql::compiler {
 namespace {
 using Action = PgExtensionAction;
 using Kind = PgExtensionMemberKind;
@@ -210,4 +210,4 @@ void validatePostgresExtension(Compilation &c, const ModelStatement &statement, 
       c.report(DiagnosticCode::UnknownTable, member.origin, "PostgreSQL extension member relation does not exist");
   }
 }
-} // namespace navidog::sql::compiler
+} // namespace quesail::sql::compiler

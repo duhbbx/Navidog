@@ -1,4 +1,4 @@
-package app.navidog.jdbc;
+package app.quesail.jdbc;
 
 import java.lang.reflect.Method;
 import java.sql.SQLException;

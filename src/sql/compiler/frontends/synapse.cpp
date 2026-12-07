@@ -5,7 +5,7 @@
 #include <map>
 #include <set>
 
-namespace navidog::sql::compiler {
+namespace quesail::sql::compiler {
 namespace {
 using Distribution = SynapseDistribution;
 using Storage = SynapseStorage;
@@ -307,4 +307,4 @@ void validateSynapseLayout(Compilation &c, const ModelStatement &query, const Ta
         c.report(DiagnosticCode::InvalidQueryShape, value.origin, "Synapse partition boundary is duplicated");
   }
 }
-} // namespace navidog::sql::compiler
+} // namespace quesail::sql::compiler

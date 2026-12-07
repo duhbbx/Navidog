@@ -4,11 +4,11 @@ import java.sql.DriverManager;
 /** Loopback-only, in-memory servers owned by test-standard-routines.py. */
 class OwnedStandardRoutinesServer {
     public static void main(String[] args) throws Exception {
-        String password = System.getenv("NAVIDOG_OWNED_STANDARD_PASSWORD");
-        int port = Integer.parseInt(System.getenv("NAVIDOG_OWNED_STANDARD_PORT"));
+        String password = System.getenv("QUESAIL_OWNED_STANDARD_PASSWORD");
+        int port = Integer.parseInt(System.getenv("QUESAIL_OWNED_STANDARD_PORT"));
         if (password == null || password.length() < 24) throw new IllegalArgumentException("Missing ephemeral fixture credential");
         if (args[0].equals("derby")) {
-            System.setProperty("derby.stream.error.file", System.getenv("NAVIDOG_OWNED_STANDARD_LOG"));
+            System.setProperty("derby.stream.error.file", System.getenv("QUESAIL_OWNED_STANDARD_LOG"));
             System.setProperty("derby.connection.requireAuthentication", "true");
             System.setProperty("derby.authentication.provider", "BUILTIN");
             System.setProperty("derby.user.APP", password);

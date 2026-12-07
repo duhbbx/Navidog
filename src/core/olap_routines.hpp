@@ -1,7 +1,7 @@
 #pragma once
-#include "navidog/source_design.hpp"
+#include "quesail/source_design.hpp"
 
-namespace navidog {
+namespace quesail {
 bool usesOlapRoutines(DatabaseKind);
 CatalogResult loadOlapRoutines(Database&,const ConnectionProfile&,const CatalogNode&,const Cancellation&);
 SourceDefinition readOlapRoutine(Database&,const ConnectionProfile&,const CatalogNode&,const Cancellation&);

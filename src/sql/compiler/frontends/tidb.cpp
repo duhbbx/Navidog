@@ -2,7 +2,7 @@
 #include <algorithm>
 #include <unordered_set>
 
-namespace navidog::sql::compiler {
+namespace quesail::sql::compiler {
 Statement Parser::tiDbRecovery() {
   using Action = TiDbRecoveryAction;
   Statement statement;
@@ -158,4 +158,4 @@ Statement TiDBParser::inspectionStatement() {
 Statement TiDBParser::triggerStatement() {
   fail("TiDB does not support triggers", DiagnosticCode::UnsupportedSyntax);
 }
-} // namespace navidog::sql::compiler
+} // namespace quesail::sql::compiler

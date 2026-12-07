@@ -2,7 +2,7 @@
 #include <unordered_map>
 #include <unordered_set>
 
-namespace navidog::sql::compiler {
+namespace quesail::sql::compiler {
 
 void SunDbParser::applyDialectTypeRules(BasicTypeSpec<QualifiedName> &type) {
   if (type.name.size() != 1 || type.name[0].quoted || !type.arguments.empty() ||
@@ -180,4 +180,4 @@ void validateSunDbLayouts(Compilation &c) {
     }
   }
 }
-} // namespace navidog::sql::compiler
+} // namespace quesail::sql::compiler

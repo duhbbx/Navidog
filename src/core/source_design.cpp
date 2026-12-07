@@ -1,60 +1,60 @@
-#include "navidog/intersystems.hpp"
-#include "navidog/materialize.hpp"
+#include "quesail/intersystems.hpp"
+#include "quesail/materialize.hpp"
 #include "h2_objects.hpp"
 #include "derby_objects.hpp"
 #include "ignite2_objects.hpp"
 #include "dremio.hpp"
-#include "navidog/redshift_catalog.hpp"
-#include "navidog/sundb.hpp"
-#include "navidog/oscar.hpp"
-#include "navidog/query_context.hpp"
-#include "navidog/informix.hpp"
-#include "navidog/kwdb.hpp"
-#include "navidog/questdb.hpp"
-#include "navidog/risingwave.hpp"
-#include "navidog/tdengine.hpp"
-#include "navidog/iotdb.hpp"
+#include "quesail/redshift_catalog.hpp"
+#include "quesail/sundb.hpp"
+#include "quesail/oscar.hpp"
+#include "quesail/query_context.hpp"
+#include "quesail/informix.hpp"
+#include "quesail/kwdb.hpp"
+#include "quesail/questdb.hpp"
+#include "quesail/risingwave.hpp"
+#include "quesail/tdengine.hpp"
+#include "quesail/iotdb.hpp"
 #include "teradata_source.hpp"
 #include "exasol_routines.hpp"
-#include "navidog/analytical_jdbc.hpp"
+#include "quesail/analytical_jdbc.hpp"
 #include "olap_routines.hpp"
 #include "vertica_routines.hpp"
-#include "navidog/olap_workbench.hpp"
-#include "navidog/spanner.hpp"
-#include "navidog/hana.hpp"
-#include "navidog/bigquery.hpp"
-#include "navidog/transwarp_catalog.hpp"
-#include "navidog/databricks_catalog.hpp"
-#include "navidog/hive_catalog.hpp"
-#include "navidog/spark_catalog.hpp"
-#include "navidog/impala_catalog.hpp"
-#include "navidog/postgres_routine.hpp"
-#include "navidog/postgres_materialized_view.hpp"
-#include "navidog/cockroach_materialized_view.hpp"
-#include "navidog/timescale_design.hpp"
-#include "navidog/package_members.hpp"
-#include "navidog/ivorysql_identifiers.hpp"
-#include "navidog/package_design.hpp"
-#include "navidog/vendor_routines.hpp"
-#include "navidog/standard_routines.hpp"
-#include "navidog/databend_routines.hpp"
-#include "navidog/routine_design.hpp"
-#include "navidog/sequence_design.hpp"
-#include "navidog/trigger_design.hpp"
-#include "navidog/source_design.hpp"
-#include "navidog/jdbc_routine_call.hpp"
-#include "navidog/sqlserver_schema_export.hpp"
+#include "quesail/olap_workbench.hpp"
+#include "quesail/spanner.hpp"
+#include "quesail/hana.hpp"
+#include "quesail/bigquery.hpp"
+#include "quesail/transwarp_catalog.hpp"
+#include "quesail/databricks_catalog.hpp"
+#include "quesail/hive_catalog.hpp"
+#include "quesail/spark_catalog.hpp"
+#include "quesail/impala_catalog.hpp"
+#include "quesail/postgres_routine.hpp"
+#include "quesail/postgres_materialized_view.hpp"
+#include "quesail/cockroach_materialized_view.hpp"
+#include "quesail/timescale_design.hpp"
+#include "quesail/package_members.hpp"
+#include "quesail/ivorysql_identifiers.hpp"
+#include "quesail/package_design.hpp"
+#include "quesail/vendor_routines.hpp"
+#include "quesail/standard_routines.hpp"
+#include "quesail/databend_routines.hpp"
+#include "quesail/routine_design.hpp"
+#include "quesail/sequence_design.hpp"
+#include "quesail/trigger_design.hpp"
+#include "quesail/source_design.hpp"
+#include "quesail/jdbc_routine_call.hpp"
+#include "quesail/sqlserver_schema_export.hpp"
 #include <QJsonArray>
-#include "navidog/view_design.hpp"
-#include "navidog/goldendb.hpp"
+#include "quesail/view_design.hpp"
+#include "quesail/goldendb.hpp"
 #include "dolt_catalog.hpp"
-#include "navidog/database_tools.hpp"
-#include "navidog/sql/compiler/conversion.hpp"
-#include "navidog/mysql_trigger_design.hpp"
-#include "navidog/table_design.hpp"
+#include "quesail/database_tools.hpp"
+#include "quesail/sql/compiler/conversion.hpp"
+#include "quesail/mysql_trigger_design.hpp"
+#include "quesail/table_design.hpp"
 #include "table_design_internal.hpp"
-#include "navidog/sql.hpp"
-#include "navidog/database_sql.hpp"
+#include "quesail/sql.hpp"
+#include "quesail/database_sql.hpp"
 #include "jdbc_catalog.hpp"
 #include "postgres_catalog_names.hpp"
 #include <QRegularExpression>
@@ -63,13 +63,13 @@
 #include <QUuid>
 #include <algorithm>
 #include <stdexcept>
-namespace navidog {
+namespace quesail {
 namespace {
 using K=DatabaseKind;
 [[noreturn]] void fail(QString message){throw std::runtime_error(message.toStdString());}
-bool mysql(K k){return navidog::isMySqlFamily(k);}
+bool mysql(K k){return quesail::isMySqlFamily(k);}
 sql::Dialect dialect(K k){return scriptDialect(k);}
-QString literal(QString text,K k){if(mysql(k))return text.isEmpty()?"''":"CONVERT(X'"+QString::fromLatin1(text.toUtf8().toHex())+"' USING utf8mb4)";if(navidog::usesPostgresCompatibleSql(k))text.replace("\\","\\\\");text.replace("'","''");return (navidog::usesPostgresCompatibleSql(k)?"E'":k==K::SQLServer?"N'":"'")+text+"'";}
+QString literal(QString text,K k){if(mysql(k))return text.isEmpty()?"''":"CONVERT(X'"+QString::fromLatin1(text.toUtf8().toHex())+"' USING utf8mb4)";if(quesail::usesPostgresCompatibleSql(k))text.replace("\\","\\\\");text.replace("'","''");return (quesail::usesPostgresCompatibleSql(k)?"E'":k==K::SQLServer?"N'":"'")+text+"'";}
 QueryResult checked(Database& db,QString sql,const Cancellation& cancel,QueryLimits limits={}){if(cancel->load())fail("操作已停止");auto result=db.executeDefinition(sql,limits,cancel);if(result.cancelled)fail("操作已停止");if(!result.error.isEmpty())fail(result.error);return result;}
 QString qualified(const ConnectionProfile& p,const CatalogNode& n){if(isPackageMember(n))return tableQualifiedName(p,packageMemberBody(n))+"."+quoteIdentifier(n.object,p.driver);return isSourceRelation(n.kind)?viewQualifiedName(p,n):tableQualifiedName(p,n);}
 
@@ -320,7 +320,7 @@ Target target(const QByteArray& bytes,K kind){auto parsed=sql::lex(bytes.toStdSt
         }
         return identifier;
     }
-    value.replace(quote=="["?"]]":quote+quote,quote=="["?"]":quote);return value;}if(token.kind!=sql::TokenKind::Word)fail("对象名称无效");return (navidog::usesPostgresCompatibleSql(kind) || kind==K::Redshift)?value.toLower():(kind==K::SunDb || kind==K::Oscar || kind==K::XuguDb || usesOracleSql(kind) || usesSchemaOnlyJdbc(kind) || isH2Family(kind) || kind==K::HsqlDb || kind==K::Derby || kind==K::Db2 || kind==K::Firebird || kind==K::Snowflake || kind==K::Phoenix || kind==K::Ignite2)?value.toUpper():value;};
+    value.replace(quote=="["?"]]":quote+quote,quote=="["?"]":quote);return value;}if(token.kind!=sql::TokenKind::Word)fail("对象名称无效");return (quesail::usesPostgresCompatibleSql(kind) || kind==K::Redshift)?value.toLower():(kind==K::SunDb || kind==K::Oscar || kind==K::XuguDb || usesOracleSql(kind) || usesSchemaOnlyJdbc(kind) || isH2Family(kind) || kind==K::HsqlDb || kind==K::Derby || kind==K::Db2 || kind==K::Firebird || kind==K::Snowflake || kind==K::Phoenix || kind==K::Ignite2)?value.toUpper():value;};
     if (kind==K::Dremio) {
         out.begin=tokens[index].begin;
         QStringList parts{name(index)};
@@ -648,7 +648,7 @@ if(n.kind=="sequence")return sequenceTemplate(p,n);auto name=qualified(p,n);
         return "CREATE MATERIALIZED VIEW " + name +
             "\nENGINE = MergeTree ORDER BY id\nAS\nSELECT 1 AS id;";
     if(n.kind=="trigger" && supportsCrossDatabaseTriggers(p.driver))return triggerTemplate(p,n);
-    if(n.kind=="trigger"){auto table=n;table.object=n.key.isEmpty()?QString("table_name"):n.key;return "CREATE TRIGGER "+name+"\nBEFORE INSERT ON "+qualified(p,table)+"\nFOR EACH ROW\nBEGIN\n    -- 在这里编写触发器逻辑，可使用 NEW.字段名 / OLD.字段名\n    SET @navidog_trigger_seen = 1;\nEND";}if(isSourceRelation(n.kind))return QString(n.kind=="view"?"CREATE VIEW ":"CREATE MATERIALIZED VIEW ")+
+    if(n.kind=="trigger"){auto table=n;table.object=n.key.isEmpty()?QString("table_name"):n.key;return "CREATE TRIGGER "+name+"\nBEFORE INSERT ON "+qualified(p,table)+"\nFOR EACH ROW\nBEGIN\n    -- 在这里编写触发器逻辑，可使用 NEW.字段名 / OLD.字段名\n    SET @quesail_trigger_seen = 1;\nEND";}if(isSourceRelation(n.kind))return QString(n.kind=="view"?"CREATE VIEW ":"CREATE MATERIALIZED VIEW ")+
         name+" AS\nSELECT 1 AS id"+(p.driver==K::SunDb || p.driver==K::Oscar || p.driver==K::XuguDb || usesOracleSql(p.driver) || usesSchemaOnlyJdbc(p.driver)?" FROM dual;":p.driver==K::Db2?" FROM SYSIBM.SYSDUMMY1;":p.driver==K::Firebird?" FROM RDB$DATABASE;":";");
     if (p.driver==K::Impala && n.kind=="function") {
         if (n.tableProperties.value("impalaAggregate").toBool())
@@ -662,7 +662,7 @@ if(n.kind=="sequence")return sequenceTemplate(p,n);auto name=qualified(p,n);
         return n.kind=="function" ? "CREATE FUNCTION "+name+"(p_value BIGINT) RETURNS BIGINT\nRETURN p_value;" :
             "CREATE PROCEDURE "+name+"(IN p_value BIGINT)\nLANGUAGE SQL\nSQL SECURITY INVOKER\nAS BEGIN\n    SELECT p_value AS result;\nEND;";
     if(usesGaussRoutines(original.driver) && n.kind=="procedure")return "CREATE PROCEDURE "+name+"(IN p_value integer)\nAS\nBEGIN\n    NULL;\nEND;";
-    if(navidog::usesNativePostgres(p.driver))return n.kind=="function"?"CREATE FUNCTION "+name+"(p_value integer)\nRETURNS integer\nLANGUAGE plpgsql\nAS $body$\nBEGIN\n    RETURN p_value;\nEND;\n$body$;":"CREATE PROCEDURE "+name+"(IN p_value integer)\nLANGUAGE plpgsql\nAS $body$\nBEGIN\n    RAISE NOTICE 'value: %', p_value;\nEND;\n$body$;";
+    if(quesail::usesNativePostgres(p.driver))return n.kind=="function"?"CREATE FUNCTION "+name+"(p_value integer)\nRETURNS integer\nLANGUAGE plpgsql\nAS $body$\nBEGIN\n    RETURN p_value;\nEND;\n$body$;":"CREATE PROCEDURE "+name+"(IN p_value integer)\nLANGUAGE plpgsql\nAS $body$\nBEGIN\n    RAISE NOTICE 'value: %', p_value;\nEND;\n$body$;";
     if(mysql(p.driver))return n.kind=="function"?"CREATE FUNCTION "+name+"(p_value INT)\nRETURNS INT DETERMINISTIC\nBEGIN\n    RETURN p_value;\nEND":"CREATE PROCEDURE "+name+"(IN p_value INT)\nBEGIN\n    SELECT p_value AS result;\nEND";
     if(usesOracleSql(p.driver))return n.kind=="function"?"CREATE FUNCTION "+name+"(p_value IN NUMBER)\nRETURN NUMBER AS\nBEGIN\n    RETURN p_value;\nEND;":"CREATE PROCEDURE "+name+"(p_value IN NUMBER) AS\nBEGIN\n    NULL;\nEND;";
     return n.kind=="function"?"CREATE FUNCTION "+name+"(@p_value int)\nRETURNS int AS\nBEGIN\n    RETURN @p_value;\nEND":"CREATE PROCEDURE "+name+" @p_value int AS\nBEGIN\n    SELECT @p_value AS result;\nEND";
@@ -902,7 +902,7 @@ QString sourceCallSql(const ConnectionProfile& original,const SourceDefinition& 
         if(mysql(p.driver) && n.kind=="procedure"){setup<<"SET "+variable+" = NULL; -- "+comment(parameter.name+" "+detail);args<<variable;if(output)outputs<<variable+" AS "+quoteIdentifier(parameter.name,p.driver);}
         else if(p.driver==K::SQLServer && n.kind=="procedure"){if(!QRegularExpression("^@[\\p{L}_][\\p{L}\\p{N}_@$#]*$").match(parameter.name).hasMatch())fail("参数名称需要手动填写");args<<parameter.name+" = NULL";}
         else if(p.driver==K::Redshift){if(mode!="OUT")args<<"CAST(NULL AS "+type+") /* "+comment(parameter.name+" "+detail)+" */";}
-        else if((n.kind=="procedure" || mode!="OUT") && !(p.driver==K::Firebird && mode=="OUT"))args<<(navidog::usesNativePostgres(p.driver) && mode=="VARIADIC"?"VARIADIC ":"")+QString("NULL")+(navidog::usesNativePostgres(p.driver)?"::"+type:QString{})+" /* "+comment(parameter.name+" "+detail)+" */";
+        else if((n.kind=="procedure" || mode!="OUT") && !(p.driver==K::Firebird && mode=="OUT"))args<<(quesail::usesNativePostgres(p.driver) && mode=="VARIADIC"?"VARIADIC ":"")+QString("NULL")+(quesail::usesNativePostgres(p.driver)?"::"+type:QString{})+" /* "+comment(parameter.name+" "+detail)+" */";
     }
     if(p.driver==K::Firebird) {
         const auto call=name+"("+args.join(", ")+")";
@@ -911,7 +911,7 @@ QString sourceCallSql(const ConnectionProfile& original,const SourceDefinition& 
     }
     if(p.driver==K::Db2 && n.kind=="function")return "VALUES "+name+"("+args.join(", ")+");";
     if(p.driver==K::SQLServer && n.kind=="procedure")return "EXEC "+name+(args.isEmpty()?QString{}:" "+args.join(", "))+";";
-    auto sql=setup.join('\n');if(!sql.isEmpty())sql+='\n';sql+=(n.kind=="function"?((navidog::usesNativePostgres(p.driver) && hasOutput) || (p.driver==K::DuckDb && definition.creationContext["tableMacro"].toBool())?"SELECT * FROM ":"SELECT "):"CALL ")+name+"("+args.join(", ")+");";if(!outputs.isEmpty())sql+="\nSELECT "+outputs.join(", ")+";";return sql;
+    auto sql=setup.join('\n');if(!sql.isEmpty())sql+='\n';sql+=(n.kind=="function"?((quesail::usesNativePostgres(p.driver) && hasOutput) || (p.driver==K::DuckDb && definition.creationContext["tableMacro"].toBool())?"SELECT * FROM ":"SELECT "):"CALL ")+name+"("+args.join(", ")+");";if(!outputs.isEmpty())sql+="\nSELECT "+outputs.join(", ")+";";return sql;
 }
 namespace {
 QString genericJdbcViewName(const CatalogNode& node,K kind) {
@@ -1116,7 +1116,7 @@ QString sourceDropSql(const ConnectionProfile& original,const CatalogNode& n){
     if (original.driver==K::ArgoDb && n.kind=="materializedView" && n.tableProperties.value("argoMaterializedV2").toBool())
         return "DROP VIEW "+transwarpQualifiedName(original,n);
     auto p=original;if(isRoutineObject(n.kind) || (n.kind=="trigger" && routineSqlKind(p.driver)==K::MySQL))p.driver=routineSqlKind(p.driver);if(n.kind=="view")p.driver=viewSqlKind(p.driver);
-if(n.kind=="sequence")return sequenceDropSql(p,n);if(n.kind=="trigger" && supportsCrossDatabaseTriggers(p.driver))return triggerDropSql(p,n);auto name=original.driver==K::IvorySql && isRoutineObject(n.kind)?qualified(original,n):qualified(p,n);if(navidog::usesNativePostgres(p.driver) && isRoutineObject(n.kind)){if(n.key.isEmpty() || !QRegularExpression("^[0-9]+$").match(n.key).hasMatch())fail("删除 PostgreSQL 例程需要精确 OID / 参数签名，请重新读取");name+="("+n.detail+")";}return "DROP "+QString(n.kind=="materializedView"?(p.driver==K::ClickHouse || usesStandardMySqlDialect(p.driver)?"VIEW":"MATERIALIZED VIEW"):n.kind.toUpper())+" "+name+(n.kind=="view" && (isH2Family(p.driver) || p.driver==K::HsqlDb)?" RESTRICT":"");}
+if(n.kind=="sequence")return sequenceDropSql(p,n);if(n.kind=="trigger" && supportsCrossDatabaseTriggers(p.driver))return triggerDropSql(p,n);auto name=original.driver==K::IvorySql && isRoutineObject(n.kind)?qualified(original,n):qualified(p,n);if(quesail::usesNativePostgres(p.driver) && isRoutineObject(n.kind)){if(n.key.isEmpty() || !QRegularExpression("^[0-9]+$").match(n.key).hasMatch())fail("删除 PostgreSQL 例程需要精确 OID / 参数签名，请重新读取");name+="("+n.detail+")";}return "DROP "+QString(n.kind=="materializedView"?(p.driver==K::ClickHouse || usesStandardMySqlDialect(p.driver)?"VIEW":"MATERIALIZED VIEW"):n.kind.toUpper())+" "+name+(n.kind=="view" && (isH2Family(p.driver) || p.driver==K::HsqlDb)?" RESTRICT":"");}
 SourceDefinition readSourceDefinition(Database& db,const ConnectionProfile& original,const CatalogNode& node,const Cancellation& cancel){
     if (original.driver==K::GBase8a && node.kind=="materializedView")
         return readGbaseMaterializedView(db,original,node,cancel);
@@ -1418,7 +1418,7 @@ SourceDefinition readSourceDefinition(Database& db,const ConnectionProfile& orig
         return out;
     }
     if(!supportsSourceDesign(p.driver,node.kind) && !(node.kind=="materializedView" && supportsMaterializedViewRefresh(p.driver)))fail("此对象不支持定义编辑");SourceDefinition out;out.node=node;QueryLimits limits;limits.maxRows=2;limits.maxCellBytes=1048576;limits.maxBytes=4*1024*1024;auto query=definitionSql(original,node);
-    if(navidog::usesNativePostgres(p.driver) && isRoutineObject(node.kind)){if(!QRegularExpression("^[0-9]+$").match(node.key).hasMatch())fail("请从对象树重新选择对应的例程签名");}
+    if(quesail::usesNativePostgres(p.driver) && isRoutineObject(node.kind)){if(!QRegularExpression("^[0-9]+$").match(node.key).hasMatch())fail("请从对象树重新选择对应的例程签名");}
     if (p.driver == K::ClickHouse && node.kind == "materializedView") {
         out.node.key = readClickHouseViewIdentity(db, p, node, cancel);
         if (out.node.key.isEmpty()) {
@@ -2084,7 +2084,7 @@ SourceDesignResult applySourceChanges(const ConnectionProfile& original,const So
             if(mysql(p.driver) && !before.creationContext["collation_connection"].toString().isEmpty())
                 checked(*db,"SET SESSION collation_connection="+literal(before.creationContext["collation_connection"].toString(),p.driver),cancel);
         }
-        QStringList priorOids;if(navidog::usesNativePostgres(p.driver) && isRoutineObject(node.kind))priorOids=pgOids(*db,(usesRenamedPostgresCatalog(original.driver)) ? original : p,node,cancel);
+        QStringList priorOids;if(quesail::usesNativePostgres(p.driver) && isRoutineObject(node.kind))priorOids=pgOids(*db,(usesRenamedPostgresCatalog(original.driver)) ? original : p,node,cancel);
         if (postgresJdbc && !remove) {
             checked(*db,"SET LOCAL search_path = pg_catalog, "+quoteIdentifier(node.schema,p.driver),cancel);
         }
@@ -2093,7 +2093,7 @@ SourceDesignResult applySourceChanges(const ConnectionProfile& original,const So
         if(node.kind=="trigger" && before.exists && !remove){restoreMysqlTriggerContext(*db,before,cancel);statement=mysqlTriggerRecreateSql(statement,p,before.creationContext);}
         if (replaceTdSqlView || replaceExternalFunction) {
             auto stage = node;
-            stage.object = "navidog_view_" + QUuid::createUuid().toString(QUuid::Id128);
+            stage.object = "quesail_view_" + QUuid::createUuid().toString(QUuid::Id128);
             stage.name = stage.object;
             const auto staged=rewriteSourceTarget(statement,p,stage);
             if (p.driver==K::Impala && node.kind=="function") stage=impalaFunctionIdentity(stage,staged);
@@ -2158,7 +2158,7 @@ SourceDesignResult applySourceChanges(const ConnectionProfile& original,const So
         auto actualNode=node;
         if (derbyView && !remove) actualNode.key.clear();
         if (postgresJdbc && !remove) checked(*db,"SET LOCAL search_path = pg_catalog",cancel);
-        if(navidog::usesNativePostgres(p.driver) && isRoutineObject(node.kind) && !remove){auto current=pgOids(*db,(usesRenamedPostgresCatalog(original.driver)) ? original : p,node,cancel);if(before.exists && current!=priorOids)fail(original.driver==K::YugabyteDb?"例程重载目录在保存期间发生变化，请重新读取核对。":"已有例程的参数签名发生变化，请新建重载；本次修改已回滚");if(before.exists)actualNode=before.node;else{for(auto oid:current)if(!priorOids.contains(oid))actualNode.key=oid;if(actualNode.key.isEmpty())fail("未能唯一确认新建例程");if(original.driver==K::Doltgres){auto args=actualNode;args.kind="parameters";const auto r=loadCatalog(*db,original,args,cancel);if(!r.error.isEmpty() || r.truncated || r.cancelled)fail("未能完整读取新建例程参数签名："+r.error);actualNode.detail=routineInputTypeSignature(r.nodes);}else{auto r=checked(*db,"SELECT "+PostgresCatalogNames((usesRenamedPostgresCatalog(original.driver)) ? original.driver : p.driver)
+        if(quesail::usesNativePostgres(p.driver) && isRoutineObject(node.kind) && !remove){auto current=pgOids(*db,(usesRenamedPostgresCatalog(original.driver)) ? original : p,node,cancel);if(before.exists && current!=priorOids)fail(original.driver==K::YugabyteDb?"例程重载目录在保存期间发生变化，请重新读取核对。":"已有例程的参数签名发生变化，请新建重载；本次修改已回滚");if(before.exists)actualNode=before.node;else{for(auto oid:current)if(!priorOids.contains(oid))actualNode.key=oid;if(actualNode.key.isEmpty())fail("未能唯一确认新建例程");if(original.driver==K::Doltgres){auto args=actualNode;args.kind="parameters";const auto r=loadCatalog(*db,original,args,cancel);if(!r.error.isEmpty() || r.truncated || r.cancelled)fail("未能完整读取新建例程参数签名："+r.error);actualNode.detail=routineInputTypeSignature(r.nodes);}else{auto r=checked(*db,"SELECT "+PostgresCatalogNames((usesRenamedPostgresCatalog(original.driver)) ? original.driver : p.driver)
     .object("get_function_identity_arguments")+"("+actualNode.key+")",cancel);actualNode.detail=r.rows[0][0].toString();}}}
         if (!remove && p.driver==K::ArgoDb && node.kind=="materializedView")
             actualNode.tableProperties["argoMaterializedV2"]=!statement.startsWith("CREATE MATERIALIZED VIEW",Qt::CaseInsensitive);

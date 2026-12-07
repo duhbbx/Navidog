@@ -1,4 +1,4 @@
-# Navidog 0.34 — SQL 转换与过程作用域
+# Quesail 0.34 — SQL 转换与过程作用域
 
 查询工具栏、查询菜单和视图 / 函数 / 过程定义工具栏新增“转换 SQL…”。弹窗左右显示源与目标，支持源 / 目标方言、单级数据库 / Schema 限定映射、DDL 事务变化审核、诊断定位、统一模型 / 作用域报告，以及复制和导出。输入为当前选区或全文的副本；原草稿不会被覆盖，转换不会执行数据库命令。
 
@@ -22,9 +22,9 @@ DDL 的隐式提交 / 可回滚差异默认阻止，须显式允许后继续。�
 命令行：
 
 ```sh
-navidog-sql --dialect mysql --convert postgresql input.sql
-navidog-sql --dialect mysql --convert postgresql --ast input.sql
-navidog-sql --dialect mysql --convert postgresql --allow-ddl-transaction-change input.sql
+quesail-sql --dialect mysql --convert postgresql input.sql
+quesail-sql --dialect mysql --convert postgresql --ast input.sql
+quesail-sql --dialect mysql --convert postgresql --allow-ddl-transaction-change input.sql
 ```
 
 架构参考：[PG 块结构与标签](https://www.postgresql.org/docs/15/plpgsql-structure.html)、[MySQL 局部变量优先级](https://dev.mysql.com/doc/refman/8.4/en/stored-program-restrictions.html)、[SQL Server 变量作用域](https://learn.microsoft.com/en-us/sql/t-sql/language-elements/variables-transact-sql)。

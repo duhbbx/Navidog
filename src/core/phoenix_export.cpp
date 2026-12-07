@@ -1,13 +1,13 @@
-#include "navidog/analytical_jdbc.hpp"
-#include "navidog/database_tools.hpp"
-#include "navidog/data_edit.hpp"
+#include "quesail/analytical_jdbc.hpp"
+#include "quesail/database_tools.hpp"
+#include "quesail/data_edit.hpp"
 #include "table_design_internal.hpp"
 
 #include <algorithm>
 #include <QFileInfo>
 #include <QSaveFile>
 
-namespace navidog {
+namespace quesail {
 namespace {
 constexpr auto kind=DatabaseKind::Phoenix;
 using design::fail;
@@ -246,4 +246,4 @@ QString exportPhoenixSchema(const ConnectionProfile& profile,const CatalogNode& 
         return QString::fromUtf8(error.what());
     }
 }
-} // namespace navidog
+} // namespace quesail

@@ -1,8 +1,8 @@
-#include "navidog/kyuubi_backend.hpp"
+#include "quesail/kyuubi_backend.hpp"
 #include <QRegularExpression>
 #include <QUrl>
 
-namespace navidog {
+namespace quesail {
 
 QString configuredKyuubiEngine(const ConnectionProfile& profile) {
     if (profile.driver!=DatabaseKind::Kyuubi) return {};

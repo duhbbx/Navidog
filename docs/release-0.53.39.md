@@ -1,4 +1,4 @@
-# Navidog 0.53.39
+# Quesail 0.53.39
 
 - PostgreSQL、MySQL、Oracle、SQL Server 和 SQLite 的 `CHECK` 表达式可以在括号未写完时补全当前表字段。补全沿用建表声明或已绑定的修改表元数据。
 - PostgreSQL 联邦扫描可把单个 `IN`、`= ANY` 或 `= SOME` 的整数候选值作为绑定参数交给数据源。过滤会去重、检查列宽，并对空结果和本地三值逻辑保留验证。

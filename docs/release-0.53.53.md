@@ -1,4 +1,4 @@
-# Navidog 0.53.53
+# Quesail 0.53.53
 
 - Oracle 和 SQL Server 的 `PIVOT` 支持聚合函数、参数列、透视轴以及 `FOR`、`IN` 的上下文补全。未闭合的参数或轴能从原始表和派生表识别字段。
 - 已知输入与输出形状的静态 `PIVOT` 进入本地关系计划。按隐式分组列、不同值数与 NULL 组估算行数。无分组的 Oracle PIVOT 在空输入上仍输出一行，已对照 Oracle Free。

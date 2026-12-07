@@ -1,8 +1,8 @@
 #pragma once
-#include "navidog/sql/compiler/conversion.hpp"
+#include "quesail/sql/compiler/conversion.hpp"
 #include "mysql_variables.hpp"
 #include <set>
-namespace navidog::sql::compiler {
+namespace quesail::sql::compiler {
 std::optional<Diagnostic> rewritePostgresDistinctSelection(const ModelProgram &, ModelStatement &,
                                                           Dialect target, const LanguageOptions &);
 
@@ -300,4 +300,4 @@ std::optional<std::int64_t> exactSignedIntegerLiteral(const ModelStatement &,
                                                       ExprId, bool allowString = false);
 GeneratedSql emitRoutine(const RoutineModel &, Dialect,
                          const ConversionOptions &);
-} // namespace navidog::sql::compiler
+} // namespace quesail::sql::compiler

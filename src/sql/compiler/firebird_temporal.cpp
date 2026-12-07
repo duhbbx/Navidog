@@ -4,7 +4,7 @@
 #include <optional>
 #include <tuple>
 
-namespace navidog::sql::compiler {
+namespace quesail::sql::compiler {
 namespace {
 
 constexpr std::string_view whitespace = " \t";
@@ -243,4 +243,4 @@ FirebirdTemporalLiteral inspectFirebirdTemporalLiteral(TypeFamily family, std::s
   return literal;
 }
 
-} // namespace navidog::sql::compiler
+} // namespace quesail::sql::compiler

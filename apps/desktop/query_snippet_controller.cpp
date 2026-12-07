@@ -5,7 +5,7 @@
 #include "editor_sql_tools.hpp"
 #include "export_paths.hpp"
 #include "sql_outline.hpp"
-#include "navidog/node_actions.hpp"
+#include "quesail/node_actions.hpp"
 #include <QDialogButtonBox>
 #include <QDir>
 #include <QFile>
@@ -26,7 +26,7 @@ namespace {
 QString savedQuery(const QString &path, const QString &profile, const QString &database, const QString &name) {
     if (name.contains(QRegularExpression("[\\\\/:*?\"<>|\\x00-\\x1f]")) || name.startsWith('.') || name.size() > 140)
         throw std::runtime_error("查询库引用名称无效");
-    const QDir folder(navidog::queryLibraryDirectory(QFileInfo(path).absolutePath(), profile, database, {}));
+    const QDir folder(quesail::queryLibraryDirectory(QFileInfo(path).absolutePath(), profile, database, {}));
     const QFileInfo info(folder.filePath(name + ".sql"));
     if (info.isSymLink() || !info.isFile() || info.size() > 256 * 1024)
         throw std::runtime_error(("查询库中找不到查询或文件超过 256 KiB：" + name).toStdString());
@@ -47,7 +47,7 @@ QuerySnippetController::QuerySnippetController(QString path, NavigationPane &nav
     connect(&navigation_,&NavigationPane::snippetRequested,this,&QuerySnippetController::open);
 }
 void QuerySnippetController::reload() {
-    library_ = navidog::loadQuerySnippets(path_);
+    library_ = quesail::loadQuerySnippets(path_);
     navigation_.setSnippetLibrary(library_);
     for (auto *pane : owner_->findChildren<QuerySnippetPane *>()) pane->updateGroups(library_);
     refreshCompletions();
@@ -74,7 +74,7 @@ void QuerySnippetController::bind(QueryPane &pane) {
 void QuerySnippetController::bindEditor(WorkspacePane &pane, SqlEditor &editor) {
     editor.setProperty("querySnippetActions", true);
     connect(&editor,&SqlEditor::saveSnippetRequested,this,[this,&pane,&editor] {
-        if (!navidog::isMySqlFamily(editor.databaseKind())) {
+        if (!quesail::isMySqlFamily(editor.databaseKind())) {
             emit errorOccurred("无法保存片段","请切换到 MySQL 系列数据库的查询标签。"); return;
         }
         if (!editor.hasBoundedSqlSelection()) return;
@@ -85,10 +85,10 @@ void QuerySnippetController::bindEditor(WorkspacePane &pane, SqlEditor &editor) 
         const QPointer<SqlEditor> target(&editor);
         const auto profile = pane.profileId;
         const auto database = pane.database;
-        navidog::ui::Dialog dialog(owner_);
+        quesail::ui::Dialog dialog(owner_);
         dialog.setObjectName("insertSnippetDialog"); dialog.setWindowTitle("插入片段引用"); dialog.resize(540,420);
         auto *layout = new QVBoxLayout(&dialog);
-        auto *filter = new navidog::ui::TextInput;
+        auto *filter = new quesail::ui::TextInput;
         filter->setPlaceholderText("搜索名称或描述"); layout->addWidget(filter);
         auto *list = new QListWidget; layout->addWidget(list);
         const auto fill = [&] {
@@ -115,7 +115,7 @@ QString QuerySnippetController::expand(const QString &profile, const QString &da
     return expandStoredQuerySnippets(path_,profile,database,sql);
 }
 namespace {
-bool sameSnippetContent(const navidog::QuerySnippet &a, const navidog::QuerySnippet &b) {
+bool sameSnippetContent(const quesail::QuerySnippet &a, const quesail::QuerySnippet &b) {
     return a.name == b.name && a.description == b.description && a.groupId == b.groupId && a.sql == b.sql;
 }
 
@@ -135,13 +135,13 @@ QWidget *snippetField(const QString &title, QWidget *control, QWidget *buddy = n
 }
 }
 
-QuerySnippetPane::QuerySnippetPane(navidog::QuerySnippet baseline, const navidog::QuerySnippet &draft,
-                                   const navidog::QuerySnippetLibrary &library, bool outlineOpen)
-    : baseline_(std::move(baseline)), name_(new navidog::ui::TextInput(this)),
-      description_(new navidog::ui::TextInput(this)),
-      groups_(new navidog::ui::ContextSelect(this, navidog::ui::ContextSelect::View::Tree)),
+QuerySnippetPane::QuerySnippetPane(quesail::QuerySnippet baseline, const quesail::QuerySnippet &draft,
+                                   const quesail::QuerySnippetLibrary &library, bool outlineOpen)
+    : baseline_(std::move(baseline)), name_(new quesail::ui::TextInput(this)),
+      description_(new quesail::ui::TextInput(this)),
+      groups_(new quesail::ui::ContextSelect(this, quesail::ui::ContextSelect::View::Tree)),
       editor_(new SqlEditor(this)), feedback_(new QLabel(this)) {
-    using Icon = navidog::ui::QuickActionIcon;
+    using Icon = quesail::ui::QuickActionIcon;
     profileId = baseline_.profileId;
     database = baseline_.database;
     setObjectName("querySnippetPane");
@@ -160,7 +160,7 @@ QuerySnippetPane::QuerySnippetPane(navidog::QuerySnippet baseline, const navidog
     scopeLayout->setContentsMargins(8, 0, 8, 0);
     scopeLayout->setSpacing(6);
     auto *databaseIcon = new QLabel;
-    databaseIcon->setPixmap(navidog::ui::quickActionIcon(Icon::Database, false).pixmap(15, 15));
+    databaseIcon->setPixmap(quesail::ui::quickActionIcon(Icon::Database, false).pixmap(15, 15));
     scopeLayout->addWidget(databaseIcon);
     auto *context = new QLabel(database.isEmpty() ? QString("未选择") : database);
     context->setTextFormat(Qt::PlainText);
@@ -191,7 +191,7 @@ QuerySnippetPane::QuerySnippetPane(navidog::QuerySnippet baseline, const navidog
     groupLayout->setContentsMargins(0, 0, 0, 0);
     groupLayout->setSpacing(5);
     groupLayout->addWidget(groups_, 1);
-    auto *newGroup = new navidog::ui::Button("新建分组", "newSnippetPaneGroup", Icon::NewFolder);
+    auto *newGroup = new quesail::ui::Button("新建分组", "newSnippetPaneGroup", Icon::NewFolder);
     newGroup->setEnabled(!profileId.isEmpty() && !database.isEmpty());
     groupLayout->addWidget(newGroup);
     connect(newGroup, &QToolButton::clicked, this, &QuerySnippetPane::newGroupRequested);
@@ -220,22 +220,22 @@ QuerySnippetPane::QuerySnippetPane(navidog::QuerySnippet baseline, const navidog
     auto *toolbar = new QWidget;
     toolbar->setObjectName("snippetEditorToolbar");
     auto *tools = new QHBoxLayout(toolbar);
-    navidog::ui::compactToolbarRow(tools, 3, 3);
-    auto *outlineToggle = new navidog::ui::Button("结构导航", "toggleSnippetOutline", Icon::Outline);
-    auto *find = new navidog::ui::Button("查找", "findSnippetSql", Icon::Search);
-    auto *format = new navidog::ui::Button("格式化 SQL", "formatSnippetSql", Icon::Format);
-    auto *convert = new navidog::ui::Button("转换 SQL", "convertSnippetSql", Icon::Compare);
-    auto *optimize = new navidog::ui::Button("本地优化", "optimizeSnippetSql", Icon::Settings);
+    quesail::ui::compactToolbarRow(tools, 3, 3);
+    auto *outlineToggle = new quesail::ui::Button("结构导航", "toggleSnippetOutline", Icon::Outline);
+    auto *find = new quesail::ui::Button("查找", "findSnippetSql", Icon::Search);
+    auto *format = new quesail::ui::Button("格式化 SQL", "formatSnippetSql", Icon::Format);
+    auto *convert = new quesail::ui::Button("转换 SQL", "convertSnippetSql", Icon::Compare);
+    auto *optimize = new quesail::ui::Button("本地优化", "optimizeSnippetSql", Icon::Settings);
     for (auto *button : {outlineToggle, find, format, convert, optimize})
         tools->addWidget(button);
     connect(format, &QToolButton::clicked, this, &QuerySnippetPane::formatRequested);
     connect(convert, &QToolButton::clicked, this, [this] { openSqlTool(EditorSqlTool::Convert); });
     connect(optimize, &QToolButton::clicked, this, [this] { openSqlTool(EditorSqlTool::Optimize); });
     tools->addStretch();
-    auto *save = new navidog::ui::PushButton("保存片段", this);
+    auto *save = new quesail::ui::PushButton("保存片段", this);
     save->setObjectName("saveSnippetPane");
     save->setProperty("primary", true);
-    save->setIcon(navidog::ui::quickActionIcon(Icon::Save, false, Qt::white));
+    save->setIcon(quesail::ui::quickActionIcon(Icon::Save, false, Qt::white));
     save->setIconSize({15, 15});
     tools->addWidget(save);
     layout->addWidget(toolbar);
@@ -246,7 +246,7 @@ QuerySnippetPane::QuerySnippetPane(navidog::QuerySnippet baseline, const navidog
     hint->setContentsMargins(12, 6, 12, 6);
     layout->addWidget(hint);
     editor_->setObjectName("snippetSql");
-    editor_->setDiagnosticContext(navidog::DatabaseKind::MySQL, database);
+    editor_->setDiagnosticContext(quesail::DatabaseKind::MySQL, database);
     editor_->setPlainText(draft.sql);
     editorArea_ = new SqlEditorArea(editor_, outlineToggle, outlineOpen, this);
     layout->addWidget(editorArea_, 1);
@@ -271,7 +271,7 @@ void QuerySnippetPane::resizeEvent(QResizeEvent *event) {
     if (metadata_->direction() != direction) metadata_->setDirection(direction);
 }
 
-navidog::QuerySnippet QuerySnippetPane::draft() const {
+quesail::QuerySnippet QuerySnippetPane::draft() const {
     auto snippet = baseline_;
     snippet.name = name_->text().trimmed();
     snippet.description = description_->text();
@@ -299,12 +299,12 @@ QString QuerySnippetPane::tabTitle() const {
     return title + (dirty() ? " *" : "");
 }
 
-void QuerySnippetPane::updateGroups(const navidog::QuerySnippetLibrary &library) {
+void QuerySnippetPane::updateGroups(const quesail::QuerySnippetLibrary &library) {
     const auto selected = groups_->currentData().toString();
     const QSignalBlocker blocker(groups_);
     groups_->clear();
     groups_->addItem("未分组", QString{});
-    const auto icon = navidog::ui::quickActionIcon(navidog::ui::QuickActionIcon::Folder, false);
+    const auto icon = quesail::ui::quickActionIcon(quesail::ui::QuickActionIcon::Folder, false);
     for (const auto &group : library.groups)
         if (group.profileId == profileId && group.database == database)
             groups_->addTreeItem(icon, group.name, library.groupPath(group.id), group.id, group.parentId);
@@ -323,7 +323,7 @@ void QuerySnippetPane::showSaveError(const QString &message) {
     feedback_->setVisible(!message.isEmpty());
 }
 
-void QuerySnippetPane::markSaved(navidog::QuerySnippet snippet) {
+void QuerySnippetPane::markSaved(quesail::QuerySnippet snippet) {
     baseline_ = std::move(snippet);
     name_->setReadOnly(true);
     showSaveError("片段已保存");
@@ -347,7 +347,7 @@ void QuerySnippetPane::openSqlTool(EditorSqlTool tool) {
         sqlTools_->open(*this, *editor_, tool, profileId, database, {});
 }
 
-void QuerySnippetController::openPane(navidog::QuerySnippet baseline, const navidog::QuerySnippet &draft,
+void QuerySnippetController::openPane(quesail::QuerySnippet baseline, const quesail::QuerySnippet &draft,
                                        bool outlineOpen) {
     for (auto *pane : owner_->findChildren<QuerySnippetPane *>())
         if (pane->baseline().id == baseline.id && !pane->property("closingWorkspace").toBool()) {
@@ -372,7 +372,7 @@ void QuerySnippetController::restorePane(const QJsonObject &state) {
     try {
         auto id = state["id"].toString();
         if (id.isEmpty()) id = QUuid::createUuid().toString(QUuid::WithoutBraces);
-        navidog::QuerySnippet baseline;
+        quesail::QuerySnippet baseline;
         baseline.id = id;
         baseline.profileId = state["profileId"].toString();
         baseline.database = state["database"].toString();
@@ -400,7 +400,7 @@ void QuerySnippetController::edit(const QString &profile, const QString &databas
             if (const auto *snippet = library_.find(id)) openPane(*snippet, *snippet);
             return;
         }
-        navidog::QuerySnippet baseline;
+        quesail::QuerySnippet baseline;
         baseline.id = QUuid::createUuid().toString(QUuid::WithoutBraces);
         baseline.profileId = profile;
         baseline.database = database;
@@ -416,7 +416,7 @@ void QuerySnippetController::edit(const QString &profile, const QString &databas
 void QuerySnippetController::save(QuerySnippetPane &pane) {
     auto snippet = pane.draft();
     try {
-        navidog::updateQuerySnippets(path_, [&](auto &library) {
+        quesail::updateQuerySnippets(path_, [&](auto &library) {
             auto found = std::find_if(library.snippets.begin(), library.snippets.end(),
                                       [&](const auto &s) { return s.id == snippet.id; });
             if (found == library.snippets.end()) {
@@ -438,20 +438,20 @@ void QuerySnippetController::save(QuerySnippetPane &pane) {
 QString QuerySnippetController::createGroup(const QString &profile, const QString &database, const QString &parent) {
     try {
         reload();
-        navidog::ui::Dialog dialog(owner_);
+        quesail::ui::Dialog dialog(owner_);
         dialog.setObjectName("newSnippetGroupDialog");
         dialog.setWindowTitle("新建查询分组");
         auto *layout = new QVBoxLayout(&dialog);
         auto *fields = new QFormLayout;
-        auto *name = new navidog::ui::TextInput;
+        auto *name = new quesail::ui::TextInput;
         name->setObjectName("newSnippetGroupName");
         name->setMaxLength(140);
         fields->addRow("分组名称", name);
-        auto *parents = new navidog::ui::ContextSelect(nullptr, navidog::ui::ContextSelect::View::Tree);
+        auto *parents = new quesail::ui::ContextSelect(nullptr, quesail::ui::ContextSelect::View::Tree);
         parents->setObjectName("newSnippetGroupParent");
         parents->setSearchPlaceholder("搜索上级分组…");
         parents->addItem("顶级分组", QString{});
-        const auto folderIcon = navidog::ui::quickActionIcon(navidog::ui::QuickActionIcon::Folder, false);
+        const auto folderIcon = quesail::ui::quickActionIcon(quesail::ui::QuickActionIcon::Folder, false);
         for (const auto &candidate : library_.groups)
             if (candidate.profileId == profile && candidate.database == database &&
                 library_.groupDepth(candidate.id) < 3)
@@ -479,10 +479,10 @@ QString QuerySnippetController::createGroup(const QString &profile, const QStrin
         connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
         const auto id = QUuid::createUuid().toString(QUuid::WithoutBraces);
         connect(buttons, &QDialogButtonBox::accepted, &dialog, [&] {
-            const navidog::QuerySnippetGroup group{id, profile, database, parents->currentData().toString(),
+            const quesail::QuerySnippetGroup group{id, profile, database, parents->currentData().toString(),
                                                     name->text().trimmed()};
             try {
-                navidog::updateQuerySnippets(path_, [&](auto &library) { library.groups << group; });
+                quesail::updateQuerySnippets(path_, [&](auto &library) { library.groups << group; });
                 reload();
                 dialog.accept();
             } catch (const std::exception &e) {
@@ -508,7 +508,7 @@ void QuerySnippetController::renameGroup(const QString &id) {
         const auto name = QInputDialog::getText(owner_, "重命名查询分组", "名称", QLineEdit::Normal,
                                                 found->name, &ok).trimmed();
         if (!ok) return;
-        navidog::updateQuerySnippets(path_, [&](auto &library) {
+        quesail::updateQuerySnippets(path_, [&](auto &library) {
             for (auto &group : library.groups)
                 if (group.id == id) group.name = name;
         });
@@ -520,7 +520,7 @@ void QuerySnippetController::renameGroup(const QString &id) {
 void QuerySnippetController::removeGroup(const QString &id) {
     if (id.isEmpty()) return;
     try {
-        navidog::updateQuerySnippets(path_, [&](auto &library) {
+        quesail::updateQuerySnippets(path_, [&](auto &library) {
             for (const auto &group : library.groups)
                 if (group.parentId == id) throw std::runtime_error("请先移出下级分组");
             for (const auto &snippet : library.snippets)
@@ -528,7 +528,7 @@ void QuerySnippetController::removeGroup(const QString &id) {
             const auto workspace = QFileInfo(path_).absolutePath();
             for (const auto &file : library.files) {
                 if (file.groupId != id) continue;
-                const QDir folder(navidog::queryLibraryDirectory(workspace, file.profileId,
+                const QDir folder(quesail::queryLibraryDirectory(workspace, file.profileId,
                                                                   file.database, file.schema));
                 const QFileInfo entry(folder.filePath(file.fileName));
                 if (entry.isFile() && !entry.isSymLink())
@@ -546,18 +546,18 @@ void QuerySnippetController::removeGroup(const QString &id) {
 }
 void QuerySnippetController::archive(const QString &id, bool value) {
     try {
-        navidog::updateQuerySnippets(path_,[&](auto &library){ for (auto &s : library.snippets) if (s.id == id) s.archived = value; }); reload();
+        quesail::updateQuerySnippets(path_,[&](auto &library){ for (auto &s : library.snippets) if (s.id == id) s.archived = value; }); reload();
     } catch (const std::exception &e) {emit errorOccurred("归档操作失败",QString::fromUtf8(e.what()));}
 }
 void QuerySnippetController::archived(const QString &profile, const QString &database) {
     try {
         reload();
-        navidog::ui::Dialog dialog(owner_); dialog.setObjectName("archivedSnippetsDialog"); dialog.setWindowTitle("已归档的查询片段"); dialog.resize(560,400);
+        quesail::ui::Dialog dialog(owner_); dialog.setObjectName("archivedSnippetsDialog"); dialog.setWindowTitle("已归档的查询片段"); dialog.resize(560,400);
         auto *layout = new QVBoxLayout(&dialog); auto *list = new QListWidget; layout->addWidget(list);
         const auto fill = [&] {list->clear(); for (const auto &s : library_.snippets) if (s.archived && s.profileId == profile && s.database == database) {
             auto *item = new QListWidgetItem(s.name,list); item->setData(Qt::UserRole,s.id); item->setToolTip(s.description);
         } if(list->count())list->setCurrentRow(0);}; fill();
-        auto *tools = new QHBoxLayout; auto *restore = new navidog::ui::Button("恢复片段","restoreSnippet"); auto *openQuery = new navidog::ui::Button("新建查询","openArchivedSnippet");
+        auto *tools = new QHBoxLayout; auto *restore = new quesail::ui::Button("恢复片段","restoreSnippet"); auto *openQuery = new quesail::ui::Button("新建查询","openArchivedSnippet");
         tools->addWidget(restore); tools->addWidget(openQuery); tools->addStretch(); layout->addLayout(tools);
         connect(restore,&QToolButton::clicked,&dialog,[&]{if(list->currentItem()){archive(list->currentItem()->data(Qt::UserRole).toString(),false);fill();}});
         connect(openQuery,&QToolButton::clicked,&dialog,[&]{if(list->currentItem())open(list->currentItem()->data(Qt::UserRole).toString());});
@@ -571,14 +571,14 @@ void QuerySnippetController::open(const QString &id) {
 void QuerySnippetController::exportSql(const QString &id) {
     try {
         reload(); const auto *s = library_.find(id); if(!s)return;
-        const auto path = navidog::ui::chooseExportFile(owner_,"导出片段 SQL",{{},s->database,{}} ,"query-snippet","SQL 文件 (*.sql)");
+        const auto path = quesail::ui::chooseExportFile(owner_,"导出片段 SQL",{{},s->database,{}} ,"query-snippet","SQL 文件 (*.sql)");
         if(path.isEmpty())return;
         QSaveFile file(path);const auto bytes = s->sql.toUtf8();
         if(!file.open(QIODevice::WriteOnly) || file.write(bytes)!=bytes.size() || !file.commit())throw std::runtime_error(file.errorString().toStdString());
     }catch(const std::exception &e){emit errorOccurred("导出片段失败",QString::fromUtf8(e.what()));}
 }
-void QuerySnippetController::populate(QMenu &menu, navidog::NodeAction action, const QString &profile, const navidog::CatalogNode &node) {
-    using A = navidog::NodeAction;
+void QuerySnippetController::populate(QMenu &menu, quesail::NodeAction action, const QString &profile, const quesail::CatalogNode &node) {
+    using A = quesail::NodeAction;
     const auto groupId = node.kind == "snippetGroup" ? node.key : QString{};
     switch(action) {
     case A::NewSnippet: menu.addAction("新建查询片段",this,[this,profile,node,groupId]{edit(profile,node.database,groupId);}); break;
@@ -601,6 +601,6 @@ void QuerySnippetController::populate(QMenu &menu, navidog::NodeAction action, c
 }
 
 QString expandStoredQuerySnippets(const QString &path, const QString &profile, const QString &database, const QString &sql) {
-    return navidog::expandQuerySnippets(navidog::loadQuerySnippets(path),profile,database,sql,
+    return quesail::expandQuerySnippets(quesail::loadQuerySnippets(path),profile,database,sql,
         [&](const QString &name){return savedQuery(path,profile,database,name);});
 }

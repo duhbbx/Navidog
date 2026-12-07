@@ -1,9 +1,9 @@
 #include "conversion_internal.hpp"
-#include "navidog/sql/compiler/operator_catalog.hpp"
+#include "quesail/sql/compiler/operator_catalog.hpp"
 
 #include <algorithm>
 
-namespace navidog::sql::compiler {
+namespace quesail::sql::compiler {
 namespace {
 bool portableInteger(const SqlType &type) {
   return type.family == TypeFamily::Integer && type.unsignedInteger == false &&
@@ -127,4 +127,4 @@ std::optional<Diagnostic> rewritePostgresDistinctSelection(const ModelProgram &p
   return {};
 }
 
-} // namespace navidog::sql::compiler
+} // namespace quesail::sql::compiler

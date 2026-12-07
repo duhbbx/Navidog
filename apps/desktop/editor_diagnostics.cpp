@@ -1,13 +1,13 @@
-#include "navidog/database_sql.hpp"
-#include "navidog/redis_commands.hpp"
-#include "navidog/document_commands.hpp"
-#include "navidog/vector_service.hpp"
+#include "quesail/database_sql.hpp"
+#include "quesail/redis_commands.hpp"
+#include "quesail/document_commands.hpp"
+#include "quesail/vector_service.hpp"
 #include "editor_diagnostics.hpp"
-#include "navidog/sql.hpp"
-#include "navidog/sql/compiler/compiler.hpp"
-#include "navidog/sql/compiler/conversion.hpp"
+#include "quesail/sql.hpp"
+#include "quesail/sql/compiler/compiler.hpp"
+#include "quesail/sql/compiler/conversion.hpp"
 #include <QRunnable>
-#include "navidog/sql/compiler/worker_stack.hpp"
+#include "quesail/sql/compiler/worker_stack.hpp"
 #include <QThreadPool>
 #include <QJsonDocument>
 #include <algorithm>
@@ -15,12 +15,12 @@
 #include <stdexcept>
 
 namespace {
-using namespace navidog::sql::compiler;
+using namespace quesail::sql::compiler;
 QThreadPool &checkPool() {
   static QThreadPool pool;
   static const bool configured = [] {
     pool.setMaxThreadCount(2);
-    pool.setStackSize(navidog::sql::compiler::workerStackBytes);
+    pool.setStackSize(quesail::sql::compiler::workerStackBytes);
     pool.setExpiryTimeout(10000);
     return true;
   }();
@@ -94,20 +94,20 @@ class CheckTask final : public QObject, public QRunnable {
   Q_OBJECT
 public:
   QString source, database, schema;
-  navidog::DatabaseKind kind;
+  quesail::DatabaseKind kind;
   bool calciteExtensions = false;
-  navidog::sql::compiler::ServerVersionOptions versions;
+  quesail::sql::compiler::ServerVersionOptions versions;
   quint64 revision;
-  navidog::MetadataSnapshotPtr snapshot;
-  navidog::QuerySafetyPolicy safety;
+  quesail::MetadataSnapshotPtr snapshot;
+  quesail::QuerySafetyPolicy safety;
   std::shared_ptr<std::atomic_bool> cancel;
   void run() override {
-    auto result = kind == navidog::DatabaseKind::Dameng ? SqlCheckResult{{}, "达梦 SQL 由服务器校验"} :
+    auto result = kind == quesail::DatabaseKind::Dameng ? SqlCheckResult{{}, "达梦 SQL 由服务器校验"} :
         checkEditorSql(source, kind, database, schema, cancel, snapshot, calciteExtensions,
                        versions);
     if (safety.enabled && safety.warnings && !cancel->load() && source.size() <= 1024 * 1024) {
       try {
-        const auto marks = querySafetyMarks(navidog::inspectQuerySafety(kind, source, safety, cancel, navidog::scriptDialect(kind, versions)), safety);
+        const auto marks = querySafetyMarks(quesail::inspectQuerySafety(kind, source, safety, cancel, quesail::scriptDialect(kind, versions)), safety);
         result.diagnostics += marks;
         if (!marks.isEmpty()) result.status += QString(" · %1 处写入风险").arg(marks.size());
       } catch (const std::exception&) {
@@ -120,34 +120,34 @@ signals:
   void checked(quint64 revision, const SqlCheckResult &result);
 };
 } // namespace
-QVector<SqlEditorDiagnostic> querySafetyMarks(const QVector<navidog::QuerySafetyFinding>& findings,
-    const navidog::QuerySafetyPolicy& policy, bool live) {
+QVector<SqlEditorDiagnostic> querySafetyMarks(const QVector<quesail::QuerySafetyFinding>& findings,
+    const quesail::QuerySafetyPolicy& policy, bool live) {
   QVector<SqlEditorDiagnostic> marks;
   if (!policy.enabled || !policy.warnings) return marks;
   for (const auto& finding : findings) {
-    const auto large = navidog::largeQueryImpact(finding.impact, policy);
-    if (live ? !large : finding.risk == navidog::QueryRisk::None || finding.syntaxError) continue;
-    auto message = navidog::queryRiskMessage(finding.risk);
+    const auto large = quesail::largeQueryImpact(finding.impact, policy);
+    if (live ? !large : finding.risk == quesail::QueryRisk::None || finding.syntaxError) continue;
+    auto message = quesail::queryRiskMessage(finding.risk);
     if (large) {
       if (!message.isEmpty()) message += '\n';
-      message += navidog::queryImpactMessage(finding.impact);
+      message += quesail::queryImpactMessage(finding.impact);
     }
     marks << SqlEditorDiagnostic{finding.begin, finding.end, message, false, false, true};
   }
   return marks;
 }
-SqlCheckResult checkEditorSql(const QString &text, navidog::DatabaseKind kind,
+SqlCheckResult checkEditorSql(const QString &text, quesail::DatabaseKind kind,
                               const QString &database, const QString &schema,
                               const std::shared_ptr<std::atomic_bool> &cancel,
-                              navidog::MetadataSnapshotPtr snapshot,
-                              bool calciteExtensions, navidog::sql::compiler::ServerVersionOptions versions) {
+                              quesail::MetadataSnapshotPtr snapshot,
+                              bool calciteExtensions, quesail::sql::compiler::ServerVersionOptions versions) {
   SqlCheckResult out;
   constexpr int maxBytes = 1024 * 1024;
   if (text.size() > maxBytes) {
     out.status = "超出实时检查上限（1 MiB）";
     return out;
   }
-  if (navidog::supportsVectorService(kind)) {
+  if (quesail::supportsVectorService(kind)) {
     out.status = "向量查询 · JSON 命令";
     if (text.trimmed().isEmpty()) return out;
     QJsonParseError parseError;
@@ -159,20 +159,20 @@ SqlCheckResult checkEditorSql(const QString &text, navidog::DatabaseKind kind,
     }
     return out;
   }
-  if (navidog::isHttpMetadataService(kind) || kind==navidog::DatabaseKind::Mqtt) {
+  if (quesail::isHttpMetadataService(kind) || kind==quesail::DatabaseKind::Mqtt) {
     out.status = "连接命令 · 查看服务信息";
     return out;
   }
-  if (kind == navidog::DatabaseKind::NebulaGraph) {
+  if (kind == quesail::DatabaseKind::NebulaGraph) {
     out.status = text.trimmed().isEmpty() ? "等待 nGQL 查询" : "nGQL 语法由 NebulaGraph 校验";
     return out;
   }
-  if (kind == navidog::DatabaseKind::Neo4j) {
+  if (kind == quesail::DatabaseKind::Neo4j) {
     out.status = text.trimmed().isEmpty() ? "等待 Cypher 查询" : "Cypher 语法由 Neo4j 校验";
     return out;
   }
-  if (navidog::isMongoFamily(kind)) {
-    const auto document = navidog::parseDocumentCommand(text);
+  if (quesail::isMongoFamily(kind)) {
+    const auto document = quesail::parseDocumentCommand(text);
     if (!document.error.isEmpty() && !text.isEmpty()) {
       const auto start = qBound(0, document.position, int(text.size())-1);
       out.diagnostics << SqlEditorDiagnostic{start, start+1, document.error};
@@ -181,11 +181,11 @@ SqlCheckResult checkEditorSql(const QString &text, navidog::DatabaseKind kind,
         : out.diagnostics.isEmpty() ? "JSON 和常用命令结构已检查" : "MongoDB 命令有错误";
     return out;
   }
-  if (navidog::isRedisFamily(kind)) {
+  if (quesail::isRedisFamily(kind)) {
     int start = 0;
     for (const auto& line : text.split('\n')) {
       if (cancel->load() || out.diagnostics.size() >= 100) break;
-      const auto parsed = navidog::parseRedisCommand(line);
+      const auto parsed = quesail::parseRedisCommand(line);
       if (!parsed.error.isEmpty()) out.diagnostics << SqlEditorDiagnostic{start, start + int(line.size()), parsed.error};
       start += int(line.size()) + 1;
     }
@@ -215,8 +215,8 @@ SqlCheckResult checkEditorSql(const QString &text, navidog::DatabaseKind kind,
     return out;
   }
   try {
-    const auto profile = navidog::compilerProfileFor(kind, versions);
-    if (!profile && kind == navidog::DatabaseKind::Kyuubi) {
+    const auto profile = quesail::compilerProfileFor(kind, versions);
+    if (!profile && kind == quesail::DatabaseKind::Kyuubi) {
       out.status = "Kyuubi 的 SQL 引擎未知";
       return out;
     }
@@ -225,7 +225,7 @@ SqlCheckResult checkEditorSql(const QString &text, navidog::DatabaseKind kind,
     LanguageOptions options;
     options.calciteExtensions=calciteExtensions;
     options.extension=profile->extension;
-    if (kind == navidog::DatabaseKind::SQLite) navidog::configureSqliteCompiler(options);
+    if (kind == quesail::DatabaseKind::SQLite) quesail::configureSqliteCompiler(options);
     options.setServerVersions(versions);
     options.limits.sourceBytes = maxBytes;
     options.limits.tokens = 40000;
@@ -244,31 +244,31 @@ SqlCheckResult checkEditorSql(const QString &text, navidog::DatabaseKind kind,
                      std::string(bytes.constData(), bytes.size()), options,
                      nullptr, {database.toStdString(), schema.toStdString()});
     const auto lexicalKind =
-        dialect == Dialect::PostgreSQL ? navidog::sql::Dialect::PostgreSQL
-        : dialect == Dialect::Oracle  ? navidog::sql::Dialect::Oracle
-        : dialect == Dialect::SQLServer ? navidog::sql::Dialect::SQLServer
-        : dialect == Dialect::SQLite ? navidog::sql::Dialect::SQLite
-        : dialect == Dialect::SparkSql ? navidog::sql::Dialect::SparkSql
-        : dialect == Dialect::GoogleSql ? navidog::sql::Dialect::GoogleSql
-        : dialect == Dialect::Snowflake ? navidog::sql::Dialect::Snowflake
-        : dialect == Dialect::Impala ? navidog::sql::Dialect::Impala
-        : dialect == Dialect::Dremio ? navidog::sql::Dialect::Dremio
-        : dialect == Dialect::Databend ? navidog::sql::Dialect::Databend
-        : dialect == Dialect::Kylin ? navidog::sql::Dialect::Kylin
-        : dialect == Dialect::SapHana ? navidog::sql::Dialect::SapHana
-        : dialect == Dialect::Phoenix ? navidog::sql::Dialect::Phoenix
-        : dialect == Dialect::Informix ? navidog::sql::Dialect::Informix
-        : dialect == Dialect::Vertica ? navidog::sql::Dialect::Vertica
-        : dialect == Dialect::Teradata ? navidog::sql::Dialect::Teradata
-        : dialect == Dialect::Exasol ? navidog::sql::Dialect::Exasol
-        : dialect == Dialect::QuestDb ? navidog::sql::Dialect::QuestDb
-        : dialect == Dialect::InfluxDb3 ? navidog::sql::Dialect::InfluxDb3
-        : dialect == Dialect::CnosDb ? navidog::sql::Dialect::CnosDb
-        : dialect == Dialect::Tdengine ? navidog::sql::Dialect::Tdengine
-        : dialect == Dialect::IoTDbTable ? navidog::sql::Dialect::IoTDbTable
-                                     : navidog::sql::Dialect::MySQL;
+        dialect == Dialect::PostgreSQL ? quesail::sql::Dialect::PostgreSQL
+        : dialect == Dialect::Oracle  ? quesail::sql::Dialect::Oracle
+        : dialect == Dialect::SQLServer ? quesail::sql::Dialect::SQLServer
+        : dialect == Dialect::SQLite ? quesail::sql::Dialect::SQLite
+        : dialect == Dialect::SparkSql ? quesail::sql::Dialect::SparkSql
+        : dialect == Dialect::GoogleSql ? quesail::sql::Dialect::GoogleSql
+        : dialect == Dialect::Snowflake ? quesail::sql::Dialect::Snowflake
+        : dialect == Dialect::Impala ? quesail::sql::Dialect::Impala
+        : dialect == Dialect::Dremio ? quesail::sql::Dialect::Dremio
+        : dialect == Dialect::Databend ? quesail::sql::Dialect::Databend
+        : dialect == Dialect::Kylin ? quesail::sql::Dialect::Kylin
+        : dialect == Dialect::SapHana ? quesail::sql::Dialect::SapHana
+        : dialect == Dialect::Phoenix ? quesail::sql::Dialect::Phoenix
+        : dialect == Dialect::Informix ? quesail::sql::Dialect::Informix
+        : dialect == Dialect::Vertica ? quesail::sql::Dialect::Vertica
+        : dialect == Dialect::Teradata ? quesail::sql::Dialect::Teradata
+        : dialect == Dialect::Exasol ? quesail::sql::Dialect::Exasol
+        : dialect == Dialect::QuestDb ? quesail::sql::Dialect::QuestDb
+        : dialect == Dialect::InfluxDb3 ? quesail::sql::Dialect::InfluxDb3
+        : dialect == Dialect::CnosDb ? quesail::sql::Dialect::CnosDb
+        : dialect == Dialect::Tdengine ? quesail::sql::Dialect::Tdengine
+        : dialect == Dialect::IoTDbTable ? quesail::sql::Dialect::IoTDbTable
+                                     : quesail::sql::Dialect::MySQL;
     const auto source = std::string(bytes.constData(), bytes.size());
-    const auto originalTokens = navidog::sql::lex(source, lexicalKind);
+    const auto originalTokens = quesail::sql::lex(source, lexicalKind);
     auto catalogSource = source;
     std::vector<SourceRange> repairedPunctuation;
     // This is an editor lint, not a claim that every dialect prohibits Unicode
@@ -277,7 +277,7 @@ SqlCheckResult checkEditorSql(const QString &text, navidog::DatabaseKind kind,
     for (const auto &token : originalTokens.tokens) {
       if (options.shouldStop())
         break;
-      if (token.kind != navidog::sql::TokenKind::Word)
+      if (token.kind != quesail::sql::TokenKind::Word)
         continue;
       std::size_t offset = token.begin;
       while (offset < token.end) {
@@ -367,9 +367,9 @@ SqlCheckResult checkEditorSql(const QString &text, navidog::DatabaseKind kind,
     std::vector<QString> words;
     bool statementStart = true;
     for (const auto &token : originalTokens.tokens) {
-      if (token.kind == navidog::sql::TokenKind::Comment) continue;
+      if (token.kind == quesail::sql::TokenKind::Comment) continue;
       if (dialect == Dialect::SQLServer && source[token.begin] == '@') dynamicBatch = true;
-      if (token.kind == navidog::sql::TokenKind::Word) {
+      if (token.kind == quesail::sql::TokenKind::Word) {
         auto word = QString::fromUtf8(source.data() + token.begin, int(token.end - token.begin)).toUpper();
         dynamicBatch |= dialect == Dialect::SQLServer && word == "GO";
         if (statementStart) {
@@ -384,7 +384,7 @@ SqlCheckResult checkEditorSql(const QString &text, navidog::DatabaseKind kind,
           procedural = true;
         words.push_back({});
       }
-      statementStart = token.kind == navidog::sql::TokenKind::Symbol &&
+      statementStart = token.kind == quesail::sql::TokenKind::Symbol &&
                        source.compare(token.begin, token.end - token.begin, ";") == 0;
     }
     for (const auto &word : words)
@@ -409,7 +409,7 @@ SqlCheckResult checkEditorSql(const QString &text, navidog::DatabaseKind kind,
                                snapshot->database == database &&
                                snapshot->schema == schema && snapshot->usable();
     if (usesScriptContext()) {
-      navidog::MetadataCatalog catalog(snapshot);
+      quesail::MetadataCatalog catalog(snapshot);
       NameResolutionContext scope{database.toStdString(), schema.toStdString(), dialect, {}};
       scope.sqlServerScalarsComplete = dialect == Dialect::SQLServer;
       auto checked = checkSqlScript(dialect, source, options, usableCatalog ? &catalog : nullptr, std::move(scope));
@@ -436,7 +436,7 @@ SqlCheckResult checkEditorSql(const QString &text, navidog::DatabaseKind kind,
         snapshot->database == database && snapshot->schema == schema &&
         snapshot->usable()) {
       const auto compilerKind = dialect;
-      auto spans = navidog::sql::splitStatements(source, lexicalKind);
+      auto spans = quesail::sql::splitStatements(source, lexicalKind);
       bool safe = spans.size() <= 128;
       std::vector<bool> checkable;
       bool unknownContext = false;
@@ -447,11 +447,11 @@ SqlCheckResult checkEditorSql(const QString &text, navidog::DatabaseKind kind,
         }
         const auto part =
             std::string_view(source).substr(span.begin, span.end - span.begin);
-        auto lex = navidog::sql::lex(part, lexicalKind);
+        auto lex = quesail::sql::lex(part, lexicalKind);
         bool first = true;
         bool dml = false;
         for (const auto &token : lex.tokens)
-          if (token.kind == navidog::sql::TokenKind::Word) {
+          if (token.kind == quesail::sql::TokenKind::Word) {
             auto word = QString::fromUtf8(part.data() + token.begin,
                                           int(token.end - token.begin))
                             .toUpper();
@@ -480,7 +480,7 @@ SqlCheckResult checkEditorSql(const QString &text, navidog::DatabaseKind kind,
           unknownContext = true;
       }
       if (safe) {
-        navidog::MetadataCatalog catalog(snapshot);
+        quesail::MetadataCatalog catalog(snapshot);
         for (std::size_t i = 0; i < spans.size(); ++i) {
           if (!checkable[i])
             continue;
@@ -493,13 +493,13 @@ SqlCheckResult checkEditorSql(const QString &text, navidog::DatabaseKind kind,
           bool recovered = false;
           auto checked =
               compile(compilerKind,
-                      std::string(navidog::sql::statementSource(source, span,
+                      std::string(quesail::sql::statementSource(source, span,
                                                                lexicalKind)),
                       options, &catalog,
                       {database.toStdString(), schema.toStdString()});
           if (!checked->syntaxValid && mayRecover) {
             checked = compile(compilerKind,
-                              std::string(navidog::sql::statementSource(
+                              std::string(quesail::sql::statementSource(
                                   catalogSource, span, lexicalKind)),
                               options, &catalog,
                               {database.toStdString(), schema.toStdString()});
@@ -526,8 +526,8 @@ SqlCheckResult checkEditorSql(const QString &text, navidog::DatabaseKind kind,
             // into spurious missing-table errors for odd and name.
             if (recovered && diagnostic.code == DiagnosticCode::UnknownTable) {
               const auto nameToken = [](const auto &token) {
-                return token.kind == navidog::sql::TokenKind::Word ||
-                       token.kind == navidog::sql::TokenKind::Identifier;
+                return token.kind == quesail::sql::TokenKind::Word ||
+                       token.kind == quesail::sql::TokenKind::Identifier;
               };
               const bool begin = std::any_of(
                   originalTokens.tokens.begin(), originalTokens.tokens.end(),
@@ -698,10 +698,10 @@ SqlDiagnosticController::~SqlDiagnosticController() {
   if (cancel_)
     cancel_->store(true);
 }
-void SqlDiagnosticController::setContext(navidog::DatabaseKind kind,
+void SqlDiagnosticController::setContext(quesail::DatabaseKind kind,
                                          const QString &database,
                                          const QString &schema,
-                                         bool calciteExtensions, navidog::sql::compiler::ServerVersionOptions versions) {
+                                         bool calciteExtensions, quesail::sql::compiler::ServerVersionOptions versions) {
   const bool sameScope=kind_==kind && database_==database && schema_==schema &&
                        serverVersions_.iotdbTable == versions.iotdbTable &&
                        serverVersions_.queryEngine == versions.queryEngine;
@@ -724,7 +724,7 @@ void SqlDiagnosticController::setSuspended(bool suspended) {
   suspended_ = suspended;
   invalidate();
 }
-void SqlDiagnosticController::setQuerySafetyPolicy(const navidog::QuerySafetyPolicy& policy) {
+void SqlDiagnosticController::setQuerySafetyPolicy(const quesail::QuerySafetyPolicy& policy) {
   safety_ = policy;
   invalidate();
 }
@@ -738,21 +738,21 @@ void SqlDiagnosticController::invalidate() {
     return;
   }
   emit updated({{},
-                kind_ == navidog::DatabaseKind::Unknown ? "未选择检查方言"
+                kind_ == quesail::DatabaseKind::Unknown ? "未选择检查方言"
                                                        : "等待检查…"});
-  if (kind_ == navidog::DatabaseKind::Unknown)
+  if (kind_ == quesail::DatabaseKind::Unknown)
     timer_.stop();
   else
     timer_.start(350);
 }
 void SqlDiagnosticController::launch() {
-  if (suspended_ || running_ || kind_ == navidog::DatabaseKind::Unknown)
+  if (suspended_ || running_ || kind_ == quesail::DatabaseKind::Unknown)
     return;
   auto *task = new CheckTask;
   task->source = source_();
   task->kind = kind_;
   task->calciteExtensions=calciteExtensions_;
-  task->versions = navidog::compilerVersionsWithMetadata(serverVersions_, kind_, database_, snapshot_);
+  task->versions = quesail::compilerVersionsWithMetadata(serverVersions_, kind_, database_, snapshot_);
   task->database = database_;
   task->schema = schema_;
   task->revision = revision_;
@@ -765,7 +765,7 @@ void SqlDiagnosticController::launch() {
         running_ = false;
         if (revision == revision_)
           emit updated(result);
-        else if (!suspended_ && !timer_.isActive() && kind_ != navidog::DatabaseKind::Unknown)
+        else if (!suspended_ && !timer_.isActive() && kind_ != quesail::DatabaseKind::Unknown)
           timer_.start(0);
       },
       Qt::QueuedConnection);
@@ -779,14 +779,14 @@ void SqlDiagnosticController::launch() {
   }
 }
 void SqlDiagnosticController::setMetadataSnapshot(
-    navidog::MetadataSnapshotPtr snapshot) {
+    quesail::MetadataSnapshotPtr snapshot) {
   if (snapshot_ == snapshot)
     return;
   snapshot_ = std::move(snapshot);
   expiry_.stop();
   if (snapshot_ && snapshot_->usable())
     expiry_.start(int(std::max<qint64>(
-        1, snapshot_->refreshedMs + navidog::MetadataSnapshot::ttlMs -
+        1, snapshot_->refreshedMs + quesail::MetadataSnapshot::ttlMs -
                QDateTime::currentMSecsSinceEpoch())));
   invalidate();
 }

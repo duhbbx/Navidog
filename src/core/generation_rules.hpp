@@ -1,10 +1,10 @@
 #pragma once
-#include "navidog/data_generation.hpp"
+#include "quesail/data_generation.hpp"
 #include <limits>
 #include <optional>
 #include <random>
 
-namespace navidog::generation {
+namespace quesail::generation {
 using Random = std::mt19937_64;
 
 enum class Family { Integer, Decimal, Text, Date, Time, DateTime, Boolean, Binary, Enum, Other };

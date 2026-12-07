@@ -50,7 +50,7 @@ def native(sql):
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--compiler',type=Path,default=Path('build-grammar-audit/bin/navidog-sql'))
+    parser.add_argument('--compiler',type=Path,default=Path('build-grammar-audit/bin/quesail-sql'))
     parser.add_argument('--input',type=Path,default=Path('.cache/generated-sqlite-operators.jsonl'))
     parser.add_argument('--output',type=Path,default=Path('.cache/sqlite-operator-roundtrip.jsonl'))
     args=parser.parse_args()
@@ -60,7 +60,7 @@ def main():
     allowed={row['sql_sha256']:row for row in generator.sqlite_operator_cases()}
     input_bytes=args.input.read_bytes()
     rows=list(map(json.loads,input_bytes.decode().splitlines()))
-    if not rows or any(row.get('generator')!='navidog-independent-sqlite-operators-v1' or
+    if not rows or any(row.get('generator')!='quesail-independent-sqlite-operators-v1' or
                       row.get('dialect')!='sqlite' or
                       allowed.get(row.get('sql_sha256'),{}).get('sql')!=row.get('sql') for row in rows):
         parser.error('only exact locally authored SQLite operator cases are accepted')
@@ -71,7 +71,7 @@ def main():
     args.output.parent.mkdir(parents=True,exist_ok=True)
     counts=Counter()
     with tempfile.TemporaryDirectory(prefix='nvg-sqlite-compiler-',dir=args.output.parent) as directory, args.output.open('w') as output:
-        compiler=Path(directory)/'navidog-sql'
+        compiler=Path(directory)/'quesail-sql'
         shutil.copy2(args.compiler.resolve(),compiler)
         compiler_sha=hashlib.sha256(compiler.read_bytes()).hexdigest()
         for index,row in enumerate(rows):

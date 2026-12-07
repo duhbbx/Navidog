@@ -1,9 +1,9 @@
-#include "navidog/analytical_jdbc.hpp"
-#include "navidog/database_tools.hpp"
-#include "navidog/mysql_event_design.hpp"
-#include "navidog/sql/compiler/compiler.hpp"
-#include "navidog/source_design.hpp"
-#include "navidog/tablespaces.hpp"
+#include "quesail/analytical_jdbc.hpp"
+#include "quesail/database_tools.hpp"
+#include "quesail/mysql_event_design.hpp"
+#include "quesail/sql/compiler/compiler.hpp"
+#include "quesail/source_design.hpp"
+#include "quesail/tablespaces.hpp"
 #include "table_design_internal.hpp"
 
 #include <algorithm>
@@ -11,7 +11,7 @@
 #include <QRegularExpression>
 #include <QSaveFile>
 
-namespace navidog {
+namespace quesail {
 namespace {
 constexpr auto kind=DatabaseKind::GBase8a;
 using design::fail;
@@ -57,7 +57,7 @@ void writeSql(QIODevice& output,QString sql,bool compound=false) {
         write(output,bytes+";\n\n");
         return;
     }
-    QByteArray delimiter="__NAVIDOG_GBASE_END__";
+    QByteArray delimiter="__QUESAIL_GBASE_END__";
     while (bytes.contains(delimiter)) delimiter+='_';
     write(output,"DELIMITER "+delimiter+'\n'+bytes+'\n'+delimiter+"\nDELIMITER ;\n\n");
 }
@@ -157,7 +157,7 @@ void emitRoutines(Database& db,const ConnectionProfile& profile,const CatalogNod
             fail("GBase 8a 例程的 SQL 模式不可恢复："+routine.object);
         writeSql(output,"SET SESSION sql_mode='"+source.sqlMode+"'");
         writeSql(output,source.sql,true);
-        writeSql(output,"SET SESSION sql_mode=@navidog_sql_mode");
+        writeSql(output,"SET SESSION sql_mode=@quesail_sql_mode");
     }
 }
 
@@ -171,8 +171,8 @@ void emitEvents(Database& db,const ConnectionProfile& profile,QIODevice& output,
         const auto statements=gbaseEventRestoreSql(source);
         for (qsizetype i=0;i<statements.size();++i)
             writeSql(output,statements[i],i==statements.size()-1);
-        writeSql(output,"SET SESSION sql_mode=@navidog_sql_mode");
-        writeSql(output,"SET SESSION time_zone=@navidog_time_zone");
+        writeSql(output,"SET SESSION sql_mode=@quesail_sql_mode");
+        writeSql(output,"SET SESSION time_zone=@quesail_time_zone");
     }
 }
 } // namespace
@@ -191,10 +191,10 @@ void writeGbaseStructure(Database& db,const ConnectionProfile& profile,const Cat
     const auto mode=read(db,"SELECT @@SESSION.sql_mode",task,1).rows.value(0).value(0).toString();
     if (!QRegularExpression(R"(^[A-Za-z0-9_, ]{0,1024}$)").match(mode).hasMatch())
         fail("无法恢复 GBase 8a 数据库的 SQL 模式。");
-    writeSql(output,"SET @navidog_original_sql_mode=@@SESSION.sql_mode");
-    writeSql(output,"SET @navidog_time_zone=@@SESSION.time_zone");
-    writeSql(output,"SET @navidog_sql_mode='"+mode+"'");
-    writeSql(output,"SET SESSION sql_mode=@navidog_sql_mode");
+    writeSql(output,"SET @quesail_original_sql_mode=@@SESSION.sql_mode");
+    writeSql(output,"SET @quesail_time_zone=@@SESSION.time_zone");
+    writeSql(output,"SET @quesail_sql_mode='"+mode+"'");
+    writeSql(output,"SET SESSION sql_mode=@quesail_sql_mode");
     writeSql(output,showCreate(db,"DATABASE",database,task));
     writeSql(output,"USE "+database);
     tablespaces(db,profile,node,output,task);
@@ -215,7 +215,7 @@ void writeGbaseStructure(Database& db,const ConnectionProfile& profile,const Cat
     emitViews(output,node.database,std::move(views),task);
     emitRoutines(db,profile,node,"PROCEDURE",output,task);
     emitEvents(db,profile,output,task);
-    writeSql(output,"SET SESSION sql_mode=@navidog_original_sql_mode");
+    writeSql(output,"SET SESSION sql_mode=@quesail_original_sql_mode");
 }
 
 QString exportGbaseStructure(const ConnectionProfile& profile,const CatalogNode& node,
@@ -236,4 +236,4 @@ QString exportGbaseStructure(const ConnectionProfile& profile,const CatalogNode&
         return QString::fromUtf8(error.what());
     }
 }
-} // namespace navidog
+} // namespace quesail

@@ -3,7 +3,7 @@
 #include <array>
 #include <charconv>
 
-namespace navidog::sql::compiler {
+namespace quesail::sql::compiler {
 bool YashanParser::tableLayout(DdlSyntax &ddl, bool altering) {
   if (ddl.object != ObjectKind::Table) return false;
   const bool creation = !altering && (at("ORGANIZATION") || (at("ORDER") && at("BY", 1)));
@@ -174,4 +174,4 @@ bool KwDbParser::customTableOption(DdlSyntax &ddl) {
   table.origin = {begin, previous().range.end};
   return true;
 }
-} // namespace navidog::sql::compiler
+} // namespace quesail::sql::compiler

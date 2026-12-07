@@ -1,8 +1,8 @@
 #pragma once
 
-#include "navidog/sql/compiler/compiler.hpp"
+#include "quesail/sql/compiler/compiler.hpp"
 
-namespace navidog::sql::compiler {
+namespace quesail::sql::compiler {
 std::shared_ptr<const TableDefinition> oracleIteratorDeclaredRecord(const NameResolutionContext &,
     const BasicTypeSpec<std::vector<std::string>> &);
 std::vector<Diagnostic> oracleIteratorLiteralDiagnostics(const ModelExpression &, std::size_t binds,

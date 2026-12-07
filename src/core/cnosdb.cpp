@@ -1,5 +1,5 @@
-#include "navidog/cnosdb.hpp"
-#include "navidog/result_export.hpp"
+#include "quesail/cnosdb.hpp"
+#include "quesail/result_export.hpp"
 #include "table_design_internal.hpp"
 
 #include <QRegularExpression>
@@ -9,7 +9,7 @@
 #include <cmath>
 #include <stdexcept>
 
-namespace navidog {
+namespace quesail {
 namespace {
 constexpr auto driver=DatabaseKind::CnosDb;
 using design::fail;
@@ -518,7 +518,7 @@ QString exportCnosDbSql(const ConnectionProfile& profile,const CatalogNode& scop
         auto db=connectDatabase(connection);
         QSaveFile output(path);
         if (!output.open(QIODevice::WriteOnly)) fail(output.errorString());
-        writeBytes(output,"-- Navidog CnosDB SQL export\n\n",task);
+        writeBytes(output,"-- Quesail CnosDB SQL export\n\n",task);
         QVector<CatalogNode> tables{scope};
         if (scope.kind=="database") {
             const auto metadata=read(*db,"SELECT ttl, precision FROM information_schema.databases"+
@@ -568,4 +568,4 @@ QString exportCnosDbSql(const ConnectionProfile& profile,const CatalogNode& scop
     }
 }
 
-} // namespace navidog
+} // namespace quesail

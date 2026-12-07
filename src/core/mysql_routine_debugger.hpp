@@ -1,8 +1,8 @@
 #pragma once
 
-#include "navidog/debugger.hpp"
+#include "quesail/debugger.hpp"
 
-namespace navidog {
+namespace quesail {
 
 // Executes an instrumented copy only on the explicitly selected test
 // connection.
@@ -22,4 +22,4 @@ class MySqlRoutineDebugger {
     struct Impl;
     std::unique_ptr<Impl> impl_;
 };
-} // namespace navidog
+} // namespace quesail

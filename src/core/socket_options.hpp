@@ -8,7 +8,7 @@
 #include <netinet/in.h>
 #include <netinet/tcp.h>
 #endif
-namespace navidog {
+namespace quesail {
 template<class Socket> void abortSocket(Socket socket){
 #ifdef Q_OS_WIN
     shutdown(socket,SD_BOTH);

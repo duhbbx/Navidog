@@ -1,4 +1,4 @@
-# Navidog 0.53.10
+# Quesail 0.53.10
 
 - `ORDER BY` 提示当前查询的输出别名。集合查询末尾的排序按集合输出列补全。PostgreSQL、MySQL 系列和 SQLite 的 `GROUP BY` 可提示已绑定直接列的别名。已重名的别名和聚合表达式的分组别名会被过滤。
 - 在 `INSERT` 列清单、单表 `UPDATE SET` 和 `JOIN USING` 中，输入指定括号或逗号可触发字段补全。普通表达式和函数参数输入保留原来的触发方式。

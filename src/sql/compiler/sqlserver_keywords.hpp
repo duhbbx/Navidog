@@ -3,7 +3,7 @@
 #include <array>
 #include <string_view>
 
-namespace navidog::sql::compiler {
+namespace quesail::sql::compiler {
 // Keyword spellings/classification independently reviewed against ScriptDOM TSql160.
 // The documented SQL Server/Synapse list has five ordinary-name native-profile exceptions;
 // see tests/sql/corpus/sqlserver-keyword-probes.json and sql-grammar-corpus.md.
@@ -48,4 +48,4 @@ static_assert(sqlServerKeywordsSorted(),"SQL Server keyword data must be sorted 
 inline bool sqlServerReservedWord(std::string_view word) {
   return std::binary_search(sqlServerReservedWords.begin(),sqlServerReservedWords.end(),word);
 }
-} // namespace navidog::sql::compiler
+} // namespace quesail::sql::compiler

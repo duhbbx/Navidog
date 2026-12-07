@@ -1,8 +1,8 @@
 #pragma once
-#include "navidog/sql/compiler/compiler.hpp"
+#include "quesail/sql/compiler/compiler.hpp"
 #include <array>
 
-namespace navidog::sql::compiler {
+namespace quesail::sql::compiler {
 struct SqlServerSetSpelling {
   SqlServerSetOption option;
   std::string_view name;
@@ -38,4 +38,4 @@ inline constexpr std::array sqlServerSetSpellings{
 const SqlServerSetSpelling *sqlServerSetSpelling(SqlServerSetOption);
 const SqlServerSetSpelling *sqlServerSetSpelling(std::string_view word, bool statistics);
 std::optional<bool> sqlServerSessionChange(const SqlServerSet &, SqlServerSetOption);
-} // namespace navidog::sql::compiler
+} // namespace quesail::sql::compiler

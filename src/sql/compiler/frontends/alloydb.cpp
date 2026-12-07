@@ -5,7 +5,7 @@
 #include <cstdlib>
 #include <set>
 
-namespace navidog::sql::compiler {
+namespace quesail::sql::compiler {
 namespace {
 
 std::optional<std::uint64_t> indexInteger(std::string_view text) {
@@ -164,4 +164,4 @@ void validateAlloyDbIndex(Compilation &c, ModelStatement &statement) {
     report(statement.origin, "AlloyDB ScaNN optimization requires MODE='AUTO'");
 }
 
-} // namespace navidog::sql::compiler
+} // namespace quesail::sql::compiler

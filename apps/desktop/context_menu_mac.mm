@@ -15,7 +15,7 @@
 - (void)choose:(NSMenuItem*)sender { selected=[sender tag]; }
 @end
 
-namespace navidog::ui {
+namespace quesail::ui {
 namespace {
 NSString* text(const QString& value) {return [NSString stringWithUTF8String:value.toUtf8().constData()];}
 void shortcut(NSMenuItem* item,const QKeySequence& sequence) {

@@ -1,8 +1,8 @@
-#include "navidog/sql/compiler/formatter.hpp"
+#include "quesail/sql/compiler/formatter.hpp"
 #include <sstream>
 #include <stdexcept>
 #include <unordered_set>
-namespace navidog::sql::compiler {
+namespace quesail::sql::compiler {
 namespace {
 std::string trim(std::string_view value) {
   const auto first = value.find_first_not_of(" \t\r");
@@ -217,7 +217,7 @@ FormatStyle parseFormatStyle(std::string_view config, FormatStyle style) {
 }
 std::string dumpFormatStyle(const FormatStyle &s) {
   std::ostringstream out;
-  out << "# Navidog SQL format style; flat Key: Value "
+  out << "# Quesail SQL format style; flat Key: Value "
          "configuration\nBasedOnStyle: Readable\n";
 #define WRITE(name, field) out << name << ": " << s.field << '\n';
   WRITE("IndentWidth", indentWidth)
@@ -272,4 +272,4 @@ std::string dumpFormatStyle(const FormatStyle &s) {
       << '\n';
   return out.str();
 }
-} // namespace navidog::sql::compiler
+} // namespace quesail::sql::compiler

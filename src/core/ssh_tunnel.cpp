@@ -1,4 +1,5 @@
-#include "navidog/ssh_session.hpp"
+#include "quesail/brand_compatibility.hpp"
+#include "quesail/ssh_session.hpp"
 #include "../drivers/sqlite_ssh_protocol.hpp"
 #include <QDeadlineTimer>
 #include <utility>
@@ -26,7 +27,7 @@
 #ifdef Q_OS_MACOS
 #include <Security/Security.h>
 #endif
-#ifdef NAVIDOG_HAS_SSH
+#ifdef QUESAIL_HAS_SSH
 #ifdef Q_OS_WIN
 #include <winsock2.h>
 #include <ws2tcpip.h>
@@ -43,7 +44,7 @@
 #include <libssh2.h>
 #include <libssh2_sftp.h>
 #endif
-namespace navidog {
+namespace quesail {
 SshHostKeyError::SshHostKeyError(QString key,QString hash,bool changed):std::runtime_error(changed?"SSH 主机密钥与已保存的密钥不一致，请核实服务器身份":"SSH 主机密钥尚未信任，请核对指纹"),publicKey(std::move(key)),fingerprint(std::move(hash)),mismatch(changed){}
 namespace {
 [[noreturn]] void fail(const QString& error){throw std::runtime_error(error.toStdString());}
@@ -81,12 +82,18 @@ QString keychainEntry(const QString &privateKey) {
 }
 
 #ifdef Q_OS_MACOS
-CFMutableDictionaryRef keychainQuery(const QString &fingerprint) {
+CFMutableDictionaryRef keychainQuery(const QString &fingerprint, bool previous = false) {
     auto query = CFDictionaryCreateMutable(kCFAllocatorDefault, 0, &kCFTypeDictionaryKeyCallBacks,
                                            &kCFTypeDictionaryValueCallBacks);
     const auto account = fingerprint.toCFString();
     CFDictionarySetValue(query, kSecClass, kSecClassGenericPassword);
-    CFDictionarySetValue(query, kSecAttrService, CFSTR("Navidog SSH key passphrase"));
+    if (previous) {
+        const auto service = (quesail::previousProductName() + " SSH key passphrase").toCFString();
+        CFDictionarySetValue(query, kSecAttrService, service);
+        CFRelease(service);
+    } else {
+        CFDictionarySetValue(query, kSecAttrService, CFSTR("Quesail SSH key passphrase"));
+    }
     CFDictionarySetValue(query, kSecAttrAccount, account);
     CFRelease(account);
     return query;
@@ -97,11 +104,16 @@ QByteArray sshKeychainPassphrase(const QString &privateKey) {
 #ifdef Q_OS_MACOS
     const auto fingerprint = keychainEntry(privateKey);
     if (fingerprint.isEmpty() || !QSettings().value("ssh/keychain/" + fingerprint).toBool()) return {};
-    auto query = keychainQuery(fingerprint);
-    CFDictionarySetValue(query, kSecReturnData, kCFBooleanTrue);
     CFTypeRef value = nullptr;
-    const auto status = SecItemCopyMatching(query, &value);
-    CFRelease(query);
+    const auto lookup = [&](bool previous) {
+        auto query = keychainQuery(fingerprint, previous);
+        CFDictionarySetValue(query, kSecReturnData, kCFBooleanTrue);
+        const auto status = SecItemCopyMatching(query, &value);
+        CFRelease(query);
+        return status;
+    };
+    auto status = lookup(false);
+    if (status == errSecItemNotFound) status = lookup(true);
     if (status != errSecSuccess) fail("无法读取钥匙串中的私钥密码。请在密钥管理中重新保存或清除。");
     const auto result = QByteArray::fromCFData(static_cast<CFDataRef>(value));
     CFRelease(value);
@@ -131,7 +143,12 @@ void setSshKeychainPassphrase(const QString &privateKey, const QString &passphra
     OSStatus status;
     if (passphrase.isEmpty()) {
         status = SecItemDelete(query);
-        if (status == errSecItemNotFound) status = errSecSuccess;
+        if (status == errSecSuccess || status == errSecItemNotFound) {
+            const auto previous = keychainQuery(fingerprint, true);
+            status = SecItemDelete(previous);
+            CFRelease(previous);
+            if (status == errSecItemNotFound) status = errSecSuccess;
+        }
     } else {
         auto secret = passphrase.toUtf8();
         const auto data = secret.toCFData();
@@ -159,7 +176,7 @@ void setSshKeychainPassphrase(const QString &privateKey, const QString &passphra
 }
 
 namespace {
-#ifdef NAVIDOG_HAS_SSH
+#ifdef QUESAIL_HAS_SSH
 using Socket=libssh2_socket_t;
 #ifdef Q_OS_WIN
 constexpr Socket invalid=INVALID_SOCKET;
@@ -625,7 +642,7 @@ public:
         if (contents.size() > 2 * 1024 * 1024) fail("只能保存不超过 2 MiB 的远程文件");
         const auto destination = pathBytes(remote);
         const auto temporary = remote.left(remote.lastIndexOf('/') + 1) +
-            ".navidog-edit-" + QUuid::createUuid().toString(QUuid::Id128);
+            ".quesail-edit-" + QUuid::createUuid().toString(QUuid::Id128);
         const auto temporaryBytes = pathBytes(temporary);
         const auto before = attributes(destination);
         if (bool(before) != bool(expected))
@@ -710,7 +727,7 @@ public:
         }
         auto updated = before ? before->content : QByteArray{};
         if (!updated.isEmpty() && !updated.endsWith('\n')) updated.append('\n');
-        updated += fields[0] + ' ' + fields[1] + " Navidog\n";
+        updated += fields[0] + ' ' + fields[1] + " Quesail\n";
         if (saveFile(path, updated, before, nullptr)) fail("authorized_keys 已被其他会话修改。请检查后重试。");
         return true;
     }
@@ -742,8 +759,8 @@ public:
         if (resuming && (id.size() != 36 || QUuid(id).isNull() || QUuid(id).toString(QUuid::WithoutBraces) != id))
             fail("SFTP 续传记录无效");
         if (!resuming) id = QUuid::createUuid().toString(QUuid::WithoutBraces);
-        const auto localPart = QFileInfo(local).absoluteDir().filePath(".navidog-download-" + id);
-        const auto remotePart = remote.left(remote.lastIndexOf('/') + 1) + ".navidog-upload-" + id;
+        const auto localPart = QFileInfo(local).absoluteDir().filePath(".quesail-download-" + id);
+        const auto remotePart = remote.left(remote.lastIndexOf('/') + 1) + ".quesail-upload-" + id;
         const auto remotePartBytes = pathBytes(remotePart);
         const auto remoteBytes = pathBytes(remote);
         const auto localBefore = localVersion(local);
@@ -851,7 +868,7 @@ public:
         if ((attrs.flags & LIBSSH2_SFTP_ATTR_PERMISSIONS) && !LIBSSH2_SFTP_S_ISREG(attrs.permissions))
             fail("请选择常规文件下载");
         if (QFileInfo(local).isSymLink()) fail("下载目标是符号链接");
-        QTemporaryFile temporary(QFileInfo(local).absoluteDir().filePath(".navidog-download-XXXXXX"));
+        QTemporaryFile temporary(QFileInfo(local).absoluteDir().filePath(".quesail-download-XXXXXX"));
         QSaveFile replacement(local);
         QFileDevice &target = overwrite ? static_cast<QFileDevice&>(replacement) : static_cast<QFileDevice&>(temporary);
         const bool opened = overwrite ? replacement.open(QIODevice::WriteOnly) : temporary.open();
@@ -883,7 +900,7 @@ public:
         if (!QFileInfo(source).isFile()) fail("请选择要上传的本地文件");
         if (!source.open(QIODevice::ReadOnly)) fail(source.errorString());
         const auto temporary = remote.left(remote.lastIndexOf('/') + 1) +
-            ".navidog-upload-" + QUuid::createUuid().toString(QUuid::Id128);
+            ".quesail-upload-" + QUuid::createUuid().toString(QUuid::Id128);
         const auto temporaryBytes = pathBytes(temporary);
         checkCancelled(cancel);
         auto target = openFile(temporaryBytes, LIBSSH2_FXF_WRITE | LIBSSH2_FXF_CREAT | LIBSSH2_FXF_EXCL);
@@ -955,8 +972,11 @@ public:
         try {
             startSsh(p,socket_.value,session_);
             channel_=libssh2_channel_open_session(session_);
-            if (!channel_ || libssh2_channel_exec(channel_,sqlite_worker::command))
-                fail("无法在远端启动 navidog-sqlite-worker");
+            const auto previous = previousProductName().toLower().toLatin1() + "-sqlite-worker";
+            const auto worker = QByteArray("if command -v quesail-sqlite-worker >/dev/null 2>&1; then exec ") +
+                sqlite_worker::command + "; else exec " + previous + " --stdio-v1; fi";
+            if (!channel_ || libssh2_channel_exec(channel_, worker.constData()))
+                fail("无法在远端启动 quesail-sqlite-worker");
             libssh2_channel_handle_extended_data2(channel_,LIBSSH2_CHANNEL_EXTENDED_DATA_IGNORE);
             libssh2_session_set_blocking(session_,0);
         } catch (...) {
@@ -1157,14 +1177,14 @@ void JumpRoute::connect(const ConnectionProfile &profile, Socket &socket, LIBSSH
 #endif
 }
 bool sshAvailable(){
-#ifdef NAVIDOG_HAS_SSH
+#ifdef QUESAIL_HAS_SSH
     return true;
 #else
     return false;
 #endif
 }
 std::unique_ptr<SshTunnel> openSshTunnel(const ConnectionProfile& p, int localPort){
-#ifdef NAVIDOG_HAS_SSH
+#ifdef QUESAIL_HAS_SSH
     if (localPort < 0 || localPort > 65535 || p.host.isEmpty() || p.host.contains(QChar(0)) ||
         p.port < 1 || p.port > 65535) fail("端口转发地址无效");
     return std::make_unique<Tunnel>(p, localPort);
@@ -1174,7 +1194,7 @@ std::unique_ptr<SshTunnel> openSshTunnel(const ConnectionProfile& p, int localPo
 }
 std::unique_ptr<SshSession> openSshSession(const ConnectionProfile &profile, const Cancellation &cancel,
                                            const std::function<void(int)> &connecting) {
-#ifdef NAVIDOG_HAS_SSH
+#ifdef QUESAIL_HAS_SSH
     validateConnectionOptions(profile);
     return std::make_unique<Session>(profile,cancel,connecting);
 #else
@@ -1183,7 +1203,7 @@ std::unique_ptr<SshSession> openSshSession(const ConnectionProfile &profile, con
 #endif
 }
 std::unique_ptr<SshWorkerChannel> openSshSqliteWorker(const ConnectionProfile &p) {
-#ifdef NAVIDOG_HAS_SSH
+#ifdef QUESAIL_HAS_SSH
     return std::make_unique<WorkerChannel>(p);
 #else
     Q_UNUSED(p);

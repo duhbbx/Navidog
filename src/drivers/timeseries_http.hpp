@@ -1,7 +1,7 @@
 #pragma once
-#include "navidog/types.hpp"
+#include "quesail/types.hpp"
 
-namespace navidog::native {
+namespace quesail::native {
 struct TimeSeriesHttpQuery {
     QByteArray target;
     QByteArray body;

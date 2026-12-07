@@ -1,10 +1,10 @@
 #include "ignite2_objects.hpp"
 #include "jdbc_catalog.hpp"
-#include "navidog/data_edit.hpp"
-#include "navidog/database_tools.hpp"
-#include "navidog/result_export.hpp"
-#include "navidog/sql/compiler/compiler.hpp"
-#include "navidog/table_actions.hpp"
+#include "quesail/data_edit.hpp"
+#include "quesail/database_tools.hpp"
+#include "quesail/result_export.hpp"
+#include "quesail/sql/compiler/compiler.hpp"
+#include "quesail/table_actions.hpp"
 #include "table_design_internal.hpp"
 #include <QCryptographicHash>
 #include <QDataStream>
@@ -14,7 +14,7 @@
 #include <algorithm>
 #include <QUuid>
 
-namespace navidog {
+namespace quesail {
 namespace {
 using design::fail;
 constexpr auto kind=DatabaseKind::Ignite2;

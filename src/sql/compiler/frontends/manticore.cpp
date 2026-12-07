@@ -1,7 +1,7 @@
 #include "frontends.hpp"
 #include <algorithm>
 
-namespace navidog::sql::compiler {
+namespace quesail::sql::compiler {
 namespace {
 bool tableOption(std::string_view key) {
   constexpr std::string_view options[]{
@@ -165,4 +165,4 @@ void validateManticore(Compilation &c) {
                "Manticore MATCH must be a WHERE conjunct");
   }
 }
-} // namespace navidog::sql::compiler
+} // namespace quesail::sql::compiler

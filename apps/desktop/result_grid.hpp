@@ -5,7 +5,7 @@
 class QMenu;
 class QModelIndex;
 class QTableView;
-namespace navidog::ui {
+namespace quesail::ui {
 class ObjectGrid;
 // Read-only query grids share native cell inspection, menus and bounded copy.
 void configureResultGrid(ObjectGrid*, std::function<void(QMenu&, const QModelIndex&)> = {});

@@ -1,9 +1,9 @@
 #include "rabbitmq_stomp.hpp"
-#include "navidog/artemis_commands.hpp"
+#include "quesail/artemis_commands.hpp"
 
 #include "collector.hpp"
 
-#ifdef NAVIDOG_HAS_RABBITMQ_STOMP
+#ifdef QUESAIL_HAS_RABBITMQ_STOMP
 #include <QEventLoop>
 #include <QNetworkProxy>
 #include <QTimer>
@@ -11,10 +11,10 @@
 #include <QWebSocketHandshakeOptions>
 #endif
 
-namespace navidog {
+namespace quesail {
 
 bool artemisSubscriptionAvailable() {
-#ifdef NAVIDOG_HAS_RABBITMQ_STOMP
+#ifdef QUESAIL_HAS_RABBITMQ_STOMP
     return true;
 #else
     return false;
@@ -25,7 +25,7 @@ namespace native {
 
 QueryResult artemisSubscribe(HttpJsonTransport& transport,const ConnectionProfile& profile,
                              const ArtemisCommand& command,QueryLimits limits,int timeoutMs,const Cancellation& cancel) {
-#ifndef NAVIDOG_HAS_RABBITMQ_STOMP
+#ifndef QUESAIL_HAS_RABBITMQ_STOMP
     Q_UNUSED(transport);
     Q_UNUSED(profile);
     Q_UNUSED(command);
@@ -96,14 +96,14 @@ QueryResult artemisSubscribe(HttpJsonTransport& transport,const ConnectionProfil
                 if (frame->command=="ERROR") fail("Artemis 拒绝订阅，请检查组播地址和权限。");
                 if (!connected && frame->command=="CONNECTED" && headers.value("version")=="1.2") {
                     connected=true;
-                    QByteArray subscribe="SUBSCRIBE\nid:navidog\nreceipt:subscribe\nsubscription-type:MULTICAST"
+                    QByteArray subscribe="SUBSCRIBE\nid:quesail\nreceipt:subscribe\nsubscription-type:MULTICAST"
                         "\nack:client-individual\nconsumer-window-size:0\ndestination:"+escapeStompHeader(command.address.toUtf8());
                     if (!command.filter.isEmpty()) subscribe+="\nselector:"+escapeStompHeader(command.filter.toUtf8());
                     send(subscribe+"\n\n");
                 } else if (connected && frame->command=="RECEIPT" && headers.value("receipt-id")=="subscribe") {
                     if (!subscribed) deadline.start(command.seconds*1000);
                     subscribed=true;
-                } else if (connected && frame->command=="MESSAGE" && headers.value("subscription")=="navidog") {
+                } else if (connected && frame->command=="MESSAGE" && headers.value("subscription")=="quesail") {
                     if (!subscribed) deadline.start(command.seconds*1000);
                     subscribed=true;
                     if (headers.value("destination")!=command.address.toUtf8() || headers.value("ack").isEmpty())

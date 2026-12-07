@@ -1,10 +1,10 @@
-#include "navidog/query_snippets.hpp"
-#include "navidog/query_parameters.hpp"
-#include "navidog/node_actions.hpp"
-#include "navidog/query_safety.hpp"
+#include "quesail/query_snippets.hpp"
+#include "quesail/query_parameters.hpp"
+#include "quesail/node_actions.hpp"
+#include "quesail/query_safety.hpp"
 #include <QtTest>
 #include <QTemporaryDir>
-using namespace navidog;
+using namespace quesail;
 class QuerySnippetTests : public QObject {
     Q_OBJECT
     static QuerySnippet snippet(QString id,QString name,QString sql,QString group = {}) {

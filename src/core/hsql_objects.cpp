@@ -1,10 +1,10 @@
 #include "hsql_objects.hpp"
-#include "navidog/database_tools.hpp"
+#include "quesail/database_tools.hpp"
 #include "table_design_internal.hpp"
 #include <algorithm>
 #include <stdexcept>
 
-namespace navidog {
+namespace quesail {
 namespace {
 [[noreturn]] void fail(const QString& message) {
     throw std::runtime_error(message.toStdString());

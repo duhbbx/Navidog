@@ -1,6 +1,6 @@
 #include "frontends.hpp"
 
-namespace navidog::sql::compiler {
+namespace quesail::sql::compiler {
 
 std::optional<Statement> Db2zParser::dialectStatement() {
   if (!(at("CREATE") || at("ALTER") || at("DROP")) ||
@@ -131,4 +131,4 @@ Db2zStorageGroupOptions Db2zParser::stogroupOptions(bool create) {
   return options;
 }
 
-} // namespace navidog::sql::compiler
+} // namespace quesail::sql::compiler

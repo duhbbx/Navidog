@@ -4,7 +4,7 @@
 #include <numeric>
 #include <set>
 
-namespace navidog::sql::compiler {
+namespace quesail::sql::compiler {
 namespace {
 
 Diagnostic invalid(SourceRange range, std::string message) {
@@ -230,4 +230,4 @@ std::optional<Diagnostic> Db2zScriptStorage::observeStorageGroup(
   return {};
 }
 
-} // namespace navidog::sql::compiler
+} // namespace quesail::sql::compiler

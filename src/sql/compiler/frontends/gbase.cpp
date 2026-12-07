@@ -1,7 +1,7 @@
 #include "frontends.hpp"
 #include <set>
 
-namespace navidog::sql::compiler {
+namespace quesail::sql::compiler {
 bool GBase8aParser::customTableOption(DdlSyntax &ddl) {
   if (ddl.object != ObjectKind::Table || !(at("DISTRIBUTED") || at("REPLICATED"))) return false;
   if (ddl.mppLayout) fail("duplicate GBase 8a distribution");
@@ -155,4 +155,4 @@ void validateGBase8sLayouts(Compilation &c) {
     }
   }
 }
-} // namespace navidog::sql::compiler
+} // namespace quesail::sql::compiler

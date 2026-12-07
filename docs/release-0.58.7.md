@@ -1,4 +1,4 @@
-# Navidog 0.58.7
+# Quesail 0.58.7
 
 - Edit mutable Apache Phoenix tables and eligible query results in Omid transactions. Batch changes verify the current row key and original values before applying UPSERT or DELETE.
 - Generate test records, copy tables and indexes using native DDL, and export table data or Schema structures as SQL.

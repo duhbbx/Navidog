@@ -26,21 +26,21 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - name: Create fresh output directories
         run: |
-          output="$(mktemp -d "$RUNNER_TEMP/navidog-vendor.XXXXXX")"
-          echo "NAVIDOG_BUILD_DIR=$output/build" >> "$GITHUB_ENV"
-          echo "NAVIDOG_PACKAGE_DIR=$output/packages" >> "$GITHUB_ENV"
+          output="$(mktemp -d "$RUNNER_TEMP/quesail-vendor.XXXXXX")"
+          echo "QUESAIL_BUILD_DIR=$output/build" >> "$GITHUB_ENV"
+          echo "QUESAIL_PACKAGE_DIR=$output/packages" >> "$GITHUB_ENV"
       - name: Build and test desktop application
         env:
           TARGET: ${{ inputs.target }}
-          NAVIDOG_RELEASE_BUILD: ${{ inputs.release }}
+          QUESAIL_RELEASE_BUILD: ${{ inputs.release }}
         run: ./scripts/build-linux.sh "$TARGET"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: Navidog-${{ inputs.release && 'vendor-' || '' }}${{ inputs.target }}-${{ runner.arch }}
+          name: Quesail-${{ inputs.release && 'vendor-' || '' }}${{ inputs.target }}-${{ runner.arch }}
           path: |
-            ${{ env.NAVIDOG_PACKAGE_DIR }}/*.tar.gz
-            ${{ env.NAVIDOG_PACKAGE_DIR }}/*.deb
-            ${{ env.NAVIDOG_PACKAGE_DIR }}/*.rpm
+            ${{ env.QUESAIL_PACKAGE_DIR }}/*.tar.gz
+            ${{ env.QUESAIL_PACKAGE_DIR }}/*.deb
+            ${{ env.QUESAIL_PACKAGE_DIR }}/*.rpm
           if-no-files-found: error
 
   harmonyos:
@@ -52,13 +52,13 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - name: Create fresh output directories
         run: |
-          output="$(mktemp -d "$RUNNER_TEMP/navidog-vendor.XXXXXX")"
-          echo "NAVIDOG_BUILD_DIR=$output/build" >> "$GITHUB_ENV"
-          echo "NAVIDOG_PACKAGE_DIR=$output/packages" >> "$GITHUB_ENV"
+          output="$(mktemp -d "$RUNNER_TEMP/quesail-vendor.XXXXXX")"
+          echo "QUESAIL_BUILD_DIR=$output/build" >> "$GITHUB_ENV"
+          echo "QUESAIL_PACKAGE_DIR=$output/packages" >> "$GITHUB_ENV"
       - name: Build HarmonyOS package
         env:
           TARGET: ${{ inputs.target }}
-          NAVIDOG_RELEASE_BUILD: ${{ inputs.release }}
+          QUESAIL_RELEASE_BUILD: ${{ inputs.release }}
         run: |
           if [[ "$TARGET" == harmonyos ]]; then
             ./scripts/build-harmonyos.sh --gui
@@ -67,8 +67,8 @@ jobs:
           fi
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: Navidog-${{ inputs.release && 'vendor-' || '' }}${{ inputs.target }}-arm64-v8a
+          name: Quesail-${{ inputs.release && 'vendor-' || '' }}${{ inputs.target }}-arm64-v8a
           path: |
-            ${{ env.NAVIDOG_PACKAGE_DIR }}/*.hap
-            ${{ env.NAVIDOG_PACKAGE_DIR }}/*.tar.gz
+            ${{ env.QUESAIL_PACKAGE_DIR }}/*.hap
+            ${{ env.QUESAIL_PACKAGE_DIR }}/*.tar.gz
           if-no-files-found: error

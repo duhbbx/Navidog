@@ -1,7 +1,7 @@
-#include "navidog/native_wire_profiles.hpp"
+#include "quesail/native_wire_profiles.hpp"
 #include <algorithm>
 
-namespace navidog {
+namespace quesail {
 namespace {
 using K = DatabaseKind;
 const QVector<NativeWireProfile> profiles{

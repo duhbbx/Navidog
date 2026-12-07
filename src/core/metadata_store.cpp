@@ -1,6 +1,6 @@
-#include "navidog/kylin_catalog.hpp"
-#include "navidog/kyuubi_backend.hpp"
-#include "navidog/metadata_cache.hpp"
+#include "quesail/kylin_catalog.hpp"
+#include "quesail/kyuubi_backend.hpp"
+#include "quesail/metadata_cache.hpp"
 #include "metadata_relation_proofs.hpp"
 #include <QCryptographicHash>
 #include <QDir>
@@ -13,7 +13,7 @@
 #include <QUrl>
 #include <sqlite3.h>
 #include <stdexcept>
-namespace navidog {
+namespace quesail {
 namespace {
 void check(int code, sqlite3 *db) {
   if (code != SQLITE_OK && code != SQLITE_DONE && code != SQLITE_ROW)
@@ -919,4 +919,4 @@ void MetadataStore::removeProfile(const QString &profile) {
   s.bind(1, profile);
   s.done();
 }
-} // namespace navidog
+} // namespace quesail

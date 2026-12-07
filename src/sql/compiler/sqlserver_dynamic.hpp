@@ -4,7 +4,7 @@
 #include <memory>
 #include <vector>
 
-namespace navidog::sql::compiler {
+namespace quesail::sql::compiler {
 class CatalogSnapshot;
 struct Compilation;
 struct ModelStatement;

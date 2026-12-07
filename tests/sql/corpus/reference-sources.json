@@ -2565,7 +2565,7 @@
       "architecture": "arm64",
       "observed_version": "18.7 (Debian 18.7-1.pgdg13+5)",
       "isolation": "fresh tmpfs, no network, no host mounts or published ports; only independently authored SQL",
-      "distribution": "optional local test tool only; not shipped with Navidog"
+      "distribution": "optional local test tool only; not shipped with Quesail"
     }
   }
 }

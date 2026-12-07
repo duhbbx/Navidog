@@ -1,6 +1,6 @@
 #include "parser.hpp"
 
-namespace navidog::sql::compiler {
+namespace quesail::sql::compiler {
 bool Parser::postgresTableControl(const DdlSyntax &ddl, BasicAlterAction<NamePart, QualifiedName> &action) {
   if (context_.dialect != Dialect::PostgreSQL || !usesCoreSqlGrammar(context_.options.extension))
     return false;
@@ -58,4 +58,4 @@ bool Parser::postgresTableControl(const DdlSyntax &ddl, BasicAlterAction<NamePar
   }
   return true;
 }
-} // namespace navidog::sql::compiler
+} // namespace quesail::sql::compiler

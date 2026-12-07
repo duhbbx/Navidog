@@ -3,7 +3,7 @@
 #include <algorithm>
 #include <set>
 
-namespace navidog::sql::compiler {
+namespace quesail::sql::compiler {
 namespace {
 auto editLayout(DdlSyntax &ddl) {
   return ddl.singleStoreLayout ? std::make_shared<BasicSingleStoreLayout<NamePart>>(*ddl.singleStoreLayout)
@@ -215,4 +215,4 @@ void validateSingleStoreLayouts(Compilation &c) {
   }
 }
 
-} // namespace navidog::sql::compiler
+} // namespace quesail::sql::compiler

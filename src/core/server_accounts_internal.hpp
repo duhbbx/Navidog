@@ -1,10 +1,10 @@
 #pragma once
 
-#include "navidog/server_accounts.hpp"
+#include "quesail/server_accounts.hpp"
 #include <QJsonArray>
 #include <QJsonObject>
 
-namespace navidog::accounts {
+namespace quesail::accounts {
 bool verticaBuiltInPrincipal(const QString& name);
 
 inline bool snowflakeSystemRole(const QString& role) {
@@ -36,4 +36,4 @@ ServerAccountCatalog readCommandAccounts(Database &, const ConnectionProfile &, 
 ServerAccountDetails readCommandDetails(Database &, const ConnectionProfile &, const ServerPrincipal &, const Cancellation &);
 QueryResult jsonAccountResult(Database&, const QJsonObject&, const Cancellation&, const QVector<QVariant>& parameters = {});
 
-} // namespace navidog::accounts
+} // namespace quesail::accounts

@@ -1,5 +1,5 @@
-#include "navidog/database.hpp"
-#include "navidog/tdengine.hpp"
+#include "quesail/database.hpp"
+#include "quesail/tdengine.hpp"
 #include <QFileInfo>
 #include "collector.hpp"
 #include <taosws.h>
@@ -10,7 +10,7 @@
 #include <cstring>
 #include <limits>
 
-namespace navidog {
+namespace quesail {
 namespace {
 using native::fail;
 
@@ -206,7 +206,7 @@ private:
 };
 
 // Public TDengine 3.x taos.h ABI. The native library is loaded at runtime,
-// independently from the WebSocket-only SDK used to build Navidog.
+// independently from the WebSocket-only SDK used to build Quesail.
 struct NativeTdField {
     char name[65];
     int8_t type;

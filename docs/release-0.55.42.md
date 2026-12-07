@@ -1,4 +1,4 @@
-# Navidog 0.55.42
+# Quesail 0.55.42
 
 - Frontend registration now owns the parser factory, dialect name and compatibility profiles.
 - SQL Server JSON constructors and aggregates share version and grammar definitions across parsing, completion and SQL generation. Their parser lives with the SQL Server frontend.

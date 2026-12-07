@@ -1,9 +1,9 @@
 #include "optimizer_internal.hpp"
-#include "navidog/sql/optimizer/interpreter.hpp"
+#include "quesail/sql/optimizer/interpreter.hpp"
 
 #include <algorithm>
 
-namespace navidog::sql::optimizer {
+namespace quesail::sql::optimizer {
 namespace {
 bool same(const ColumnRef &a,const ColumnRef &b) {
   return a.query==b.query && a.table==b.table && a.name==b.name;
@@ -212,4 +212,4 @@ std::optional<RelNode> reduceDecimalPredicates(PlannerContext &context,const Rel
   }
   return changed?std::optional<RelNode>{std::move(reduced)}:std::nullopt;
 }
-} // namespace navidog::sql::optimizer
+} // namespace quesail::sql::optimizer

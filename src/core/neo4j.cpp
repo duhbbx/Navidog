@@ -1,10 +1,10 @@
-#include "navidog/neo4j.hpp"
+#include "quesail/neo4j.hpp"
 
 #include <QRegularExpression>
 #include <QSaveFile>
 #include <stdexcept>
 
-namespace navidog {
+namespace quesail {
 namespace {
 [[noreturn]] void fail(const QString& message) { throw std::runtime_error(message.toStdString()); }
 }

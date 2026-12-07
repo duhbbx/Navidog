@@ -1,3 +1,4 @@
+#include "quesail/brand_compatibility.hpp"
 #include "dictionary_document.hpp"
 #include <QBuffer>
 #include <QDateTime>
@@ -11,7 +12,7 @@
 #include <cmath>
 #include <stdexcept>
 
-namespace navidog::ui {
+namespace quesail::ui {
 namespace {
 constexpr int imageBytes = 2 * 1024 * 1024;
 
@@ -302,11 +303,11 @@ QJsonObject dictionaryConfigurationJson(const DictionaryConfiguration& config) {
                                   {"order",QJsonArray::fromStringList(scope.order)},{"omitted",QJsonArray::fromStringList(scope.omitted)}});
     QJsonObject servers;
     for (auto it = config.serverInfo.cbegin(); it != config.serverInfo.cend(); ++it) servers[it.key()] = it.value();
-    return {{"format","navidog-dictionary"},{"version",1},{"layout",values},{"scopes",scopes},{"serverInfo",servers}};
+    return {{"format","quesail-dictionary"},{"version",1},{"layout",values},{"scopes",scopes},{"serverInfo",servers}};
 }
 
 DictionaryConfiguration dictionaryConfigurationFromJson(const QJsonObject& json) {
-    if (json.value("format").toString() != "navidog-dictionary" || json.value("version").toInt() != 1 ||
+    if (!quesail::acceptsProductFormat(json.value("format").toString(), "dictionary") || json.value("version").toInt() != 1 ||
         !json.value("layout").isObject() || !json.value("scopes").isArray())
         throw std::runtime_error("无法识别此数据字典配置文件");
     DictionaryConfiguration config;

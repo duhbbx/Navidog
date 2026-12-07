@@ -1,12 +1,12 @@
-#include "navidog/catalog.hpp"
-#include "navidog/database.hpp"
-#include "navidog/database_sql.hpp"
+#include "quesail/catalog.hpp"
+#include "quesail/database.hpp"
+#include "quesail/database_sql.hpp"
 #include "collector.hpp"
 #include <Session.h>
 #include <QDate>
 #include <QScopeGuard>
 
-namespace navidog {
+namespace quesail {
 namespace {
 using native::fail;
 

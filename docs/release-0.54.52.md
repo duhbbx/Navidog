@@ -1,4 +1,4 @@
-# Navidog 0.54.52
+# Quesail 0.54.52
 
 ## PostgreSQL and Oracle anchored routine declarations
 

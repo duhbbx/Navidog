@@ -1,6 +1,6 @@
 #include "objects_pane.hpp"
-#include "navidog/sequence_design.hpp"
-#include "navidog/source_design.hpp"
+#include "quesail/sequence_design.hpp"
+#include "quesail/source_design.hpp"
 #include "components.hpp"
 #include "editor.hpp"
 #include <QApplication>
@@ -51,7 +51,7 @@ QString kindTitle(const QString &kind) {
   return kind;
 }
 
-bool sameObject(const navidog::CatalogNode &a, const navidog::CatalogNode &b) {
+bool sameObject(const quesail::CatalogNode &a, const quesail::CatalogNode &b) {
   return a.kind == b.kind && a.database == b.database && a.schema == b.schema &&
          a.name == b.name && a.object == b.object && a.key == b.key;
 }
@@ -80,24 +80,24 @@ ObjectsPane::ObjectsPane(QWidget *parent) : WorkspacePane(parent) {
   auto *toolbar = new QWidget;
   toolbar->setObjectName("objectsToolbar");
   auto *tools = new QHBoxLayout(toolbar);
-  navidog::ui::compactToolbarRow(tools, 3, 3);
-  auto control = [&](QString label, QString name, navidog::ui::QuickActionIcon icon) {
-    auto *value = new navidog::ui::Button(label, name, icon);
+  quesail::ui::compactToolbarRow(tools, 3, 3);
+  auto control = [&](QString label, QString name, quesail::ui::QuickActionIcon icon) {
+    auto *value = new quesail::ui::Button(label, name, icon);
     tools->addWidget(value);
     return value;
   };
-  open_ = control("打开", "openBrowserObject", navidog::ui::QuickActionIcon::Open);
-  design_ = control("设计", "designBrowserObject", navidog::ui::QuickActionIcon::EditTable);
-  create_ = control("新建对象", "newBrowserObject", navidog::ui::QuickActionIcon::Add);
-  remove_ = control("删除", "deleteBrowserObject", navidog::ui::QuickActionIcon::Remove);
-  refresh_ = control("刷新", "refreshBrowserObjects", navidog::ui::QuickActionIcon::Refresh);
+  open_ = control("打开", "openBrowserObject", quesail::ui::QuickActionIcon::Open);
+  design_ = control("设计", "designBrowserObject", quesail::ui::QuickActionIcon::EditTable);
+  create_ = control("新建对象", "newBrowserObject", quesail::ui::QuickActionIcon::Add);
+  remove_ = control("删除", "deleteBrowserObject", quesail::ui::QuickActionIcon::Remove);
+  refresh_ = control("刷新", "refreshBrowserObjects", quesail::ui::QuickActionIcon::Refresh);
   tools->addStretch();
-  connection_ = new navidog::ui::ContextSelect;
+  connection_ = new quesail::ui::ContextSelect;
   connection_->setObjectName("objectConnection");
   connection_->setAccessibleName("连接");
   connection_->setSearchPlaceholder("搜索连接");
   connection_->setMaximumWidth(170);
-  scope_ = new navidog::ui::ContextSelect;
+  scope_ = new quesail::ui::ContextSelect;
   scope_->setObjectName("objectScope");
   scope_->setMaximumWidth(190);
   tools->addWidget(connection_);
@@ -106,14 +106,14 @@ ObjectsPane::ObjectsPane(QWidget *parent) : WorkspacePane(parent) {
     emit connectionRequested(connection_->itemData(index).toString());
   });
   connect(scope_, qOverload<int>(&QComboBox::activated), this, [this](int index) {
-    const auto node = scope_->itemData(index).value<navidog::CatalogNode>();
+    const auto node = scope_->itemData(index).value<quesail::CatalogNode>();
     if (!node.kind.isEmpty()) emit scopeRequested(node);
   });
-  auto *filter = new navidog::ui::TextInput;
+  auto *filter = new quesail::ui::TextInput;
   filter->setObjectName("objectListFilter");
   filter->setPlaceholderText("筛选对象…");
   filter->setClearButtonEnabled(true);
-  filter->addAction(navidog::ui::quickActionIcon(navidog::ui::QuickActionIcon::Search, false),
+  filter->addAction(quesail::ui::quickActionIcon(quesail::ui::QuickActionIcon::Search, false),
                     QLineEdit::LeadingPosition);
   filter->setMaximumWidth(240);
   tools->addWidget(filter);
@@ -121,7 +121,7 @@ ObjectsPane::ObjectsPane(QWidget *parent) : WorkspacePane(parent) {
   auto *split = new QSplitter;
   split->setObjectName("objectBrowserSplit");
   split->setChildrenCollapsible(false);
-  list_ = new navidog::ui::ObjectGrid;
+  list_ = new quesail::ui::ObjectGrid;
   list_->setObjectName("objectList");
   model_ = new QStandardItemModel(this);
   proxy_ = new QSortFilterProxyModel(this);
@@ -180,8 +180,8 @@ ObjectsPane::ObjectsPane(QWidget *parent) : WorkspacePane(parent) {
   properties_->setRowWrapPolicy(QFormLayout::WrapLongRows);
   properties_->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
   scroll->setWidget(propertyPage);
-  using Icon = navidog::ui::QuickActionIcon;
-  inspector_->addTab(scroll, navidog::ui::quickActionIcon(Icon::Info, false), "属性");
+  using Icon = quesail::ui::QuickActionIcon;
+  inspector_->addTab(scroll, quesail::ui::quickActionIcon(Icon::Info, false), "属性");
 
   auto *definitionPage = new QWidget;
   auto *definitionLayout = new QVBoxLayout(definitionPage);
@@ -191,7 +191,7 @@ ObjectsPane::ObjectsPane(QWidget *parent) : WorkspacePane(parent) {
   definitionStatus_ = inspectionLabel("objectDefinitionStatus");
   definitionStatus_->setTextInteractionFlags(Qt::TextSelectableByMouse);
   definitionTools->addWidget(definitionStatus_, 1);
-  reloadDefinition_ = new navidog::ui::Button("刷新", "reloadObjectDefinition", Icon::Refresh);
+  reloadDefinition_ = new quesail::ui::Button("刷新", "reloadObjectDefinition", Icon::Refresh);
   reloadDefinition_->setToolTip("重新读取对象定义");
   definitionTools->addWidget(reloadDefinition_, 0, Qt::AlignTop);
   definitionLayout->addLayout(definitionTools);
@@ -199,7 +199,7 @@ ObjectsPane::ObjectsPane(QWidget *parent) : WorkspacePane(parent) {
   definition_->setObjectName("objectDefinitionPreview");
   definition_->setMinimumWidth(0);
   definitionLayout->addWidget(definition_->withActions(), 1);
-  inspector_->addTab(definitionPage, navidog::ui::quickActionIcon(Icon::Document, false), "DDL");
+  inspector_->addTab(definitionPage, quesail::ui::quickActionIcon(Icon::Document, false), "DDL");
   detailsLayout->addWidget(inspector_, 1);
   split->addWidget(details);
   split->setStretchFactor(0, 1);
@@ -231,7 +231,7 @@ ObjectsPane::ObjectsPane(QWidget *parent) : WorkspacePane(parent) {
                 index, [this](const QModelIndex &activated) {
                   const auto node = activated.siblingAtColumn(0)
                                         .data(Qt::UserRole)
-                                        .value<navidog::CatalogNode>();
+                                        .value<quesail::CatalogNode>();
                   if (open_->isEnabled() && !node.object.isEmpty())
                     emit actionRequested("open", node);
                 });
@@ -273,8 +273,8 @@ ObjectsPane::ObjectsPane(QWidget *parent) : WorkspacePane(parent) {
   });
   updateSelection();
 }
-void ObjectsPane::setContext(const navidog::ConnectionProfile &p,
-                             const navidog::CatalogNode &node) {
+void ObjectsPane::setContext(const quesail::ConnectionProfile &p,
+                             const quesail::CatalogNode &node) {
   const bool changed = profileId != p.id || driver_ != p.driver || folder.kind != node.kind ||
                        folder.database != node.database ||
                        folder.schema != node.schema || folder.key != node.key;
@@ -292,7 +292,7 @@ void ObjectsPane::setContext(const navidog::ConnectionProfile &p,
     list_->clearSelection();
     findChild<QLineEdit *>("objectListFilter")->clear();
   }
-  const bool statistics = navidog::isMySqlFamily(driver_) &&
+  const bool statistics = quesail::isMySqlFamily(driver_) &&
                           (node.kind == "tables" || node.kind == "tableGroup");
   if (showTableStatistics_ != statistics) {
     showTableStatistics_ = statistics;
@@ -300,16 +300,16 @@ void ObjectsPane::setContext(const navidog::ConnectionProfile &p,
   }
   const bool tables = node.kind == "tables" || node.kind == "tableGroup";
   if (tables)
-    definitionOnly_ = navidog::usesExtendedCatalog(p.driver) && !navidog::hasExtendedTableDesigner(p.driver);
+    definitionOnly_ = quesail::usesExtendedCatalog(p.driver) && !quesail::hasExtendedTableDesigner(p.driver);
   else if (node.kind == "sequences")
-    definitionOnly_ = !navidog::supportsSequenceAlter(p.driver);
+    definitionOnly_ = !quesail::supportsSequenceAlter(p.driver);
   else {
     auto type = node.kind;
     if (type.endsWith('s')) type.chop(1);
-    definitionOnly_ = !navidog::supportsSourceDesign(p.driver, type);
+    definitionOnly_ = !quesail::supportsSourceDesign(p.driver, type);
   }
-  const bool sequenceActions = node.kind == "sequences" && navidog::supportsSequences(p.driver);
-  writable_ = !p.readOnly && !p.http.enabled && !navidog::isCommandDatabase(p.driver) &&
+  const bool sequenceActions = node.kind == "sequences" && quesail::supportsSequences(p.driver);
+  writable_ = !p.readOnly && !p.http.enabled && !quesail::isCommandDatabase(p.driver) &&
               (!definitionOnly_ || sequenceActions);
   design_->setText(node.kind=="sequences" ? "参数" : definitionOnly_ ? "定义" : "设计");
   create_->setText(node.kind == "tables" || node.kind == "tableGroup" ? "新建表"
@@ -322,19 +322,19 @@ void ObjectsPane::setContext(const navidog::ConnectionProfile &p,
                                               : "新建存储过程");
   updateSelection();
 }
-void ObjectsPane::setContextChoices(const QVector<navidog::ConnectionProfile>& connections,
-                                    const QVector<navidog::CatalogNode>& scopes, bool available,
+void ObjectsPane::setContextChoices(const QVector<quesail::ConnectionProfile>& connections,
+                                    const QVector<quesail::CatalogNode>& scopes, bool available,
                                     bool showCurrent) {
   contextAvailable_ = available;
   const QSignalBlocker connectionUpdates(connection_);
   const QSignalBlocker scopeUpdates(scope_);
   connection_->clear();
   for (const auto& connection : connections)
-    connection_->addItem(navidog::ui::connectionListIcon(connection.driver), connection.name, connection.id);
+    connection_->addItem(quesail::ui::connectionListIcon(connection.driver), connection.name, connection.id);
   connection_->setCurrentIndex(connection_->findData(profileId));
   connection_->setToolTip(connection_->currentText().toHtmlEscaped());
 
-  const bool schemaOnly = navidog::usesSchemaAtConnection(driver_) || driver_ == navidog::DatabaseKind::DuckDb;
+  const bool schemaOnly = quesail::usesSchemaAtConnection(driver_) || driver_ == quesail::DatabaseKind::DuckDb;
   const QString scopeLabel = schemaOnly ? "Schema" : "数据库 / Schema";
   scope_->setAccessibleName(scopeLabel);
   scope_->setSearchPlaceholder("搜索" + scopeLabel);
@@ -349,7 +349,7 @@ void ObjectsPane::setContextChoices(const QVector<navidog::ConnectionProfile>& c
         : schemaOnly || node.database.isEmpty() ? node.schema : node.database + " / " + node.schema;
     if (node.database == folder.database && node.schema == folder.schema)
       selection = scope_->count();
-    scope_->addItem(navidog::ui::objectIcon(node.kind, true), label, QVariant::fromValue(node));
+    scope_->addItem(quesail::ui::objectIcon(node.kind, true), label, QVariant::fromValue(node));
   }
   if (selection < 0 && (!folder.database.isEmpty() || !folder.schema.isEmpty())) {
     const auto label = folder.schema.isEmpty() ? folder.database : folder.schema;
@@ -370,7 +370,7 @@ void ObjectsPane::setContextChoices(const QVector<navidog::ConnectionProfile>& c
   updateSelection();
 }
 
-void ObjectsPane::setNodes(const QVector<navidog::CatalogNode> &nodes,
+void ObjectsPane::setNodes(const QVector<quesail::CatalogNode> &nodes,
                            bool loaded, bool truncated) {
   loaded_ = loaded;
   truncated_ = truncated;
@@ -380,21 +380,21 @@ void ObjectsPane::setNodes(const QVector<navidog::CatalogNode> &nodes,
   model_->removeRows(0, model_->rowCount());
   int selected = -1;
   for (const auto &node : nodes) {
-    auto *name = textItem(navidog::catalogNodeLabel(node));
-    name->setIcon(navidog::ui::objectIcon(node.kind));
+    auto *name = textItem(quesail::catalogNodeLabel(node));
+    name->setIcon(quesail::ui::objectIcon(node.kind));
     name->setData(QVariant::fromValue(node), Qt::UserRole);
     QList<QStandardItem *> row{name};
     if (showTableStatistics_) {
-      for (const auto &field : navidog::catalogTableFields()) {
+      for (const auto &field : quesail::catalogTableFields()) {
         if (!field.listWidth) continue;
         const auto raw = node.tableProperties.value(field.key);
-        const auto value = navidog::catalogTableValue(field, raw);
+        const auto value = quesail::catalogTableValue(field, raw);
         auto *cell = textItem(value.isEmpty() ? QString("—") : value);
-        if (field.format != navidog::CatalogTableField::Format::Text) {
+        if (field.format != quesail::CatalogTableField::Format::Text) {
           cell->setTextAlignment(Qt::AlignRight | Qt::AlignVCenter);
           cell->setData(value.isEmpty() ? QVariant{} : QVariant::fromValue(raw.toULongLong()), sortRole);
           if (!value.isEmpty())
-            cell->setToolTip(navidog::catalogTableValue(field, raw, true));
+            cell->setToolTip(quesail::catalogTableValue(field, raw, true));
         } else cell->setData(raw, sortRole);
         row.append(cell);
       }
@@ -417,7 +417,7 @@ void ObjectsPane::configureColumns() {
   QStringList labels{"名称"};
   QVector<int> widths{showTableStatistics_ ? 220 : 245};
   if (showTableStatistics_) {
-    for (const auto &field : navidog::catalogTableFields()) {
+    for (const auto &field : quesail::catalogTableFields()) {
       if (!field.listWidth) continue;
       labels << QString::fromUtf8(field.label);
       widths << field.listWidth;
@@ -434,14 +434,14 @@ void ObjectsPane::configureColumns() {
     list_->setColumnWidth(i, widths.at(i));
   list_->sortByColumn(0, Qt::AscendingOrder);
 }
-navidog::CatalogNode ObjectsPane::selectedNode() const {
+quesail::CatalogNode ObjectsPane::selectedNode() const {
   auto index = list_->currentIndex();
   if (!index.isValid())
     return {};
   auto source = proxy_->mapToSource(index);
   return model_->index(source.row(), 0)
       .data(Qt::UserRole)
-      .value<navidog::CatalogNode>();
+      .value<quesail::CatalogNode>();
 }
 void ObjectsPane::setBusy(bool value) {
   busy_ = value;
@@ -452,11 +452,11 @@ void ObjectsPane::updateSelection() {
   const bool selected =
       QStringList{"table", "view", "materializedView", "function", "procedure", "trigger", "sequence", "package", "builtin", "mongoCollection", "redisKey"}.contains(node.kind);
   open_->setEnabled(!busy_ && selected);
-  const bool specialView=driver_==navidog::DatabaseKind::ClickHouse && node.kind=="view" && !node.detail.isEmpty() && node.detail!="View";
-  const bool metadataOnly=(driver_==navidog::DatabaseKind::SQLite && node.kind=="builtin") || (navidog::isRoutineObject(node.kind) && !navidog::supportsSourceDesign(driver_,node.kind) && navidog::supportsObjectProperties(driver_,node.kind));
+  const bool specialView=driver_==quesail::DatabaseKind::ClickHouse && node.kind=="view" && !node.detail.isEmpty() && node.detail!="View";
+  const bool metadataOnly=(driver_==quesail::DatabaseKind::SQLite && node.kind=="builtin") || (quesail::isRoutineObject(node.kind) && !quesail::supportsSourceDesign(driver_,node.kind) && quesail::supportsObjectProperties(driver_,node.kind));
   design_->setText(node.kind=="sequence" ? "参数" : node.kind == "materializedView" || metadataOnly ? "属性" : definitionOnly_ ? "定义" : "设计");
-  design_->setEnabled(!busy_ && selected && !specialView && (writable_ || definitionOnly_ || metadataOnly || node.kind=="sequence" || node.kind == "materializedView" || (node.kind=="view" && navidog::supportsSourceDesign(driver_,"view"))));
-  remove_->setEnabled(!busy_ && writable_ && selected && !specialView && !metadataOnly && !navidog::isPackageMember(node) && !((driver_==navidog::DatabaseKind::Inceptor || driver_==navidog::DatabaseKind::ArgoDb) && node.tableProperties.value("routineOverloads").toInt()>1));
+  design_->setEnabled(!busy_ && selected && !specialView && (writable_ || definitionOnly_ || metadataOnly || node.kind=="sequence" || node.kind == "materializedView" || (node.kind=="view" && quesail::supportsSourceDesign(driver_,"view"))));
+  remove_->setEnabled(!busy_ && writable_ && selected && !specialView && !metadataOnly && !quesail::isPackageMember(node) && !((driver_==quesail::DatabaseKind::Inceptor || driver_==quesail::DatabaseKind::ArgoDb) && node.tableProperties.value("routineOverloads").toInt()>1));
   create_->setEnabled(!busy_ && writable_ && contextAvailable_);
   connection_->setEnabled(!busy_ && connection_->count() > 0);
   scope_->setEnabled(!busy_ && scope_->count() > 0 &&
@@ -481,7 +481,7 @@ void ObjectsPane::updateProperties() {
     inspectorScope_->clear();
     return;
   }
-  inspectorIcon_->setPixmap(navidog::ui::objectIcon(node.kind).pixmap(24, 24));
+  inspectorIcon_->setPixmap(quesail::ui::objectIcon(node.kind).pixmap(24, 24));
   inspectorIcon_->show();
   inspectorName_->setText(node.name);
   inspectorName_->setToolTip(node.name);
@@ -509,8 +509,8 @@ void ObjectsPane::updateProperties() {
     auto *heading = inspectionLabel("objectPropertySection");
     heading->setText("表统计与存储");
     properties_->addRow(heading);
-    for (const auto &field : navidog::catalogTableFields())
-      add(QString::fromUtf8(field.label), navidog::catalogTableValue(field, node.tableProperties.value(field.key), true));
+    for (const auto &field : quesail::catalogTableFields())
+      add(QString::fromUtf8(field.label), quesail::catalogTableValue(field, node.tableProperties.value(field.key), true));
   } else if (node.kind != "table") {
     add("说明 / 参数", node.detail);
   }
@@ -533,7 +533,7 @@ void ObjectsPane::resetInspection() {
 
 void ObjectsPane::scheduleDefinition() {
   const bool selected = !inspectedNode_.object.isEmpty() || !inspectedNode_.name.isEmpty();
-  const bool supported = selected && navidog::supportsObjectProperties(driver_, inspectedNode_.kind);
+  const bool supported = selected && quesail::supportsObjectProperties(driver_, inspectedNode_.kind);
   reloadDefinition_->setEnabled(supported && detailsRequest_.isEmpty() && !busy_);
   if (!supported) {
     definition_->setPlaceholderText(selected ? "此对象没有可预览的定义" : "选择对象查看定义");
@@ -547,7 +547,7 @@ void ObjectsPane::scheduleDefinition() {
 
 void ObjectsPane::requestDefinition() {
   if (inspector_->currentIndex() != 1 || !isVisible() || busy_ || detailsLoaded_ ||
-      !detailsRequest_.isEmpty() || !navidog::supportsObjectProperties(driver_, inspectedNode_.kind)) return;
+      !detailsRequest_.isEmpty() || !quesail::supportsObjectProperties(driver_, inspectedNode_.kind)) return;
   detailsRequest_ = QUuid::createUuid().toString(QUuid::Id128);
   definitionStatus_->setText("正在读取…");
   reloadDefinition_->setEnabled(false);
@@ -556,7 +556,7 @@ void ObjectsPane::requestDefinition() {
   emit detailsRequested(node, request);
 }
 
-void ObjectsPane::showDetails(const QString &request, const navidog::CatalogObjectDetails &details) {
+void ObjectsPane::showDetails(const QString &request, const quesail::CatalogObjectDetails &details) {
   if (request != detailsRequest_) return;
   detailsRequest_.clear();
   detailsLoaded_ = true;

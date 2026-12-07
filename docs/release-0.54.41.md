@@ -1,4 +1,4 @@
-# Navidog 0.54.41
+# Quesail 0.54.41
 
 ## SQL language support
 

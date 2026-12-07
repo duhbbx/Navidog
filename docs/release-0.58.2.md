@@ -1,4 +1,4 @@
-# Navidog 0.58.2
+# Quesail 0.58.2
 
 - Balance the visible horizontal spacing of ordinary icon-and-text buttons.
 

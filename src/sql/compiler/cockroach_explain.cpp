@@ -1,8 +1,8 @@
 #include "cockroach_explain.hpp"
 #include "frontends/frontends.hpp"
-#include "navidog/sql/compiler/dialect_features.hpp"
+#include "quesail/sql/compiler/dialect_features.hpp"
 
-namespace navidog::sql::compiler {
+namespace quesail::sql::compiler {
 namespace {
 using Mode = CockroachExplainMode;
 using Flag = CockroachExplainFlag;
@@ -141,4 +141,4 @@ Statement CockroachParser::dialectExplain() {
   result.source = context_.ast.addQuery(std::move(source));
   return result;
 }
-} // namespace navidog::sql::compiler
+} // namespace quesail::sql::compiler

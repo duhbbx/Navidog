@@ -1,5 +1,5 @@
 #include "debug_controller.hpp"
-#include "navidog/sql.hpp"
+#include "quesail/sql.hpp"
 #include <QTimer>
 DebugController::DebugController(QObject *parent)
     : QObject(parent), worker_(new QObject) {
@@ -29,7 +29,7 @@ void DebugController::task(std::function<void()> work) {
     if (busy_)
         return;
     busy_ = true;
-    cancel_ = navidog::cancellation();
+    cancel_ = quesail::cancellation();
     emit operationChanged(true);
     QMetaObject::invokeMethod(
         worker_,
@@ -56,13 +56,13 @@ void DebugController::task(std::function<void()> work) {
         },
         Qt::QueuedConnection);
 }
-void DebugController::inspect(navidog::ConnectionProfile p,
-                              const navidog::CatalogNode &node,
+void DebugController::inspect(quesail::ConnectionProfile p,
+                              const quesail::CatalogNode &node,
                               bool mysqlTestCopy) {
     if (busy_ || active_)
         return;
     task([this, p = std::move(p), node, mysqlTestCopy] {
-        session_ = std::make_unique<navidog::DebugSession>(p);
+        session_ = std::make_unique<quesail::DebugSession>(p);
         auto capabilities = session_->inspect(node, cancel_, mysqlTestCopy);
         QMetaObject::invokeMethod(
             this,
@@ -70,21 +70,21 @@ void DebugController::inspect(navidog::ConnectionProfile p,
             Qt::QueuedConnection);
     });
 }
-void DebugController::deliver(navidog::DebugSnapshot snapshot) {
+void DebugController::deliver(quesail::DebugSnapshot snapshot) {
     QMetaObject::invokeMethod(
         this,
         [this, snapshot = std::move(snapshot)] {
-            active_ = snapshot.state == navidog::DebugState::Paused;
+            active_ = snapshot.state == quesail::DebugState::Paused;
             emit snapshotReady(snapshot);
         },
         Qt::QueuedConnection);
 }
-void DebugController::start(navidog::DebugStart start,
-                            QVector<navidog::DebugBreakpoint> b,
+void DebugController::start(quesail::DebugStart start,
+                            QVector<quesail::DebugBreakpoint> b,
                             QStringList watches) {
     if (busy_ || active_)
         return;
-    targetCancel_ = navidog::cancellation();
+    targetCancel_ = quesail::cancellation();
     active_ = true;
     emit executionStarted();
     task([this, start = std::move(start), b = std::move(b),
@@ -92,13 +92,13 @@ void DebugController::start(navidog::DebugStart start,
         deliver(session_->start(start, b, watches, cancel_, targetCancel_));
     });
 }
-void DebugController::advance(navidog::DebugCommand command) {
+void DebugController::advance(quesail::DebugCommand command) {
     if (!active_ || busy_)
         return;
     emit executionStarted();
     task([this, command] { deliver(session_->advance(command, cancel_)); });
 }
-void DebugController::refresh(int frame, QVector<navidog::DebugBreakpoint> b,
+void DebugController::refresh(int frame, QVector<quesail::DebugBreakpoint> b,
                               QStringList watches) {
     if (!active_)
         return;
@@ -118,28 +118,28 @@ void DebugController::stop() {
             deliver(session_->stop());
     });
 }
-void DebugController::execute(navidog::ConnectionProfile profile, QString sql) {
+void DebugController::execute(quesail::ConnectionProfile profile, QString sql) {
     if (active_ || busy_)
         return;
     task([this, profile = std::move(profile), sql = std::move(sql)] {
-        auto db = navidog::connectDatabase(profile);
+        auto db = quesail::connectDatabase(profile);
         auto bytes = sql.toUtf8();
-        auto dialect = navidog::isMySqlFamily(profile.driver)
-                           ? navidog::sql::Dialect::MySQL
-                       : navidog::usesPostgresCompatibleSql(profile.driver)
-                           ? navidog::sql::Dialect::PostgreSQL
-                       : profile.driver == navidog::DatabaseKind::Oracle
-                           ? navidog::sql::Dialect::Oracle
-                       : profile.driver == navidog::DatabaseKind::SQLServer
-                           ? navidog::sql::Dialect::SQLServer
-                           : navidog::sql::Dialect::SQLite;
+        auto dialect = quesail::isMySqlFamily(profile.driver)
+                           ? quesail::sql::Dialect::MySQL
+                       : quesail::usesPostgresCompatibleSql(profile.driver)
+                           ? quesail::sql::Dialect::PostgreSQL
+                       : profile.driver == quesail::DatabaseKind::Oracle
+                           ? quesail::sql::Dialect::Oracle
+                       : profile.driver == quesail::DatabaseKind::SQLServer
+                           ? quesail::sql::Dialect::SQLServer
+                           : quesail::sql::Dialect::SQLite;
         auto spans =
-            navidog::sql::splitStatements(bytes.toStdString(), dialect);
-        navidog::QueryResult result;
+            quesail::sql::splitStatements(bytes.toStdString(), dialect);
+        quesail::QueryResult result;
         for (const auto &span : spans) {
             if (cancel_->load())
                 break;
-            auto statement = navidog::sql::statementSource(bytes.toStdString(),
+            auto statement = quesail::sql::statementSource(bytes.toStdString(),
                                                            span, dialect);
             result = db->executeDefinition(
                 QString::fromUtf8(statement.data(), int(statement.size())),

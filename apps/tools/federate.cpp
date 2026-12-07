@@ -1,4 +1,4 @@
-#include "navidog/federated_query.hpp"
+#include "quesail/federated_query.hpp"
 #include <QCommandLineParser>
 #include <QCoreApplication>
 #include <QFile>
@@ -12,9 +12,9 @@
 #include <stdexcept>
 
 namespace {
-using namespace navidog;
-namespace sc = navidog::sql::compiler;
-namespace opt = navidog::sql::optimizer;
+using namespace quesail;
+namespace sc = quesail::sql::compiler;
+namespace opt = quesail::sql::optimizer;
 
 struct Source {
     ConnectionProfile profile;

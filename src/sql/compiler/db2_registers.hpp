@@ -1,9 +1,9 @@
 #pragma once
-#include "navidog/sql/compiler/compiler.hpp"
+#include "quesail/sql/compiler/compiler.hpp"
 #include <algorithm>
 #include <iterator>
 
-namespace navidog::sql::compiler {
+namespace quesail::sql::compiler {
 
 struct Db2Register {
   std::string_view name, alternative;
@@ -61,4 +61,4 @@ inline bool db2PathContains(const std::vector<std::string> &path, std::string_vi
   return schema == "SYSIBM" || std::find(path.begin(), path.end(), schema) != path.end();
 }
 std::optional<Diagnostic> observeDb2Path(NameResolutionContext &, const Db2PathSetting &);
-} // namespace navidog::sql::compiler
+} // namespace quesail::sql::compiler

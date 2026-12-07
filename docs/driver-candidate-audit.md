@@ -1,4 +1,4 @@
-# Navidog 新连接候选
+# Quesail 新连接候选
 
 基线为 0.56.66、本地 `main` 提交 `bd417633`。本次核对了驱动注册表、连接实现、[真实服务验收记录](native-driver-validation.md)、[驱动接入路线图](product-roadmap.md)和[工作台功能路线图](workbench-roadmap.md)。以下范围是候选方案，接入和支持结论以之后的真实服务测试为准。
 
@@ -10,7 +10,7 @@
 | --- | --- |
 | Valkey | 有界键扫描、值预览、TTL 和 ACL。Valkey 8.1.12 自建实例通过产品识别、只读 ACL、拒绝错误密码和拒绝写入。 |
 | OpenSearch | OpenSearch 2.19.4 自建实例通过索引、别名、mapping、JSON DSL、排序与 `search_after`。与 Elasticsearch、Easysearch 共用读取路径。 |
-| NATS JetStream | 选配 `NAVIDOG_NATS_ROOT`，当前本机使用 nats.c 3.15.0。NATS 2.11 自建实例通过 Stream、Consumer、按序号预览及业务 Consumer 状态不变的检查。 |
+| NATS JetStream | 选配 `QUESAIL_NATS_ROOT`，当前本机使用 nats.c 3.15.0。NATS 2.11 自建实例通过 Stream、Consumer、按序号预览及业务 Consumer 状态不变的检查。 |
 | Couchbase | 使用官方 SQL++ Query Service，常见 HTTP 端口 8093，HTTPS 常见端口 18093。Couchbase 7.6.2 自建实例通过 bucket、scope、collection、文档、有界读取和错误密码。需要查询及目录权限，浏览全集合需要可用索引。 |
 | Cloud Firestore | 填项目 ID 或项目 ID / 数据库 ID。支持顶层集合和分页文档读取。通过环回协议夹具，真实账号和规则待验收。 |
 | Amazon DocumentDB | 复用 libmongoc，关闭可重试写入并限制目录与只读查询。已用自建 MongoDB 8.2 验证兼容路径和写操作拦截。Amazon 云端集群、鉴权和副本集拓扑待验收。 |

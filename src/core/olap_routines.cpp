@@ -1,10 +1,10 @@
 #include "olap_routines.hpp"
-#include "navidog/olap_workbench.hpp"
-#include "navidog/database_tools.hpp"
+#include "quesail/olap_workbench.hpp"
+#include "quesail/database_tools.hpp"
 #include "table_design_internal.hpp"
 #include <QJsonDocument>
 
-namespace navidog {
+namespace quesail {
 namespace {
 using K=DatabaseKind;
 using design::fail;

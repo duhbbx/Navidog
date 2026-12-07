@@ -1,5 +1,5 @@
 #include "spark_literals.hpp"
-#include "navidog/sql/compiler/types.hpp"
+#include "quesail/sql/compiler/types.hpp"
 
 #include <algorithm>
 #include <charconv>
@@ -7,7 +7,7 @@
 #include <locale>
 #include <sstream>
 
-namespace navidog::sql::compiler {
+namespace quesail::sql::compiler {
 namespace {
 
 char upper(char value) {
@@ -151,4 +151,4 @@ TypeResolution sparkNumericType(std::string_view spelling, bool hive) {
   return decimal(parts, hive, explicitDecimal);
 }
 
-} // namespace navidog::sql::compiler
+} // namespace quesail::sql::compiler

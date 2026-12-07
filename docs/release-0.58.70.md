@@ -1,4 +1,4 @@
-# Navidog 0.58.70
+# Quesail 0.58.70
 
 - Custom JDBC and JDBCX can create, edit, and drop ordinary views on PostgreSQL 12+, H2 2.x, and HyperSQL 2.7.x. Saving uses the database's native view statement and checks the catalog and current definition before executing it.
 - View deletion uses the existing confirmation dialog with a restrictive DROP statement. H2's navigation separates ordinary views from materialized views and hides their backing tables.

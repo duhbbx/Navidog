@@ -1,10 +1,10 @@
-#include "navidog/etcd_commands.hpp"
-#include "navidog/json_integer.hpp"
+#include "quesail/etcd_commands.hpp"
+#include "quesail/json_integer.hpp"
 #include "../drivers/collector.hpp"
 #include <QJsonArray>
 #include <QUrl>
 
-namespace navidog {
+namespace quesail {
 namespace {
 using native::fail;
 

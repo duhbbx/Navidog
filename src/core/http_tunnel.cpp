@@ -1,5 +1,6 @@
-#include "navidog/http_tunnel.hpp"
-#include "navidog/sql.hpp"
+#include "quesail/http_tunnel.hpp"
+#include "quesail/brand_compatibility.hpp"
+#include "quesail/sql.hpp"
 #include "../drivers/collector.hpp"
 #include <QNetworkAccessManager>
 #include <QNetworkReply>
@@ -13,15 +14,16 @@
 #include <QFile>
 #include <QUrl>
 static void initTunnelResource(){Q_INIT_RESOURCE(tunnel);}
-namespace navidog {
+namespace quesail {
 namespace {
 using native::fail;
 class HttpDatabase final:public Database {
     ConnectionProfile profile_;
     QNetworkAccessManager manager_;
     QString version_;
+    QString protocol_ = "quesail-1";
     QJsonObject request(QJsonObject body,const Cancellation& cancel){
-        const auto& p=profile_;body["protocol"]="navidog-1";body["connection"]=QJsonObject{{"kind",databaseKindKey(p.driver)},{"host",p.host},{"port",p.port},{"database",p.database},{"user",p.user},{"password",p.password},{"readOnly",p.readOnly}};
+        const auto& p=profile_;body["protocol"]=protocol_;body["connection"]=QJsonObject{{"kind",databaseKindKey(p.driver)},{"host",p.host},{"port",p.port},{"database",p.database},{"user",p.user},{"password",p.password},{"readOnly",p.readOnly}};
         auto bytes=QJsonDocument(body).toJson(QJsonDocument::Compact);if(bytes.size()>4*1024*1024)fail("HTTP 隧道请求超过 4 MB");
         QNetworkRequest request(QUrl(p.http.url));request.setHeader(QNetworkRequest::ContentTypeHeader,"application/json");request.setRawHeader("Accept","application/json");
         request.setAttribute(QNetworkRequest::RedirectPolicyAttribute,QNetworkRequest::ManualRedirectPolicy);
@@ -33,8 +35,17 @@ class HttpDatabase final:public Database {
         QObject::connect(&timeout,&QTimer::timeout,&loop,[&]{timedOut=true;reply->abort();});poll.start();timeout.start((p.advanced.readTimeout?p.advanced.readTimeout:300)*1000);if(!reply->isFinished())loop.exec();response+=reply->readAll();
         const auto error=reply->error();const auto errorText=reply->errorString();const int status=reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();delete reply;
         if(cancel->load())fail("操作已停止");if(timedOut)fail("HTTP 隧道请求超时；写操作是否提交需重新查询确认");if(oversized || response.size()>48*1024*1024)fail("HTTP 隧道响应超出缓存上限");
-        QJsonParseError parse;auto document=QJsonDocument::fromJson(response,&parse);if(parse.error!=QJsonParseError::NoError || !document.isObject())fail("隧道未返回有效的 Navidog JSON 响应（HTTP "+QString::number(status)+"）");auto object=document.object();
-        if(!object["error"].toString().isEmpty())fail(object["error"].toString());if(error!=QNetworkReply::NoError)fail("HTTP 隧道失败："+errorText);if(object["protocol"].toString()!="navidog-1")fail("服务器脚本与 Navidog 隧道协议不兼容");return object;
+        QJsonParseError parse;auto document=QJsonDocument::fromJson(response,&parse);if(parse.error!=QJsonParseError::NoError || !document.isObject())fail("隧道未返回有效的 Quesail JSON 响应（HTTP "+QString::number(status)+"）");auto object=document.object();
+        const auto legacy = previousProductName().toLower() + "-1";
+        // Only retry the initial version check when the previous bridge
+        // explicitly reports an unsupported protocol. Never retry SQL writes.
+        if (body["operation"] == QJsonValue("version") && protocol_ != legacy &&
+            status == 400 && object["protocol"] == QJsonValue(legacy) &&
+            object["error"] == QJsonValue("Unsupported bridge protocol")) {
+            protocol_ = legacy;
+            return this->request(std::move(body), cancel);
+        }
+        if(!object["error"].toString().isEmpty())fail(object["error"].toString());if(error!=QNetworkReply::NoError)fail("HTTP 隧道失败："+errorText);if(object["protocol"].toString()!=protocol_)fail("服务器脚本与 Quesail 隧道协议不兼容");return object;
     }
 public:
     explicit HttpDatabase(const ConnectionProfile& p):profile_(p){
@@ -60,5 +71,5 @@ public:
 };
 }
 std::unique_ptr<Database> connectHttpTunnel(const ConnectionProfile& p){return std::make_unique<HttpDatabase>(p);}
-QByteArray httpTunnelScript(){initTunnelResource();QFile file(":/navidog/navidog-tunnel.php");if(!file.open(QIODevice::ReadOnly))throw std::runtime_error("无法读取 HTTP 隧道脚本");return file.readAll();}
+QByteArray httpTunnelScript(){initTunnelResource();QFile file(":/quesail/quesail-tunnel.php");if(!file.open(QIODevice::ReadOnly))throw std::runtime_error("无法读取 HTTP 隧道脚本");return file.readAll();}
 }

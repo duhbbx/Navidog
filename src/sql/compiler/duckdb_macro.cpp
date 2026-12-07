@@ -2,7 +2,7 @@
 
 #include <unordered_set>
 
-namespace navidog::sql::compiler {
+namespace quesail::sql::compiler {
 
 void Parser::duckDbCreateMacro(Statement &statement, DdlSyntax &ddl) {
   auto macro = std::make_shared<BasicDuckDbMacro<NamePart, QualifiedName>>();
@@ -86,4 +86,4 @@ void Parser::duckDbDropMacro(DdlSyntax &ddl) {
   ddl.duckDbMacro = std::move(macro);
 }
 
-} // namespace navidog::sql::compiler
+} // namespace quesail::sql::compiler

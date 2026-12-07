@@ -2,7 +2,7 @@
 #include "oracle_partition.hpp"
 
 #include <algorithm>
-namespace navidog::sql::compiler {
+namespace quesail::sql::compiler {
 std::size_t typeSyntaxBytes(const BasicTypeSpec<std::vector<std::string>> &syntax) {
   std::size_t bytes=sizeof(syntax)+syntax.nameQuoted.size();
   for(const auto &name:syntax.name)bytes+=sizeof(name)+name.size();
@@ -1653,4 +1653,4 @@ ModelDdl lowerDdl(const Compilation &c, StatementKind kind, const DdlSyntax &in,
   if (in.partition) out.partition = lowerPartition(*in.partition);
   return out;
 }
-} // namespace navidog::sql::compiler
+} // namespace quesail::sql::compiler

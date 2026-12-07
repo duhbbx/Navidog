@@ -1,4 +1,4 @@
-# Navidog 0.54.67
+# Quesail 0.54.67
 
 ## SQL Server dynamic batches and completion
 

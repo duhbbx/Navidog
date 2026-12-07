@@ -1,6 +1,6 @@
 #include "frontends.hpp"
 
-namespace navidog::sql::compiler {
+namespace quesail::sql::compiler {
 
 std::optional<Statement> OscarParser::dialectStatement() {
   if (!at("CREATE") || !at("TABLESPACE", 1)) return {};
@@ -39,4 +39,4 @@ void validateOscarIndexNames(Compilation &c) {
                "an OSCAR index and its table cannot share a name in the same schema");
   }
 }
-} // namespace navidog::sql::compiler
+} // namespace quesail::sql::compiler

@@ -8,7 +8,7 @@
 #include <cstdlib>
 #include <unordered_set>
 
-namespace navidog::sql::compiler {
+namespace quesail::sql::compiler {
 namespace {
 using Action = PgSubscriptionAction;
 using Option = PgSubscriptionOption;
@@ -421,4 +421,4 @@ std::shared_ptr<const ModelPgSubscription> lowerPgSubscription(Compilation &c, c
              "slot_name = NONE requires a disabled subscription with no slot creation");
   return model;
 }
-} // namespace navidog::sql::compiler
+} // namespace quesail::sql::compiler

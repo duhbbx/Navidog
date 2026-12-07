@@ -1,4 +1,4 @@
-# Navidog 0.57.86
+# Quesail 0.57.86
 
 - QuestDB parses ASOF, LT, and SPLICE joins, the first source's timestamp designation, same-name column keys, and ASOF/LT tolerance.
 - The analyzer checks proven timestamp ordering, bound key types, and tolerance limits for microsecond and nanosecond timestamps. Derived output preserves QuestDB's documented and observed column naming.

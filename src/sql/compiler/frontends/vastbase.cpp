@@ -1,7 +1,7 @@
 #include "frontends.hpp"
 #include <unordered_set>
 
-namespace navidog::sql::compiler {
+namespace quesail::sql::compiler {
 
 bool VastbaseParser::customTableElement(DdlSyntax &ddl) {
   if (!at("PARTIAL") || !at("CLUSTER", 1)) return false;
@@ -112,4 +112,4 @@ void validateVastbaseLayouts(Compilation &c) {
     }
   }
 }
-} // namespace navidog::sql::compiler
+} // namespace quesail::sql::compiler

@@ -1,4 +1,4 @@
-# Navidog 0.54.30
+# Quesail 0.54.30
 
 - Open **Tasks** in the lower-right corner to view queued and active jobs, check progress, cancel work, and open completed exports or their folders. Task history lasts for the current app session.
 - Closing an active table import, export, or generation dialog sends it to the background. Reopen the same dialog from **Tasks** to review its inputs and progress. Data dictionary export also preserves its original wizard while running.

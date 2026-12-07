@@ -1,8 +1,8 @@
 #pragma once
 
-#include "navidog/table_design.hpp"
+#include "quesail/table_design.hpp"
 
-namespace navidog {
+namespace quesail {
 QString derbyTableId(Database&, const CatalogNode&, const Cancellation&);
 QStringList derbyColumnOrdinals(const QString& descriptor, const QVector<TableColumn>&, bool withDirection=false);
 void readDerbyTableDetails(Database&, const ConnectionProfile&, TableDefinition&, const Cancellation&);

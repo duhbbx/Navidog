@@ -1,4 +1,4 @@
-# Navidog 0.58.76
+# Quesail 0.58.76
 
 - Trace Redshift SQL functions and stored procedures with bound arguments in an independent JDBC session. The results include the original result or error, query status, server timing, and messages raised by the selected procedure when available.
 - The editor supplies `RAISE NOTICE` statements for stored procedure variables. Trace lookup uses the invocation's session, query label, and query ID.

@@ -1,6 +1,6 @@
 #include "parser.hpp"
 
-namespace navidog::sql::compiler {
+namespace quesail::sql::compiler {
 bool Parser::transactionAhead() const {
   if (context_.dialect == Dialect::Snowflake)
     return at("BEGIN") || (at("START") && at("TRANSACTION", 1)) || at("COMMIT") || at("ROLLBACK");
@@ -288,4 +288,4 @@ Statement Parser::transactionStatement() {
     fail("CockroachDB does not support AND CHAIN transaction control");
   return statement;
 }
-} // namespace navidog::sql::compiler
+} // namespace quesail::sql::compiler

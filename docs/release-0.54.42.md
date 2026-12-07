@@ -1,4 +1,4 @@
-# Navidog 0.54.42
+# Quesail 0.54.42
 
 - SQLite supports `INDEXED BY` and `NOT INDEXED` in table sources and eligible write targets. MySQL, MariaDB, TiDB, and OceanBase MySQL mode model `USE INDEX`, `FORCE INDEX`, and `IGNORE INDEX` with each dialect's list, scope, and `DELETE` rules.
 - SQL Server supports `WITH` table hints for locking, index selection, seek and scan behavior, and spatial cell limits. The compiler preserves index IDs and ordered `FORCESEEK` columns, checks conflicting hints, and distinguishes legacy single-hint syntax from table-valued function calls.

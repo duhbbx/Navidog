@@ -1,15 +1,15 @@
-#include "navidog/kwdb.hpp"
+#include "quesail/kwdb.hpp"
 #include "table_design_internal.hpp"
 #include "derby_objects.hpp"
 #include "postgres_catalog_names.hpp"
-#include "navidog/goldendb.hpp"
-#include "navidog/trigger_design.hpp"
-#include "navidog/database_sql.hpp"
+#include "quesail/goldendb.hpp"
+#include "quesail/trigger_design.hpp"
+#include "quesail/database_sql.hpp"
 #include <QMap>
 #include <QSet>
 #include <QVersionNumber>
 #include <algorithm>
-namespace navidog {
+namespace quesail {
 using namespace design;
 namespace {
 QString tiDbPredicateInDefinitionMode(const QString &predicate, QString &protectedReason) {
@@ -746,7 +746,7 @@ void readTableDetails(Database& db,const ConnectionProfile& p,TableDefinition& d
             }
             d.objects<<o;}
         }
-    }else if(navidog::usesNativePostgres(k) || usesGaussJdbc(k) || usesPostgresTableDesignJdbc(k)){
+    }else if(quesail::usesNativePostgres(k) || usesGaussJdbc(k) || usesPostgresTableDesignJdbc(k)){
         if (k==K::CockroachDb || k==K::Doltgres)
             d.rawSql=q("SHOW CREATE TABLE "+table).rows.value(0).value(1).toString();
         if (k==K::OpenTenBase) {

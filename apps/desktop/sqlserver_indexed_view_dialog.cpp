@@ -7,7 +7,7 @@
 #include <QUuid>
 
 namespace {
-namespace ui = navidog::ui;
+namespace ui = quesail::ui;
 namespace appearance = ui::databaseActionForm;
 
 class IndexedViewDialog final : public ui::Dialog {
@@ -18,12 +18,12 @@ public:
 };
 }
 
-void MainWindow::sqlServerIndexedViewDialog(const QString& id, const navidog::CatalogNode& scope, bool existing) {
-    using navidog::CatalogNode;
+void MainWindow::sqlServerIndexedViewDialog(const QString& id, const quesail::CatalogNode& scope, bool existing) {
+    using quesail::CatalogNode;
     if (service_.busy() || workspaceCloseFlow_) return;
     const auto profile = databaseToolProfile(id, scope);
     if (!profile || profile->readOnly || profile->http.enabled ||
-        !navidog::supportsSqlServerIndexedViewTarget(profile->driver, scope)) return;
+        !quesail::supportsSqlServerIndexedViewTarget(profile->driver, scope)) return;
 
     IndexedViewDialog dialog(this);
     dialog.setObjectName("sqlServerIndexedViewDialog");
@@ -102,8 +102,8 @@ void MainWindow::sqlServerIndexedViewDialog(const QString& id, const navidog::Ca
 
     CatalogNode node = scope;
     node.kind = "view";
-    navidog::SqlServerIndexedViewState inspection;
-    navidog::SqlServerIndexedViewDraft draft;
+    quesail::SqlServerIndexedViewState inspection;
+    quesail::SqlServerIndexedViewDraft draft;
     QStringList keys;
     QString inspectedSelect;
     bool reading = false;
@@ -137,7 +137,7 @@ void MainWindow::sqlServerIndexedViewDialog(const QString& id, const navidog::Ca
         if (name) node.name = node.object = name->text().trimmed();
         draft = {select ? select->toPlainText() : QString{}, index->text().trimmed(), keys, inspection.identity};
         try {
-            auto statements = navidog::sqlServerIndexedViewStatements(*profile, node, draft);
+            auto statements = quesail::sqlServerIndexedViewStatements(*profile, node, draft);
             const auto indexSql = statements.takeLast();
             QString sql = statements.takeFirst() + ";\n" + statements.takeFirst() + ";\nGO\n";
             if (!statements.isEmpty()) sql += statements.first() + "\nGO\n";
@@ -196,8 +196,8 @@ void MainWindow::sqlServerIndexedViewDialog(const QString& id, const navidog::Ca
     connect(up, &QToolButton::clicked, &dialog, [&] { move(-1); });
     connect(down, &QToolButton::clicked, &dialog, [&] { move(1); });
     connect(cancel, &QPushButton::clicked, &dialog, &QDialog::reject);
-    connect(&service_, &navidog::QueryService::indexedViewInspectionCompleted, &dialog,
-        [&](const QString& responseId, navidog::SqlServerIndexedViewState result) {
+    connect(&service_, &quesail::QueryService::indexedViewInspectionCompleted, &dialog,
+        [&](const QString& responseId, quesail::SqlServerIndexedViewState result) {
             if (responseId != readId) return;
             reading = false;
             inspection = std::move(result);
@@ -223,8 +223,8 @@ void MainWindow::sqlServerIndexedViewDialog(const QString& id, const navidog::Ca
         refresh();
         feedbackText("正在建立唯一聚集索引…");
     });
-    connect(&service_, &navidog::QueryService::objectChangeCompleted, &dialog,
-        [&](const QString& responseId, const navidog::CatalogObjectChangeResult& result) {
+    connect(&service_, &quesail::QueryService::objectChangeCompleted, &dialog,
+        [&](const QString& responseId, const quesail::CatalogObjectChangeResult& result) {
             if (responseId != writeId) return;
             dialog.saving = false;
             if (result.applied) {

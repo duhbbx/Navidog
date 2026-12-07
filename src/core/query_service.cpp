@@ -1,34 +1,34 @@
-#include "navidog/bigquery.hpp"
-#include "navidog/kylin_catalog.hpp"
-#include "navidog/kyuubi_backend.hpp"
-#include "navidog/spark_catalog.hpp"
-#include "navidog/cql_indexes.hpp"
-#include "navidog/cql_views.hpp"
-#include "navidog/cql_table_design.hpp"
-#include "navidog/database_sql.hpp"
-#include "navidog/database_tools.hpp"
-#include "navidog/etcd_commands.hpp"
-#include "navidog/consul_commands.hpp"
-#include "navidog/nacos_commands.hpp"
-#include "navidog/operation_timing.hpp"
-#include "navidog/query_service.hpp"
-#include "navidog/remote_sqlite.hpp"
-#include "navidog/search_index.hpp"
-#include "navidog/vector_service.hpp"
-#include "navidog/zookeeper_commands.hpp"
+#include "quesail/bigquery.hpp"
+#include "quesail/kylin_catalog.hpp"
+#include "quesail/kyuubi_backend.hpp"
+#include "quesail/spark_catalog.hpp"
+#include "quesail/cql_indexes.hpp"
+#include "quesail/cql_views.hpp"
+#include "quesail/cql_table_design.hpp"
+#include "quesail/database_sql.hpp"
+#include "quesail/database_tools.hpp"
+#include "quesail/etcd_commands.hpp"
+#include "quesail/consul_commands.hpp"
+#include "quesail/nacos_commands.hpp"
+#include "quesail/operation_timing.hpp"
+#include "quesail/query_service.hpp"
+#include "quesail/remote_sqlite.hpp"
+#include "quesail/search_index.hpp"
+#include "quesail/vector_service.hpp"
+#include "quesail/zookeeper_commands.hpp"
 #include <QJsonDocument>
 #include <QJsonObject>
-#include "navidog/db2_materialized_query.hpp"
-#include "navidog/database.hpp"
-#include "navidog/ssh_session.hpp"
-#include "navidog/sql.hpp"
-#include "navidog/sql/compiler/worker_stack.hpp"
-#include "navidog/query_plan.hpp"
-#include "navidog/query_context.hpp"
-#include "navidog/query_data_source.hpp"
-#include "navidog/query_analysis.hpp"
-#include "navidog/redis_commands.hpp"
-#include "navidog/document_commands.hpp"
+#include "quesail/db2_materialized_query.hpp"
+#include "quesail/database.hpp"
+#include "quesail/ssh_session.hpp"
+#include "quesail/sql.hpp"
+#include "quesail/sql/compiler/worker_stack.hpp"
+#include "quesail/query_plan.hpp"
+#include "quesail/query_context.hpp"
+#include "quesail/query_data_source.hpp"
+#include "quesail/query_analysis.hpp"
+#include "quesail/redis_commands.hpp"
+#include "quesail/document_commands.hpp"
 #include <QElapsedTimer>
 #include <QHash>
 #include <QSemaphore>
@@ -37,7 +37,7 @@
 #include <map>
 #include <functional>
 
-namespace navidog {
+namespace quesail {
 class QueryWorker : public QObject {
 public:
     struct Session {
@@ -469,7 +469,7 @@ struct QueryLane {
     QueryLane() {
         worker->moveToThread(&thread);
         QObject::connect(&thread, &QThread::finished, worker, &QObject::deleteLater);
-        thread.setObjectName("navidog-query-session");
+        thread.setObjectName("quesail-query-session");
         thread.setStackSize(sql::compiler::workerStackBytes);
         thread.start();
     }
@@ -485,7 +485,7 @@ struct DataReadLane {
         worker->moveToThread(&thread);
         QObject::connect(&thread, &QThread::finished, worker, [this] { reader.reset(); });
         QObject::connect(&thread, &QThread::finished, worker, &QObject::deleteLater);
-        thread.setObjectName("navidog-data-page");
+        thread.setObjectName("quesail-data-page");
         thread.start();
     }
 
@@ -640,15 +640,15 @@ QueryService::QueryService(QObject* parent) : QObject(parent), worker_(new Query
     qRegisterMetaType<CatalogObjectDetails>();qRegisterMetaType<CatalogObjectChangeResult>();qRegisterMetaType<CatalogBatchDropResult>();
     qRegisterMetaType<SourceDesignResult>();qRegisterMetaType<TableTaskResult>();qRegisterMetaType<NamespaceOptions>();qRegisterMetaType<NamespaceResult>();qRegisterMetaType<QueryOutcome>(); qRegisterMetaType<CatalogResult>(); qRegisterMetaType<TableDesignResult>();qRegisterMetaType<DataPageResult>();qRegisterMetaType<DataCommitResult>(); worker_->moveToThread(&thread_);
     connect(&thread_, &QThread::finished, worker_, &QObject::deleteLater);
-    thread_.setObjectName("navidog-catalog-worker");
+    thread_.setObjectName("quesail-catalog-worker");
     thread_.setStackSize(sql::compiler::workerStackBytes);
     thread_.start();
     metadataWorker_->moveToThread(&metadataThread_);
     connect(&metadataThread_, &QThread::finished, metadataWorker_, &QObject::deleteLater);
-    metadataThread_.setObjectName("navidog-metadata-worker"); metadataThread_.start();
+    metadataThread_.setObjectName("quesail-metadata-worker"); metadataThread_.start();
     metadataDiskWorker_->moveToThread(&metadataDiskThread_);
     connect(&metadataDiskThread_, &QThread::finished, metadataDiskWorker_, &QObject::deleteLater);
-    metadataDiskThread_.setObjectName("navidog-metadata-disk");
+    metadataDiskThread_.setObjectName("quesail-metadata-disk");
     metadataDiskThread_.start();
 }
 QueryService::~QueryService() {
@@ -1090,14 +1090,14 @@ bool QueryService::submitMysqlEvent(const ConnectionProfile &profile, const QStr
 bool QueryService::readMysqlEvent(const ConnectionProfile &profile, const QString &name, QString requestId,
                                   const QString &schema) {
     return submitMysqlEvent(profile, requestId, false, [profile, name, schema](Database &db, const Cancellation &token) {
-        return navidog::readMysqlEvent(db, profile, name, token, schema);
+        return quesail::readMysqlEvent(db, profile, name, token, schema);
     });
 }
 
 bool QueryService::saveMysqlEvent(const ConnectionProfile &profile, const MysqlEventDefinition &before,
                                  const MysqlEventDraft &draft, QString requestId) {
     return submitMysqlEvent(profile, requestId, true, [profile, before, draft](Database &db, const Cancellation &token) {
-        navidog::saveMysqlEvent(db, profile, before, draft, token);
+        quesail::saveMysqlEvent(db, profile, before, draft, token);
         return before;
     });
 }
@@ -1193,7 +1193,7 @@ bool QueryService::createNamespace(const ConnectionProfile& p,const NamespaceDra
     invalidateMetadata(p.id,isCqlFamily(p.driver) || isMongoFamily(p.driver) ? QString{} : p.database);
     busy_=true;cancellation_=cancellation();auto token=cancellation_;
     QMetaObject::invokeMethod(worker_,[this,p,draft,id,token]{
-        auto result=navidog::createNamespace(p,draft,token);
+        auto result=quesail::createNamespace(p,draft,token);
         QMetaObject::invokeMethod(this,[this,id,result]{busy_=false;emit namespaceCompleted(id,result);},Qt::QueuedConnection);
     },Qt::QueuedConnection);return true;
 }
@@ -1374,7 +1374,7 @@ bool QueryService::dropNamespace(const ConnectionProfile& p,NamespaceKind kind,c
     cancellation_=cancellation();
     auto token=cancellation_;
     QMetaObject::invokeMethod(worker_,[this,p,kind,name,id,token,cascade,expectedIdentity]{
-        auto result=navidog::dropNamespace(p,kind,name,token,cascade,expectedIdentity);
+        auto result=quesail::dropNamespace(p,kind,name,token,cascade,expectedIdentity);
         QMetaObject::invokeMethod(this,[this,id,result]{busy_=false;emit namespaceCompleted(id,result);},Qt::QueuedConnection);
     },Qt::QueuedConnection);
     return true;
@@ -1385,4 +1385,4 @@ void QueryService::cancel() {
     for (const auto &read : std::as_const(dataReads_)) read.token->store(true);if(cancellation_)cancellation_->store(true);for(auto& entry:queryLanes_)if(entry.second->token)entry.second->token->store(true);}
 }
 
-void navidog::QueryService::cancelCatalog(){if(catalogBusy_ && cancellation_)cancellation_->store(true);}
+void quesail::QueryService::cancelCatalog(){if(catalogBusy_ && cancellation_)cancellation_->store(true);}

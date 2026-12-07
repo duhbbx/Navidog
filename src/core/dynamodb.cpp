@@ -1,5 +1,5 @@
-#include "navidog/dynamodb.hpp"
-#include "navidog/sql.hpp"
+#include "quesail/dynamodb.hpp"
+#include "quesail/sql.hpp"
 
 #include <QCryptographicHash>
 #include <QJsonArray>
@@ -9,7 +9,7 @@
 #include <cmath>
 #include <stdexcept>
 
-namespace navidog {
+namespace quesail {
 namespace {
 [[noreturn]] void fail(const QString& text) { throw std::runtime_error(text.toStdString()); }
 

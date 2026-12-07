@@ -1,7 +1,7 @@
 #include "intersystems_debugger.hpp"
 #include "intersystems_atelier.hpp"
-#include "navidog/database_tools.hpp"
-#include "navidog/iris_sources.hpp"
+#include "quesail/database_tools.hpp"
+#include "quesail/iris_sources.hpp"
 
 #include <QDeadlineTimer>
 #include <QEventLoop>
@@ -17,11 +17,11 @@
 #include <limits>
 #include <utility>
 
-#ifdef NAVIDOG_HAS_ATELIER_WEBSOCKET
+#ifdef QUESAIL_HAS_ATELIER_WEBSOCKET
 #include <QWebSocket>
 #endif
 
-namespace navidog {
+namespace quesail {
 namespace {
 constexpr qsizetype maxPacket = 4 * 1024 * 1024;
 
@@ -228,7 +228,7 @@ struct InterSystemsDebugger::Impl {
     AtelierDebugFrames frames;
     Cancellation targetCancel;
 
-#ifdef NAVIDOG_HAS_ATELIER_WEBSOCKET
+#ifdef QUESAIL_HAS_ATELIER_WEBSOCKET
     // Owned last so the socket closes before the Atelier connection releases its SSH tunnel.
     std::unique_ptr<QWebSocket> socket;
 
@@ -482,7 +482,7 @@ struct InterSystemsDebugger::Impl {
         snapshot.source=targetBody;
         if (chosen.key!=target.node.key) {
             const auto uri=chosen.key.toUtf8();
-            // Stack URIs are opaque to Navidog; verify grammar before placing
+            // Stack URIs are opaque to Quesail; verify grammar before placing
             // one into a command argument.
             static const QRegularExpression uriPattern(R"(\Adbgp://\|[A-Za-z0-9.%_\-]+\|[^\s\x00-\x1F]{1,512}\z)");
             snapshot.source="\n";
@@ -575,7 +575,7 @@ struct InterSystemsDebugger::Impl {
 };
 
 bool interSystemsDebuggerAvailable() {
-#ifdef NAVIDOG_HAS_ATELIER_WEBSOCKET
+#ifdef QUESAIL_HAS_ATELIER_WEBSOCKET
     return true;
 #else
     return false;
@@ -592,7 +592,7 @@ InterSystemsDebugger::~InterSystemsDebugger() = default;
 DebugCapabilities InterSystemsDebugger::inspect(const CatalogNode& node,const Cancellation& cancel) {
     auto& d=*impl_;
     auto capabilities=debugCapabilities(d.profile.driver,d.profile.serverVersion);
-#ifdef NAVIDOG_HAS_ATELIER_WEBSOCKET
+#ifdef QUESAIL_HAS_ATELIER_WEBSOCKET
     d.close();
     d.targetCancel.reset();
     d.output.clear();
@@ -623,7 +623,7 @@ DebugSnapshot InterSystemsDebugger::start(const DebugStart& start,const QVector<
                                          const Cancellation& targetCancel) {
     auto& d=*impl_;
     d.snapshot={};
-#ifdef NAVIDOG_HAS_ATELIER_WEBSOCKET
+#ifdef QUESAIL_HAS_ATELIER_WEBSOCKET
     try {
         if (!d.ready || d.activated || start.inContext || !d.socket)
             fail("请先检查 Atelier 调试环境。");
@@ -666,7 +666,7 @@ DebugSnapshot InterSystemsDebugger::start(const DebugStart& start,const QVector<
 
 DebugSnapshot InterSystemsDebugger::advance(DebugCommand action,const Cancellation& cancel) {
     auto& d=*impl_;
-#ifdef NAVIDOG_HAS_ATELIER_WEBSOCKET
+#ifdef QUESAIL_HAS_ATELIER_WEBSOCKET
     try {
         if (!d.activated || d.snapshot.state!=DebugState::Paused) fail("调试必须处于暂停状态。");
         const auto command=action==DebugCommand::Continue?"run":action==DebugCommand::StepInto?"step_into":
@@ -689,7 +689,7 @@ DebugSnapshot InterSystemsDebugger::advance(DebugCommand action,const Cancellati
 DebugSnapshot InterSystemsDebugger::refresh(int frame,const QVector<DebugBreakpoint>& markers,
                                            const QStringList& watches,const Cancellation& cancel) {
     auto& d=*impl_;
-#ifdef NAVIDOG_HAS_ATELIER_WEBSOCKET
+#ifdef QUESAIL_HAS_ATELIER_WEBSOCKET
     try {
         if (!d.activated || d.snapshot.state!=DebugState::Paused) fail("调试必须处于暂停状态。");
         d.updateBreakpoints(markers,cancel);
@@ -715,7 +715,7 @@ DebugSnapshot InterSystemsDebugger::refresh(int frame,const QVector<DebugBreakpo
 
 DebugSnapshot InterSystemsDebugger::stop() {
     auto& d=*impl_;
-#ifdef NAVIDOG_HAS_ATELIER_WEBSOCKET
+#ifdef QUESAIL_HAS_ATELIER_WEBSOCKET
     d.snapshot.error.clear();
     if (d.activated && d.socket && d.socketError.isEmpty() && !(d.targetCancel && d.targetCancel->load())) {
         try { d.command("detach",{},{},cancellation(),2000); }
@@ -731,7 +731,7 @@ DebugSnapshot InterSystemsDebugger::stop() {
 }
 
 std::optional<DebugSnapshot> InterSystemsDebugger::heartbeat() {
-#ifdef NAVIDOG_HAS_ATELIER_WEBSOCKET
+#ifdef QUESAIL_HAS_ATELIER_WEBSOCKET
     auto& d=*impl_;
     if (d.activated && !d.socketError.isEmpty()) {
         d.snapshot.error=d.socketError;

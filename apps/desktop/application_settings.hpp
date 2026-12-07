@@ -1,9 +1,9 @@
 #pragma once
 #include "workspace_tab_settings.hpp"
-#include "navidog/query_safety.hpp"
-#include "navidog/connection_options.hpp"
-#include "navidog/sql/compiler/formatter.hpp"
-#include "navidog/sql/optimizer/optimizer.hpp"
+#include "quesail/query_safety.hpp"
+#include "quesail/connection_options.hpp"
+#include "quesail/sql/compiler/formatter.hpp"
+#include "quesail/sql/optimizer/optimizer.hpp"
 #include <QString>
 class QWidget;
 enum class SshCursorStyle { Remote, Block, Bar, Underline };
@@ -31,11 +31,11 @@ struct ApplicationSettings {
        autoMetadata = true, editorCompletion = true, automaticUpdateCheck = true;
   int completionMinPrefix = 1;
   int editorFontSize = 12, editorIndentWidth = 4, queryRowLimit = 1000;
-  navidog::QuerySafetyPolicy querySafety;
+  quesail::QuerySafetyPolicy querySafety;
   DatabaseConsoleSettings databaseConsole;
   ObjectNavigationSettings objectNavigation;
   WorkspaceTabSettings workspaceTabs;
-  navidog::SshSessionOptions sshDefaults;
+  quesail::SshSessionOptions sshDefaults;
   SshCursorStyle sshCursorStyle = SshCursorStyle::Remote;
   bool sshCursorBlink = true;
 
@@ -50,10 +50,10 @@ struct ApplicationSettings {
 
   bool optimizerHep = true;
 
-  navidog::sql::compiler::FormatStyle formatting;
+  quesail::sql::compiler::FormatStyle formatting;
 };
 
-navidog::sql::optimizer::PlannerOptions
+quesail::sql::optimizer::PlannerOptions
 
 optimizationOptions(const ApplicationSettings &);
 
@@ -62,5 +62,5 @@ ApplicationSettings loadApplicationSettings(const QString &path);
 void saveApplicationSettings(const QString &path, const ApplicationSettings &);
 
 bool editApplicationSettings(QWidget *, const QString &path,
-                             navidog::sql::compiler::Dialect,
+                             quesail::sql::compiler::Dialect,
                              const QString &sample, int category = 0);

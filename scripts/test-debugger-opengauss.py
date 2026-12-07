@@ -12,22 +12,22 @@ import sys
 import time
 
 root = Path(__file__).resolve().parents[1]
-jar = Path(os.environ.get("NAVIDOG_DEBUG_OPENGAUSS_JAR", "/tmp/navidog-opengauss-jdbc.jar"))
+jar = Path(os.environ.get("QUESAIL_DEBUG_OPENGAUSS_JAR", "/tmp/quesail-opengauss-jdbc.jar"))
 if not jar.is_file():
-    raise SystemExit("Set NAVIDOG_DEBUG_OPENGAUSS_JAR to the official org.opengauss JDBC JAR")
-if jar.name == "navidog-opengauss-jdbc.jar" and hashlib.sha256(jar.read_bytes()).hexdigest() != "976a3eb98a9ca537a667be672d9bd8f6bc6415fcc6f4a782217a5bd7be30dc4f":
+    raise SystemExit("Set QUESAIL_DEBUG_OPENGAUSS_JAR to the official org.opengauss JDBC JAR")
+if jar.name == "quesail-opengauss-jdbc.jar" and hashlib.sha256(jar.read_bytes()).hexdigest() != "976a3eb98a9ca537a667be672d9bd8f6bc6415fcc6f4a782217a5bd7be30dc4f":
     raise SystemExit("JDBC checksum mismatch")
-container = "navidog-debugger-owned-" + secrets.token_hex(6)
+container = "quesail-debugger-owned-" + secrets.token_hex(6)
 password = "Nd9@" + secrets.token_hex(10)
 with socket.socket() as sock:
     sock.bind(("127.0.0.1", 0))
     port = str(sock.getsockname()[1])
-image = os.environ.get("NAVIDOG_DEBUG_OPENGAUSS_IMAGE", "enmotech/opengauss-lite:latest")
+image = os.environ.get("QUESAIL_DEBUG_OPENGAUSS_IMAGE", "enmotech/opengauss-lite:latest")
 startup = "IFS= read -r GS_PASSWORD; export GS_PASSWORD; exec entrypoint.sh gaussdb"
 if "lite" not in image:
-    startup = "IFS= read -r GS_PASSWORD; export GS_PASSWORD; printf 'enable_numa=false\\naffinity_mode=none\\n' > /tmp/navidog-mot.conf; exec entrypoint.sh gaussdb -c mot_config_file=/tmp/navidog-mot.conf -c max_process_memory=2GB -c shared_buffers=32MB -c cstore_buffers=16MB -c wal_buffers=8MB -c max_connections=100"
+    startup = "IFS= read -r GS_PASSWORD; export GS_PASSWORD; printf 'enable_numa=false\\naffinity_mode=none\\n' > /tmp/quesail-mot.conf; exec entrypoint.sh gaussdb -c mot_config_file=/tmp/quesail-mot.conf -c max_process_memory=2GB -c shared_buffers=32MB -c cstore_buffers=16MB -c wal_buffers=8MB -c max_connections=100"
 server = subprocess.Popen(
-    ["docker", "run", "-i", "--name", container, "--label", "app.navidog.test=true",
+    ["docker", "run", "-i", "--name", container, "--label", "app.quesail.test=true",
      "--memory=3g", "--cpus=2", "--shm-size=512m", "-p", "127.0.0.1:" + port + ":5432",
      "--entrypoint", "/bin/bash", image, "-c", startup],
     stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -71,15 +71,15 @@ try:
             time.sleep(3)
             break
         time.sleep(1)
-    result = sql("CREATE USER navidog_debugger WITH SYSADMIN PASSWORD '" + password + "';\n")
+    result = sql("CREATE USER quesail_debugger WITH SYSADMIN PASSWORD '" + password + "';\n")
     if result.returncode:
         raise RuntimeError((result.stdout+result.stderr).replace(password,"[redacted]"))
-    result=sql("CREATE DATABASE navidog_debugger_test OWNER navidog_debugger;\n")
+    result=sql("CREATE DATABASE quesail_debugger_test OWNER quesail_debugger;\n")
     if result.returncode:
         raise RuntimeError((result.stdout + result.stderr).replace(password, "[redacted]"))
-    env = dict(os.environ, NAVIDOG_DEBUG_OPENGAUSS_PORT=port,
-               NAVIDOG_DEBUG_OPENGAUSS_PASSWORD=password, NAVIDOG_DEBUG_OPENGAUSS_JAR=str(jar))
-    completed = subprocess.run([str(root / "build/navidog-debugger-tests"), "liveOpenGauss"], env=env, timeout=90)
+    env = dict(os.environ, QUESAIL_DEBUG_OPENGAUSS_PORT=port,
+               QUESAIL_DEBUG_OPENGAUSS_PASSWORD=password, QUESAIL_DEBUG_OPENGAUSS_JAR=str(jar))
+    completed = subprocess.run([str(root / "build/quesail-debugger-tests"), "liveOpenGauss"], env=env, timeout=90)
     sys.exit(completed.returncode)
 finally:
     subprocess.run(["docker", "rm", "-f", container], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)

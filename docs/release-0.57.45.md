@@ -1,4 +1,4 @@
-# Navidog 0.57.45
+# Quesail 0.57.45
 
 - PolarDB for MySQL supports transactional table editing, eligible cached result edits, bound routine calls, and assisted debugging.
 - Supported PolarDB kernels expose materialized view browsing, definition, creation, scheduled refresh controls, manual refresh, and deletion.

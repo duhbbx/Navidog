@@ -2,7 +2,7 @@
 #include <algorithm>
 #include <set>
 
-namespace navidog::sql::compiler {
+namespace quesail::sql::compiler {
 std::optional<Diagnostic> observeDb2Path(NameResolutionContext &context, const Db2PathSetting &setting) {
   std::vector<std::string> written;
   std::set<std::string> names;
@@ -51,4 +51,4 @@ std::optional<Diagnostic> observeDb2Path(NameResolutionContext &context, const D
   context.db2RoutinePath = resolved ? std::make_shared<const std::vector<std::string>>(std::move(written)) : nullptr;
   return {};
 }
-} // namespace navidog::sql::compiler
+} // namespace quesail::sql::compiler

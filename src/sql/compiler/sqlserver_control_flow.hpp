@@ -1,8 +1,8 @@
 #pragma once
 
-#include "navidog/sql/compiler/conversion.hpp"
+#include "quesail/sql/compiler/conversion.hpp"
 
-namespace navidog::sql::compiler {
+namespace quesail::sql::compiler {
 struct SqlServerControlBatch {
   RoutineCompilation procedure;
   std::vector<std::shared_ptr<const SqlServerBatchAnalysis>> leafResults;

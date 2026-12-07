@@ -1,4 +1,4 @@
-# Navidog 0.54.65
+# Quesail 0.54.65
 
 ## PostgreSQL dynamic SQL and completion
 

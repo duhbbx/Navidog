@@ -10,21 +10,21 @@
 #include <QUuid>
 #include <QVBoxLayout>
 
-NamespaceDialog::NamespaceDialog(const navidog::ConnectionProfile &p,
-                                 navidog::NamespaceKind kind,
-                                 navidog::QueryService &service, QWidget *parent,
+NamespaceDialog::NamespaceDialog(const quesail::ConnectionProfile &p,
+                                 quesail::NamespaceKind kind,
+                                 quesail::QueryService &service, QWidget *parent,
                                  const QString &keyspace)
     : Dialog(parent), profile_(p), kind_(kind), service_(service), keyspace_(keyspace) {
-  using namespace navidog::ui;
+  using namespace quesail::ui;
   namespace appearance = databaseActionForm;
-  const bool schema = kind == navidog::NamespaceKind::Schema,
-             local = p.driver == navidog::DatabaseKind::SQLite,
-             mongo = navidog::isMongoFamily(p.driver),
-             firebird = p.driver == navidog::DatabaseKind::Firebird,
-             oracle = navidog::usesOracleSql(p.driver),
-             oceanBase = p.driver == navidog::DatabaseKind::OceanBaseOracle,
-             cql = navidog::isCqlFamily(p.driver),
-             teradata = p.driver==navidog::DatabaseKind::Teradata;
+  const bool schema = kind == quesail::NamespaceKind::Schema,
+             local = p.driver == quesail::DatabaseKind::SQLite,
+             mongo = quesail::isMongoFamily(p.driver),
+             firebird = p.driver == quesail::DatabaseKind::Firebird,
+             oracle = quesail::usesOracleSql(p.driver),
+             oceanBase = p.driver == quesail::DatabaseKind::OceanBaseOracle,
+             cql = quesail::isCqlFamily(p.driver),
+             teradata = p.driver==quesail::DatabaseKind::Teradata;
   const auto title = cql ? (keyspace_.isEmpty() ? QString("新建键空间") : QString("编辑键空间"))
                      : oracle ? QString("新建用户 / Schema")
                      : schema ? QString("新建 Schema")
@@ -96,9 +96,9 @@ NamespaceDialog::NamespaceDialog(const navidog::ConnectionProfile &p,
   charset_ = select("namespaceCharset", "默认 · 输入以筛选字符集");
   collation_ = select("namespaceCollation", "默认 · 输入以筛选排序规则");
   const bool owner = teradata ||
-      (schema && !oracle && !cql && p.driver!=navidog::DatabaseKind::BigQuery && !navidog::isSpanner(p.driver) && !navidog::isStreamingSql(p.driver) && p.driver != navidog::DatabaseKind::DuckDb && p.driver!=navidog::DatabaseKind::Snowflake && p.driver!=navidog::DatabaseKind::DatabricksSql && p.driver!=navidog::DatabaseKind::Hive && !usesTranswarpWarehouse(p.driver) && !navidog::usesSparkObjectDialect(p.driver)) ||
-      (!schema && (navidog::usesNativePostgres(p.driver) || navidog::usesPostgresDatabaseCatalogJdbc(p.driver)));
-  const bool mysql = navidog::isMySqlFamily(p.driver);
+      (schema && !oracle && !cql && p.driver!=quesail::DatabaseKind::BigQuery && !quesail::isSpanner(p.driver) && !quesail::isStreamingSql(p.driver) && p.driver != quesail::DatabaseKind::DuckDb && p.driver!=quesail::DatabaseKind::Snowflake && p.driver!=quesail::DatabaseKind::DatabricksSql && p.driver!=quesail::DatabaseKind::Hive && !usesTranswarpWarehouse(p.driver) && !quesail::usesSparkObjectDialect(p.driver)) ||
+      (!schema && (quesail::usesNativePostgres(p.driver) || quesail::usesPostgresDatabaseCatalogJdbc(p.driver)));
+  const bool mysql = quesail::isMySqlFamily(p.driver);
   if (owner)
     fields->addRow("所有者", owner_);
   else
@@ -111,15 +111,15 @@ NamespaceDialog::NamespaceDialog(const navidog::ConnectionProfile &p,
     }
   } else
     charset_->hide();
-  if (mysql || (!schema && p.driver == navidog::DatabaseKind::SQLServer))
+  if (mysql || (!schema && p.driver == quesail::DatabaseKind::SQLServer))
     fields->addRow("排序规则", collation_);
   else
     collation_->hide();
-  if (!schema && (p.driver==navidog::DatabaseKind::OpenTenBase || p.driver==navidog::DatabaseKind::GBase8c)) {
-    sqlCompatibility_=new navidog::ui::Select(form_);
+  if (!schema && (p.driver==quesail::DatabaseKind::OpenTenBase || p.driver==quesail::DatabaseKind::GBase8c)) {
+    sqlCompatibility_=new quesail::ui::Select(form_);
     sqlCompatibility_->setObjectName("namespaceSqlCompatibility");
     sqlCompatibility_->addItem("服务器默认",QString{});
-    const bool gbase = p.driver==navidog::DatabaseKind::GBase8c;
+    const bool gbase = p.driver==quesail::DatabaseKind::GBase8c;
     sqlCompatibility_->addItem("PostgreSQL",gbase ? "PG" : "postgresql");
     sqlCompatibility_->addItem("Oracle 兼容",gbase ? "A" : "opentenbase_ora");
     if (gbase) {
@@ -135,15 +135,15 @@ NamespaceDialog::NamespaceDialog(const navidog::ConnectionProfile &p,
   confirmPassword_->setEchoMode(QLineEdit::Password);
   tablespace_ = select("namespaceTablespace", "默认");
   temporaryTablespace_ = select("namespaceTemporaryTablespace", "默认");
-  quota_ = new navidog::ui::NumberInput(form_);
+  quota_ = new quesail::ui::NumberInput(form_);
   quota_->setObjectName("namespaceQuota");
   quota_->setRange(0, 1048576);
   quota_->setSuffix(" MiB");
   quota_->setSpecialValueText("不分配配额");
-  grantSession_ = new navidog::ui::CheckBox("允许登录（CREATE SESSION）", form_);
+  grantSession_ = new quesail::ui::CheckBox("允许登录（CREATE SESSION）", form_);
   grantSession_->setObjectName("namespaceGrantSession");
   grantSession_->setChecked(true);
-  locked_ = new navidog::ui::CheckBox("锁定账户", form_);
+  locked_ = new quesail::ui::CheckBox("锁定账户", form_);
   locked_->setObjectName("namespaceLocked");
   if (oracle) {
     name_->setPlaceholderText("保持输入的大小写，如 APP_USER");
@@ -182,7 +182,7 @@ NamespaceDialog::NamespaceDialog(const navidog::ConnectionProfile &p,
     auto *line = new QHBoxLayout(pathRow);
     line->setContentsMargins(0, 0, 0, 0);
     line->addWidget(path_);
-    auto *browse = new navidog::ui::PushButton("选择");
+    auto *browse = new quesail::ui::PushButton("选择");
     browse->setObjectName("namespaceBrowse");
     connectionForm::buttonIcon(browse, "folder-open");
     line->addWidget(browse);
@@ -203,7 +203,7 @@ NamespaceDialog::NamespaceDialog(const navidog::ConnectionProfile &p,
   message_ = appearance::message({});
   message_->setObjectName("namespaceMessage");
   footer->addWidget(message_, 1);
-  retry_ = new navidog::ui::PushButton("重新加载选项");
+  retry_ = new quesail::ui::PushButton("重新加载选项");
   retry_->setObjectName("namespaceRetry");
   retry_->hide();
   footer->addWidget(retry_);
@@ -244,15 +244,15 @@ NamespaceDialog::NamespaceDialog(const navidog::ConnectionProfile &p,
   }
   for (auto *check : {grantSession_, locked_})
     connect(check, &QCheckBox::toggled, this, &NamespaceDialog::updatePreview);
-  connect(&service_, &navidog::QueryService::namespaceOptionsCompleted, this,
-          [this](const QString &id, const navidog::NamespaceOptions &result) {
+  connect(&service_, &quesail::QueryService::namespaceOptionsCompleted, this,
+          [this](const QString &id, const quesail::NamespaceOptions &result) {
             if (id != optionsId_)
               return;
             loading_ = false;
             options_ = result;
             if (replication_) {
               if (result.keyspace) {
-                const auto editable = navidog::editableKeyspaceReplication(*result.keyspace);
+                const auto editable = quesail::editableKeyspaceReplication(*result.keyspace);
                 replication_->setPlainText(editable.value_or(QString{}));
                 replication_->setReadOnly(!editable);
                 replication_->setPlaceholderText(editable ? QString{} : "当前复制策略需通过 CQL 修改");
@@ -283,8 +283,8 @@ NamespaceDialog::NamespaceDialog(const navidog::ConnectionProfile &p,
             updatePreview();
           });
   connect(
-      &service_, &navidog::QueryService::namespaceCompleted, this,
-      [this](const QString &id, const navidog::NamespaceResult &result) {
+      &service_, &quesail::QueryService::namespaceCompleted, this,
+      [this](const QString &id, const quesail::NamespaceResult &result) {
         if (id != createId_)
           return;
         applying_ = false;
@@ -305,15 +305,15 @@ NamespaceDialog::NamespaceDialog(const navidog::ConnectionProfile &p,
                 : result.error;
         message_->setText(error);
         updatePreview();
-        navidog::ui::MessageDialog::warning(this, keyspace_.isEmpty() ? "创建失败" : "保存失败", error);
+        quesail::ui::MessageDialog::warning(this, keyspace_.isEmpty() ? "创建失败" : "保存失败", error);
       });
   updatePreview();
   name_->setFocus();
   if (!local && !mongo && !firebird)
     QTimer::singleShot(0, this, &NamespaceDialog::loadOptions);
 }
-navidog::NamespaceDraft NamespaceDialog::draft() const {
-  navidog::NamespaceDraft d;
+quesail::NamespaceDraft NamespaceDialog::draft() const {
+  quesail::NamespaceDraft d;
   d.kind = kind_;
   d.name = name_->text();
   d.owner = owner_->currentText();
@@ -375,11 +375,11 @@ void NamespaceDialog::updatePreview() {
   }
   bool valid = true;
   try {
-    auto sql = navidog::namespaceSql(profile_, draft());
-    if (navidog::usesOracleSql(profile_.driver) &&
+    auto sql = quesail::namespaceSql(profile_, draft());
+    if (quesail::usesOracleSql(profile_.driver) &&
         password_->text() != confirmPassword_->text())
       throw std::runtime_error("两次输入的密码不一致。");
-    if (profile_.driver == navidog::DatabaseKind::SQLite) {
+    if (profile_.driver == quesail::DatabaseKind::SQLite) {
       sql =
           "-- SQLite 数据库由新文件创建，不执行 CREATE DATABASE。\n-- 文件：" +
           draft().filePath;
@@ -400,17 +400,17 @@ void NamespaceDialog::accept() {
   if (loading_ || applying_ || partial_ || name_->text().trimmed().isEmpty() ||
       (!keyspace_.isEmpty() && !options_.keyspace))
     return;
-  if (navidog::usesOracleSql(profile_.driver) &&
+  if (quesail::usesOracleSql(profile_.driver) &&
       password_->text() != confirmPassword_->text()) {
     message_->setText("两次输入的密码不一致。");
     return;
   }
-  if (navidog::isMySqlFamily(profile_.driver)) {
+  if (quesail::isMySqlFamily(profile_.driver)) {
     updateCollations(true);
     updatePreview();
   }
   try {
-    navidog::namespaceSql(profile_, draft());
+    quesail::namespaceSql(profile_, draft());
   } catch (const std::exception &e) {
     message_->setText(QString::fromUtf8(e.what()));
     return;
@@ -433,19 +433,19 @@ void NamespaceDialog::reject() {
   Dialog::reject();
 }
 
-NamespaceDropDialog::NamespaceDropDialog(navidog::DatabaseKind driver,
-                                         navidog::NamespaceKind kind,
+NamespaceDropDialog::NamespaceDropDialog(quesail::DatabaseKind driver,
+                                         quesail::NamespaceKind kind,
                                          const QString &name, const QString &sql,
                                          QWidget *parent, bool cascade)
-    : Dialog(parent), name_(name), confirmation_(new navidog::ui::TextInput(this)) {
-  const bool database = kind == navidog::NamespaceKind::Database;
-  const bool keyspace = navidog::isCqlFamily(driver);
+    : Dialog(parent), name_(name), confirmation_(new quesail::ui::TextInput(this)) {
+  const bool database = kind == quesail::NamespaceKind::Database;
+  const bool keyspace = quesail::isCqlFamily(driver);
   const auto object = keyspace ? QString("键空间") : database ? QString("数据库")
-                      : driver == navidog::DatabaseKind::Oracle
+                      : driver == quesail::DatabaseKind::Oracle
                           ? QString("用户 / Schema") : QString("Schema");
-  using namespace navidog::ui;
+  using namespace quesail::ui;
   namespace appearance = databaseActionForm;
-  const bool force=database && cascade && driver==navidog::DatabaseKind::CustomPostgres;
+  const bool force=database && cascade && driver==quesail::DatabaseKind::CustomPostgres;
   const auto command = (force ? "强制删除" : cascade ? "级联删除" : "删除") + object;
   setObjectName("namespaceDropDialog");
   setProperty("databaseAction", true);
@@ -457,21 +457,21 @@ NamespaceDropDialog::NamespaceDropDialog(navidog::DatabaseKind driver,
   auto *warning = appearance::panel(layout, "databaseActionWarning");
   warning->addWidget(appearance::message(
       keyspace ? "将永久删除此键空间及其中的表、视图以及数据。本地标签和草稿会保留。"
-      : navidog::isMongoFamily(driver) ? "将永久删除此数据库及其中的集合、索引和数据。目标数据库会话会关闭，本地标签和草稿会保留。"
-      : driver == navidog::DatabaseKind::Dolt ? "将删除整个 Dolt 仓库，影响所有分支、提交历史和数据。目标会话会关闭，本地标签和草稿会保留。"
-      : driver == navidog::DatabaseKind::Firebird ? "将永久删除服务器上的数据库文件及关联文件。Firebird 会拒绝删除仍有其他活动连接的数据库。"
-      : driver == navidog::DatabaseKind::Snowflake
+      : quesail::isMongoFamily(driver) ? "将永久删除此数据库及其中的集合、索引和数据。目标数据库会话会关闭，本地标签和草稿会保留。"
+      : driver == quesail::DatabaseKind::Dolt ? "将删除整个 Dolt 仓库，影响所有分支、提交历史和数据。目标会话会关闭，本地标签和草稿会保留。"
+      : driver == quesail::DatabaseKind::Firebird ? "将永久删除服务器上的数据库文件及关联文件。Firebird 会拒绝删除仍有其他活动连接的数据库。"
+      : driver == quesail::DatabaseKind::Snowflake
           ? (cascade ? "将删除此命名空间及其中对象，并级联删除引用其主键或唯一键的外键。"
                      : "将删除此命名空间及其中对象。存在引用其主键或唯一键的外键时，Snowflake 会拒绝删除。")
       : force ? "将永久删除数据库及其内容。服务器会尝试终止连接到目标数据库的其他会话，未提交事务会回滚。"
       : database
           ? "将永久删除数据库及其内容。目标库会话会关闭，未提交事务会回滚。本地标签和草稿会保留。"
-          : cascade && driver == navidog::DatabaseKind::Db2
+          : cascade && driver == quesail::DatabaseKind::Db2
                     ? "将删除此 Schema 及其中对象。发现其他 Schema 中的目录依赖时，应用会停止。"
             "操作需要 Db2 的 ADMIN_DROP_SCHEMA 权限和 SYSTOOLSPACE 表空间。"
-          : cascade && driver == navidog::DatabaseKind::SQLServer
+          : cascade && driver == quesail::DatabaseKind::SQLServer
                     ? "将删除此 Schema 及其对象。发现范围外的依赖后回滚操作。"
-          : cascade && driver == navidog::DatabaseKind::DuckDb
+          : cascade && driver == quesail::DatabaseKind::DuckDb
                     ? "将删除此 Schema 及其中的对象。其他 Schema 中引用这些对象的视图可能失效。"
           : cascade ? "将删除此对象及其中的内容，也可能删除其他 Schema 中的依赖对象。"
                     : "将删除此对象。数据库会拒绝删除仍有对象或被依赖的 Schema。",
@@ -541,7 +541,7 @@ void NamespaceDropDialog::done(int result) {
   }
 }
 
-void NamespaceDropDialog::finish(const navidog::NamespaceResult& result) {
+void NamespaceDropDialog::finish(const quesail::NamespaceResult& result) {
   setApplying(false);
   if (result.applied) Dialog::done(QDialog::Accepted);
   else feedback_->setText(result.cancelled ? "删除已停止，请刷新目录核对结果" : result.error);

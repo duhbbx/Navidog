@@ -1,14 +1,14 @@
 #include "ignite3_objects.hpp"
-#include "navidog/data_edit.hpp"
-#include "navidog/database_tools.hpp"
-#include "navidog/result_export.hpp"
+#include "quesail/data_edit.hpp"
+#include "quesail/database_tools.hpp"
+#include "quesail/result_export.hpp"
 #include <QSaveFile>
 #include <QUuid>
 #include "table_design_internal.hpp"
 #include <QSet>
 #include <limits>
 
-namespace navidog {
+namespace quesail {
 namespace {
 using design::fail;
 constexpr auto kind=DatabaseKind::Ignite3;

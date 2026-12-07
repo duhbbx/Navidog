@@ -3,7 +3,7 @@
 #include <algorithm>
 #include <iterator>
 
-namespace navidog::sql::compiler {
+namespace quesail::sql::compiler {
 namespace {
 using Event = PgEventTriggerEvent;
 constexpr std::pair<Event, std::string_view> events[] = {
@@ -201,4 +201,4 @@ Statement Parser::postgresEventTriggerStatement() {
     fail("unexpected PostgreSQL event trigger clause");
   return statement;
 }
-} // namespace navidog::sql::compiler
+} // namespace quesail::sql::compiler

@@ -1,94 +1,94 @@
-#include "navidog/materialize.hpp"
-#include "navidog/intersystems.hpp"
-#include "navidog/firebird_schema_export.hpp"
-#include "navidog/kwdb.hpp"
-#include "navidog/http_documents.hpp"
-#include "navidog/questdb.hpp"
-#include "navidog/tdengine.hpp"
-#include "navidog/iotdb.hpp"
-#include "navidog/cnosdb.hpp"
-#include "navidog/view_design.hpp"
-#include "navidog/analytical_jdbc.hpp"
-#include "navidog/statement_templates.hpp"
-#include "navidog/spanner.hpp"
-#include "navidog/risingwave.hpp"
-#include "navidog/hana.hpp"
-#include "navidog/neo4j.hpp"
-#include "navidog/nebula_design.hpp"
-#include "navidog/bigquery.hpp"
-#include "navidog/result_export.hpp"
-#include "navidog/cql_indexes.hpp"
-#include "navidog/cql_schema_export.hpp"
-#include "navidog/cql_values.hpp"
-#include "navidog/cql_views.hpp"
-#include "navidog/sqlite_view_rename.hpp"
-#include "navidog/remote_sqlite.hpp"
-#include "navidog/search_index.hpp"
-#include "navidog/http_services.hpp"
+#include "quesail/materialize.hpp"
+#include "quesail/intersystems.hpp"
+#include "quesail/firebird_schema_export.hpp"
+#include "quesail/kwdb.hpp"
+#include "quesail/http_documents.hpp"
+#include "quesail/questdb.hpp"
+#include "quesail/tdengine.hpp"
+#include "quesail/iotdb.hpp"
+#include "quesail/cnosdb.hpp"
+#include "quesail/view_design.hpp"
+#include "quesail/analytical_jdbc.hpp"
+#include "quesail/statement_templates.hpp"
+#include "quesail/spanner.hpp"
+#include "quesail/risingwave.hpp"
+#include "quesail/hana.hpp"
+#include "quesail/neo4j.hpp"
+#include "quesail/nebula_design.hpp"
+#include "quesail/bigquery.hpp"
+#include "quesail/result_export.hpp"
+#include "quesail/cql_indexes.hpp"
+#include "quesail/cql_schema_export.hpp"
+#include "quesail/cql_values.hpp"
+#include "quesail/cql_views.hpp"
+#include "quesail/sqlite_view_rename.hpp"
+#include "quesail/remote_sqlite.hpp"
+#include "quesail/search_index.hpp"
+#include "quesail/http_services.hpp"
 #include "../src/drivers/timeseries_http.hpp"
-#include "navidog/meilisearch.hpp"
-#include "navidog/manticore.hpp"
-#include "navidog/access.hpp"
-#include "navidog/dynamodb.hpp"
-#include "navidog/solr.hpp"
-#include "navidog/oracle_schema_export.hpp"
-#include "navidog/manual_jdbc_profiles.hpp"
+#include "quesail/meilisearch.hpp"
+#include "quesail/manticore.hpp"
+#include "quesail/access.hpp"
+#include "quesail/dynamodb.hpp"
+#include "quesail/solr.hpp"
+#include "quesail/oracle_schema_export.hpp"
+#include "quesail/manual_jdbc_profiles.hpp"
 #include "../src/core/jdbc_catalog.hpp"
-#include "navidog/sqlserver_dependency_drop.hpp"
-#include "navidog/sqlserver_schema_export.hpp"
-#include "navidog/postgres_routine.hpp"
-#include "navidog/timescale_design.hpp"
-#include "navidog/pgwire_export.hpp"
-#include "navidog/cockroach_schema_export.hpp"
-#include "navidog/cockroach_materialized_view.hpp"
-#include "navidog/dameng_schema_export.hpp"
-#include "navidog/jdbc_routine_call.hpp"
-#include "navidog/mysql_accounts.hpp"
-#include "navidog/mysql_event_design.hpp"
-#include "navidog/server_accounts.hpp"
-#include "navidog/table_actions.hpp"
-#include "navidog/database_tools.hpp"
-#include "navidog/document_commands.hpp"
-#include "navidog/database_sql.hpp"
-#include "navidog/tablespaces.hpp"
-#include "navidog/result_filter.hpp"
-#include "navidog/data_edit.hpp"
-#include "navidog/debugger.hpp"
-#include "navidog/bulk_tables.hpp"
-#include "navidog/redis_commands.hpp"
-#include "navidog/connection_options.hpp"
-#include "navidog/transwarp_catalog.hpp"
-#include "navidog/sequence_design.hpp"
-#include "navidog/tdsql_table.hpp"
-#include "navidog/goldendb.hpp"
-#include "navidog/package_design.hpp"
-#include "navidog/package_members.hpp"
-#include "navidog/trigger_design.hpp"
+#include "quesail/sqlserver_dependency_drop.hpp"
+#include "quesail/sqlserver_schema_export.hpp"
+#include "quesail/postgres_routine.hpp"
+#include "quesail/timescale_design.hpp"
+#include "quesail/pgwire_export.hpp"
+#include "quesail/cockroach_schema_export.hpp"
+#include "quesail/cockroach_materialized_view.hpp"
+#include "quesail/dameng_schema_export.hpp"
+#include "quesail/jdbc_routine_call.hpp"
+#include "quesail/mysql_accounts.hpp"
+#include "quesail/mysql_event_design.hpp"
+#include "quesail/server_accounts.hpp"
+#include "quesail/table_actions.hpp"
+#include "quesail/database_tools.hpp"
+#include "quesail/document_commands.hpp"
+#include "quesail/database_sql.hpp"
+#include "quesail/tablespaces.hpp"
+#include "quesail/result_filter.hpp"
+#include "quesail/data_edit.hpp"
+#include "quesail/debugger.hpp"
+#include "quesail/bulk_tables.hpp"
+#include "quesail/redis_commands.hpp"
+#include "quesail/connection_options.hpp"
+#include "quesail/transwarp_catalog.hpp"
+#include "quesail/sequence_design.hpp"
+#include "quesail/tdsql_table.hpp"
+#include "quesail/goldendb.hpp"
+#include "quesail/package_design.hpp"
+#include "quesail/package_members.hpp"
+#include "quesail/trigger_design.hpp"
 #include "../src/core/dolt_catalog.hpp"
-#include "navidog/query_data_source.hpp"
-#include "navidog/namespace_design.hpp"
-#include "navidog/innodb_tablespace_transport.hpp"
-#include "navidog/node_actions.hpp"
-#include "navidog/object_management.hpp"
-#include "navidog/view_design.hpp"
-#include "navidog/snowflake_catalog.hpp"
-#include "navidog/databricks_catalog.hpp"
-#include "navidog/hive_catalog.hpp"
-#include "navidog/spark_catalog.hpp"
-#include "navidog/impala_catalog.hpp"
-#include "navidog/kyuubi_backend.hpp"
-#include "navidog/kylin_catalog.hpp"
-#include "navidog/warehouse_data_edit.hpp"
-#include "navidog/server_accounts.hpp"
-#include "navidog/metadata_cache.hpp"
-#include "navidog/source_design.hpp"
+#include "quesail/query_data_source.hpp"
+#include "quesail/namespace_design.hpp"
+#include "quesail/innodb_tablespace_transport.hpp"
+#include "quesail/node_actions.hpp"
+#include "quesail/object_management.hpp"
+#include "quesail/view_design.hpp"
+#include "quesail/snowflake_catalog.hpp"
+#include "quesail/databricks_catalog.hpp"
+#include "quesail/hive_catalog.hpp"
+#include "quesail/spark_catalog.hpp"
+#include "quesail/impala_catalog.hpp"
+#include "quesail/kyuubi_backend.hpp"
+#include "quesail/kylin_catalog.hpp"
+#include "quesail/warehouse_data_edit.hpp"
+#include "quesail/server_accounts.hpp"
+#include "quesail/metadata_cache.hpp"
+#include "quesail/source_design.hpp"
 #include <QBuffer>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QTest>
 #include <limits>
 
-using namespace navidog;
+using namespace quesail;
 
 namespace {
 QueryResult mockRows(const QVector<QVector<QVariant>>& rows) {
@@ -1284,7 +1284,7 @@ private slots:
         QVERIFY_EXCEPTION_THROWN(kwdbRewriteSource(trigger,rewritten+" DROP TABLE sensors;"),std::runtime_error);
     }
     void influxFluxTransportAndCachedWhere() {
-        using namespace navidog::native;
+        using namespace quesail::native;
         const QString script = R"(from(bucket: "sensors") |> range(start: -1h))";
         const auto request = influxFluxQuery(script, "Lab & North#1");
         QCOMPARE(request.target, QByteArray("/api/v2/query?org=Lab%20%26%20North%231"));
@@ -1345,7 +1345,7 @@ private slots:
     }
 
     void influxQlV1QueryAndSeries() {
-        using namespace navidog::native;
+        using namespace quesail::native;
         const auto read = influxQlV1Query("SELECT * FROM cpu WHERE host = 'a&b'", "west & north");
         QCOMPARE(read.method, QByteArray("GET"));
         QVERIFY(read.target.startsWith("/query?q=SELECT%20%2A%20FROM%20cpu"));
@@ -1377,7 +1377,7 @@ private slots:
     }
 
     void influxV3JsonLinesWorkspace() {
-        using namespace navidog::native;
+        using namespace quesail::native;
         const auto query = influxV3Query("WITH sample AS (SELECT 1 AS n) SELECT n FROM sample", "metrics", true);
         QCOMPARE(query.method, QByteArray("POST"));
         QCOMPARE(query.target, QByteArray("/api/v3/query_sql"));
@@ -1426,7 +1426,7 @@ private slots:
     }
 
     void victoriaMetricsQueryAndSampleFilters() {
-        using namespace navidog::native;
+        using namespace quesail::native;
         const auto instant = victoriaMetricsQuery("sum(up{job=\"a&b\"})", {});
         QCOMPARE(instant.target, QByteArray("/prometheus/api/v1/query"));
         QCOMPARE(instant.method, QByteArray("POST"));
@@ -2398,7 +2398,7 @@ private slots:
         QVERIFY(ddl.indexOf("CREATE VIEW `z`")<ddl.indexOf("CREATE VIEW `a`"));
         QVERIFY(ddl.contains("CREATE DEFINER = `ops`@`%` EVENT `warehouse`.`sweep`"));
         QVERIFY(ddl.contains("DISABLE\nCOMMENT 'Example'\nDO\nBEGIN SELECT 1; END"));
-        QVERIFY(ddl.contains("DELIMITER __NAVIDOG_GBASE_END__"));
+        QVERIFY(ddl.contains("DELIMITER __QUESAIL_GBASE_END__"));
         QVERIFY(supportsDatabaseSqlDump(profile.driver,false,false));
         QVERIFY(!supportsDatabaseSqlDump(profile.driver,false,true));
         QVERIFY(nodeActions("database",true,profile.driver).contains(NodeAction::DumpDatabaseSql));
@@ -3523,7 +3523,7 @@ private slots:
         for (const auto driver:{DatabaseKind::CustomJdbc,DatabaseKind::JdbcX}) {
             QCOMPARE(cachedSqlDialect(driver,result),DatabaseKind::PostgreSQL);
             QCOMPARE(exportResult(result,ResultExportFormat::Sql,driver,"a\"b"),
-                QByteArray("-- Navidog: cached result only; binary values preserved.\n"
+                QByteArray("-- Quesail: cached result only; binary values preserved.\n"
                     "INSERT INTO \"a\"\"b\" (\"identifier\", \"enabled\", \"amount\", \"payload\", \"label\") "
                     "VALUES (9007199254740995, TRUE, 12345678901234567890.000000123, decode('0001ff','hex'), E'O''Reilly\\\\a');\n"));
         }
@@ -7362,7 +7362,7 @@ private slots:
         const auto secondView = sql.indexOf("CREATE VIEW `a_report`");
         QVERIFY(table >= 0 && insert > table && firstView > insert && secondView > firstView);
         QVERIFY(!sql.contains("dolt_history_items"));
-        QVERIFY(sql.contains("SET SESSION foreign_key_checks = @navidog_dump_fk"));
+        QVERIFY(sql.contains("SET SESSION foreign_key_checks = @quesail_dump_fk"));
     }
     void doltMenusAndStatementsMatchNativeCapabilities() {
         using K = DatabaseKind;
@@ -7513,7 +7513,7 @@ private slots:
         after.objects.last().referenceTable = "new_source";
         const auto replacement = tableChangeSql(profile,foreign,after);
         QCOMPARE(replacement.size(),2);
-        QVERIFY(replacement[0].contains("DROP FOREIGN KEY `fk_item`, ADD CONSTRAINT `navidog_constraint_"));
+        QVERIFY(replacement[0].contains("DROP FOREIGN KEY `fk_item`, ADD CONSTRAINT `quesail_constraint_"));
         QVERIFY(replacement[1].contains("ADD CONSTRAINT `fk_item` FOREIGN KEY"));
 
         after = before;
@@ -7539,12 +7539,12 @@ private slots:
         after.columns[1].primaryKey = 1;
         const auto keyPlan = tableChangeSql(profile,compositeBase,after);
         QCOMPARE(keyPlan.size(),6);
-        QVERIFY(keyPlan[0].startsWith("CREATE UNIQUE INDEX `navidog_primary_"));
-        QVERIFY(keyPlan[1].startsWith("CREATE UNIQUE INDEX `navidog_primary_"));
+        QVERIFY(keyPlan[0].startsWith("CREATE UNIQUE INDEX `quesail_primary_"));
+        QVERIFY(keyPlan[1].startsWith("CREATE UNIQUE INDEX `quesail_primary_"));
         QCOMPARE(keyPlan[2],QString("ALTER TABLE `sample`.`items` DROP PRIMARY KEY"));
         QCOMPARE(keyPlan[3],QString("ALTER TABLE `sample`.`items` ADD PRIMARY KEY (`number`) NONCLUSTERED"));
-        QVERIFY(keyPlan[4].startsWith("DROP INDEX `navidog_primary_"));
-        QVERIFY(keyPlan[5].startsWith("DROP INDEX `navidog_primary_"));
+        QVERIFY(keyPlan[4].startsWith("DROP INDEX `quesail_primary_"));
+        QVERIFY(keyPlan[5].startsWith("DROP INDEX `quesail_primary_"));
 
         TableTask task;
         task.node = table;
@@ -7614,8 +7614,8 @@ private slots:
         using Mode = JdbcRoutineArgumentMode;
         const auto sql = mysqlRoutineCallSql(DatabaseKind::MySQL,definition,
             {{0,{Mode::Value,"example 'text'"}},{1,{Mode::Value,"9007199254740993.01"}}});
-        QVERIFY(sql.contains("CALL `sample`.`monthly`(@navidog_arg_1, @navidog_arg_2, @navidog_arg_3)"));
-        QVERIFY(sql.contains("SELECT @navidog_arg_2 AS `amount`, @navidog_arg_3 AS `code`"));
+        QVERIFY(sql.contains("CALL `sample`.`monthly`(@quesail_arg_1, @quesail_arg_2, @quesail_arg_3)"));
+        QVERIFY(sql.contains("SELECT @quesail_arg_2 AS `amount`, @quesail_arg_3 AS `code`"));
         QVERIFY(!sql.contains("9007199254740993.01"));
         QVERIFY_EXCEPTION_THROWN(mysqlRoutineCallSql(DatabaseKind::MySQL,definition,{{1,{Mode::Value,"1 OR 1=1"}}}),std::runtime_error);
     }
@@ -7739,7 +7739,7 @@ private slots:
         values.rows = {{number,"true",QByteArray::fromHex("1234"),QString("A'B")}};
         const auto sql = exportResult(values,ResultExportFormat::Sql,profile.driver,"Table");
         QVERIFY(sql.contains(number.toUtf8()));
-        QVERIFY(sql.contains("WRITEAPPEND(navidog_blob_3, 2, 0x1234)"));
+        QVERIFY(sql.contains("WRITEAPPEND(quesail_blob_3, 2, 0x1234)"));
         QVERIFY(sql.contains("LENGTH('A''B')"));
         QCOMPARE(filterCachedResult(values,profile.driver,"amount > 5 AND flag = TRUE",token),(QVector<int>{0}));
         TableColumn field;
@@ -7868,7 +7868,7 @@ private slots:
         QVERIFY(call.parameters[0].output);
         QVERIFY(call.parameters[1].output);
         const auto invocation = jdbcDebugCallSql(kind,source,{{1,"DEFAULT"}});
-        QVERIFY(invocation.contains("navidog_debug_return := \"App\".\"Price\"(\"LABEL\" => navidog_debug_arg_3);"));
+        QVERIFY(invocation.contains("quesail_debug_return := \"App\".\"Price\"(\"LABEL\" => quesail_debug_arg_3);"));
     }
     void yashanStorageAndAccountPlansUseNativeClauses() {
         ConnectionProfile profile;
@@ -7914,8 +7914,8 @@ private slots:
         QVERIFY(sql.contains("INSERT INTO \"Sample Table\" (\"Id\", \"Old time\", \"when\", \"Payload\", \"Details\", \"Description\")"));
         QVERIFY(sql.contains("90071992547409930.012345, CAST(TIMESTAMP '2026-11-01 01:05:07' AS DATE)"));
         QVERIFY(sql.contains("TIMESTAMP '2026-11-01 01:05:07.123456789 -04:00'"));
-        QVERIFY(sql.contains("SYS.DBMS_LOB.WRITEAPPEND(navidog_blob_4, 2000,"));
-        QVERIFY(sql.contains("SYS.DBMS_LOB.WRITEAPPEND(navidog_blob_4, 400,"));
+        QVERIFY(sql.contains("SYS.DBMS_LOB.WRITEAPPEND(quesail_blob_4, 2000,"));
+        QVERIFY(sql.contains("SYS.DBMS_LOB.WRITEAPPEND(quesail_blob_4, 400,"));
         QVERIFY(sql.contains(" || TO_CLOB('" + QString::fromUtf8("🙂 tail''").toUtf8() + "')"));
         QVERIFY(sql.contains("N'quoted '''"));
         QVERIFY(sql.endsWith("END;\n/\n"));

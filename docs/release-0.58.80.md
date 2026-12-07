@@ -1,4 +1,4 @@
-# Navidog 0.58.80
+# Quesail 0.58.80
 
 - Export Ignite 3 schema definitions and table SQL, and copy tables with optional data. The SQL catalog supplies columns, indexes, distribution zones and storage profiles. Use the original DDL to recover column defaults.
 

@@ -1,4 +1,4 @@
-# Navidog 0.57.95
+# Quesail 0.57.95
 
 ## Easysearch
 

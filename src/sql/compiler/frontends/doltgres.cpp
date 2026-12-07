@@ -1,6 +1,6 @@
 #include "frontends.hpp"
 
-namespace navidog::sql::compiler {
+namespace quesail::sql::compiler {
 bool DoltgresParser::sessionStatementAhead() const {
   if (at("SHOW") && (at("TABLES", 1) || (at("CREATE", 1) && at("TABLE", 2)))) return false;
   return PostgreSQLParser::sessionStatementAhead();
@@ -53,4 +53,4 @@ Statement DoltgresParser::inspectionStatement() {
   }
   return query;
 }
-} // namespace navidog::sql::compiler
+} // namespace quesail::sql::compiler

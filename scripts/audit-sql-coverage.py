@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run a small offline coverage audit against Navidog's compiler CLI.
+"""Run a small offline coverage audit against Quesail's compiler CLI.
 
 Statement rows exercise the SQL parser and validator. Routine rows exercise
 the procedural parser, validator, and same-dialect generator together.
@@ -110,7 +110,7 @@ CASES = [
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("compiler", nargs="?", default="build/bin/navidog-sql")
+    parser.add_argument("compiler", nargs="?", default="build/bin/quesail-sql")
     args = parser.parse_args()
     compiler = str(Path(args.compiler).resolve())
     print("dialect\tfeature\tstage\tstatus\tdiagnostic")

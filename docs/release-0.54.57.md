@@ -1,4 +1,4 @@
-# Navidog 0.54.57
+# Quesail 0.54.57
 
 ## Object completion in inspection and partition statements
 

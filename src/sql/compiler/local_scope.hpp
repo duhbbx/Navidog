@@ -1,8 +1,8 @@
 #pragma once
 
-#include "navidog/sql/compiler/compiler.hpp"
+#include "quesail/sql/compiler/compiler.hpp"
 
-namespace navidog::sql::compiler {
+namespace quesail::sql::compiler {
 inline std::vector<std::string> canonicalLocalName(std::vector<std::string> name, DialectProfile profile) {
   if (isMySqlDialect(profile.dialect) || profile.dialect == Dialect::SQLServer ||
       profile.dialect == Dialect::SqlAnywhere || profile.extension == SqlExtension::DuckDb)
@@ -58,4 +58,4 @@ public:
     return found == types.end() ? nullptr : found->second;
   }
 };
-} // namespace navidog::sql::compiler
+} // namespace quesail::sql::compiler

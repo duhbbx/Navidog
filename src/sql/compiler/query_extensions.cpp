@@ -1,10 +1,10 @@
 #include "parser.hpp"
-#include "navidog/sql/compiler/dialect_features.hpp"
-#include "navidog/sql/compiler/operator_catalog.hpp"
+#include "quesail/sql/compiler/dialect_features.hpp"
+#include "quesail/sql/compiler/operator_catalog.hpp"
 #include <charconv>
 #include <utility>
 
-namespace navidog::sql::compiler {
+namespace quesail::sql::compiler {
 namespace {
 bool unitFraction(std::string_view text, bool negative) {
   if (text.empty() || text.size() > 512) return false;
@@ -1129,4 +1129,4 @@ ExprId Parser::caseExpression(std::size_t begin) {
   e.explicitElse = hasElse;
   return node(std::move(e));
 }
-} // namespace navidog::sql::compiler
+} // namespace quesail::sql::compiler

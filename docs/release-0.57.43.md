@@ -1,6 +1,6 @@
-# Navidog 0.57.43
+# Quesail 0.57.43
 
-- TiDB query results can edit eligible cached rows. Navidog checks the cluster, source table, primary key, and original values before writing.
+- TiDB query results can edit eligible cached rows. Quesail checks the cluster, source table, primary key, and original values before writing.
 - TiDB table tools use native consistency checks, bound CSV imports, and SQL export that preserves large integers and binary values.
 - TiDB supports in-database renames of views and sequences. The table designer reads CHECK enforcement state and uses TiDB DDL for CHECK constraints, foreign keys, and nonclustered primary keys.
 

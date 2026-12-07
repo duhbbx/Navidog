@@ -7,7 +7,7 @@
 #include <algorithm>
 #include <cmath>
 
-namespace navidog::vector_service {
+namespace quesail::vector_service {
 namespace {
 using native::fail;
 

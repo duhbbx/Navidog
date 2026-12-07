@@ -1,10 +1,10 @@
-#include "navidog/innodb_tablespace_transport.hpp"
-#include "navidog/database_tools.hpp"
-#include "navidog/table_design.hpp"
+#include "quesail/innodb_tablespace_transport.hpp"
+#include "quesail/database_tools.hpp"
+#include "quesail/table_design.hpp"
 #include "mysql_server_error.hpp"
 #include <QVersionNumber>
 
-namespace navidog {
+namespace quesail {
 namespace {
 [[noreturn]] void fail(const QString& reason) { throw std::runtime_error(reason.toStdString()); }
 

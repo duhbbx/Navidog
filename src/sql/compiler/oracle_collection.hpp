@@ -1,8 +1,8 @@
 #pragma once
-#include "navidog/sql/compiler/compiler.hpp"
+#include "quesail/sql/compiler/compiler.hpp"
 #include <array>
 
-namespace navidog::sql::compiler {
+namespace quesail::sql::compiler {
 struct OracleCollectionMethodSpec {
   enum class Result { None, Integer, Boolean, Index };
   OracleCollectionMethod method;
@@ -73,4 +73,4 @@ inline bool incompatibleOracleCollectionKey(const SqlType &key, const SqlType &v
   return value.family == TypeFamily::Date || value.family == TypeFamily::Time ||
       value.family == TypeFamily::Timestamp || value.family == TypeFamily::Interval;
 }
-} // namespace navidog::sql::compiler
+} // namespace quesail::sql::compiler

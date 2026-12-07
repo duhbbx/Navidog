@@ -1,11 +1,11 @@
-#include "navidog/informix.hpp"
-#include "navidog/sequence_design.hpp"
+#include "quesail/informix.hpp"
+#include "quesail/sequence_design.hpp"
 #include "dolt_catalog.hpp"
-#include "navidog/database_tools.hpp"
-#include "navidog/sqlserver_dependency_drop.hpp"
+#include "quesail/database_tools.hpp"
+#include "quesail/sqlserver_dependency_drop.hpp"
 #include <QVersionNumber>
-#include "navidog/database_sql.hpp"
-#include "navidog/native_wire_profiles.hpp"
+#include "quesail/database_sql.hpp"
+#include "quesail/native_wire_profiles.hpp"
 
 #include <QJsonArray>
 #include <QRegularExpression>
@@ -13,7 +13,7 @@
 #include <algorithm>
 #include <stdexcept>
 
-namespace navidog {
+namespace quesail {
 namespace {
 using K = DatabaseKind;
 enum class Family {
@@ -1650,4 +1650,4 @@ QString sequenceParameterSql(const ConnectionProfile &p,
     }
     return sequenceChangeSql(p, before, n, sql + ";");
 }
-} // namespace navidog
+} // namespace quesail

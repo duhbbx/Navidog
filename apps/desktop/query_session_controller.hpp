@@ -1,8 +1,8 @@
 #pragma once
 
 #include <QElapsedTimer>
-#include "navidog/types.hpp"
-#include "navidog/metadata_cache.hpp"
+#include "quesail/types.hpp"
+#include "quesail/metadata_cache.hpp"
 #include "query_safety_controller.hpp"
 #include "query_messages.hpp"
 #include <QHash>
@@ -17,7 +17,7 @@ class ConnectionController;
 class QTabWidget;
 class QueryPane;
 class QWidget;
-namespace navidog { class QueryService; }
+namespace quesail { class QueryService; }
 
 class QuerySessionController final : public QObject {
     Q_OBJECT
@@ -25,19 +25,19 @@ public:
     struct WorkspaceAccess {
         std::function<bool()> closingTabs;
         std::function<bool(QueryPane &)> prepareContext;
-        std::function<navidog::MetadataSnapshotPtr(const navidog::ConnectionProfile&, const QueryPane&)> metadata;
+        std::function<quesail::MetadataSnapshotPtr(const quesail::ConnectionProfile&, const QueryPane&)> metadata;
         std::function<QString(const QString &, const QString &, const QString &)> expandSnippets;
     };
 
-    QuerySessionController(navidog::QueryService &, ConnectionController &,
-                           const QVector<navidog::ConnectionProfile> &,
-                           QTabWidget &, WorkspaceAccess, const navidog::QuerySafetyPolicy&, QWidget *owner);
+    QuerySessionController(quesail::QueryService &, ConnectionController &,
+                           const QVector<quesail::ConnectionProfile> &,
+                           QTabWidget &, WorkspaceAccess, const quesail::QuerySafetyPolicy&, QWidget *owner);
     ~QuerySessionController() override;
     static QString createLocalResultSessionId();
     void bind(QueryPane &);
     void run(QueryPane &, const QString &sql, int documentStart = -1);
-    bool runWithInlineErrors(const navidog::ConnectionProfile&, const QString&, navidog::QueryLimits,
-                             const navidog::QueryExecutionOptions&);
+    bool runWithInlineErrors(const quesail::ConnectionProfile&, const QString&, quesail::QueryLimits,
+                             const quesail::QueryExecutionOptions&);
     void runEditor(QueryPane &);
     void analyzeEditor(QueryPane &);
     void cancel(QueryPane &);
@@ -54,7 +54,7 @@ signals:
     void statusChanged(const QString &);
     void errorOccurred(const QString &title, const QString &detail);
     void serverInfoReceived(const QString &profileId, const QString &version,
-                            navidog::DatabaseVersion);
+                            quesail::DatabaseVersion);
     void catalogChanged(const QString &profileId);
 
 private:
@@ -65,29 +65,29 @@ private:
         QueryMessageSource source;
         QElapsedTimer submitted;
     };
-    const navidog::ConnectionProfile *profileFor(const QString &id) const;
+    const quesail::ConnectionProfile *profileFor(const QString &id) const;
     void submit(QueryPane &, const QString &, Mode, int documentStart = -1,
-                navidog::TransactionAction = navidog::TransactionAction::None);
-    void dispatch(QueryPane&, const QString&, Mode, navidog::TransactionAction, const QueryMessageSource&,
-                  QVector<navidog::BoundQueryStatement> = {});
-    void execute(QueryPane&, const navidog::ConnectionProfile&, const QString&, navidog::QueryLimits,
-                 const navidog::QueryExecutionOptions&, const QueryMessageSource&);
+                quesail::TransactionAction = quesail::TransactionAction::None);
+    void dispatch(QueryPane&, const QString&, Mode, quesail::TransactionAction, const QueryMessageSource&,
+                  QVector<quesail::BoundQueryStatement> = {});
+    void execute(QueryPane&, const quesail::ConnectionProfile&, const QString&, quesail::QueryLimits,
+                 const quesail::QueryExecutionOptions&, const QueryMessageSource&);
     void checkLiveSafety();
-    void complete(const navidog::QueryOutcome &);
+    void complete(const quesail::QueryOutcome &);
     void resetScope(const QString &id, const QString *database);
 
-    navidog::QueryService &service_;
+    quesail::QueryService &service_;
     ConnectionController &connections_;
-    const QVector<navidog::ConnectionProfile> &profiles_;
+    const QVector<quesail::ConnectionProfile> &profiles_;
     QTabWidget &tabs_;
     WorkspaceAccess workspace_;
     QWidget *owner_;
-    const navidog::QuerySafetyPolicy& safetyPolicy_;
+    const quesail::QuerySafetyPolicy& safetyPolicy_;
     QuerySafetyController safety_;
     QTimer liveSafetyTimer_;
-    navidog::Cancellation liveSafetyCancel_;
+    quesail::Cancellation liveSafetyCancel_;
     QPointer<QueryPane> liveSafetyPane_;
-    QHash<QueryPane*, navidog::Cancellation> safetyReviews_;
+    QHash<QueryPane*, quesail::Cancellation> safetyReviews_;
     QHash<QString, Request> pending_;
     QSet<QString> inlineErrorSessions_;
     QThreadPool parameterChecks_;

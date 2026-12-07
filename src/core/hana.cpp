@@ -1,8 +1,8 @@
-#include "navidog/hana.hpp"
+#include "quesail/hana.hpp"
 
 #include "jdbc_catalog.hpp"
-#include "navidog/sequence_design.hpp"
-#include "navidog/source_design.hpp"
+#include "quesail/sequence_design.hpp"
+#include "quesail/source_design.hpp"
 
 #include <QMap>
 #include <QRegularExpression>
@@ -11,7 +11,7 @@
 #include <algorithm>
 #include <stdexcept>
 
-namespace navidog {
+namespace quesail {
 namespace {
 using K=DatabaseKind;
 [[noreturn]] void fail(const QString& message) { throw std::runtime_error(message.toStdString()); }

@@ -4,7 +4,7 @@
 #include <limits>
 #include <set>
 
-namespace navidog::sql::compiler {
+namespace quesail::sql::compiler {
 namespace {
 
 const BasicColumnSpec<std::string, std::vector<std::string>> *columnNamed(
@@ -226,4 +226,4 @@ void validateTimesTen(Compilation &c, const ModelStatement &statement) {
   }
 }
 
-} // namespace navidog::sql::compiler
+} // namespace quesail::sql::compiler

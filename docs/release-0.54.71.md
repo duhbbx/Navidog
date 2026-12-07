@@ -1,4 +1,4 @@
-# Navidog 0.54.71
+# Quesail 0.54.71
 
 ## Oracle SQL editor
 

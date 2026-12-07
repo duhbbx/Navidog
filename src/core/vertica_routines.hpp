@@ -1,8 +1,8 @@
 #pragma once
 
-#include "navidog/source_design.hpp"
+#include "quesail/source_design.hpp"
 
-namespace navidog {
+namespace quesail {
 CatalogResult loadVerticaRoutines(Database&,const ConnectionProfile&,const CatalogNode&,const Cancellation&);
 SourceDefinition readVerticaRoutine(Database&,const ConnectionProfile&,const CatalogNode&,const Cancellation&);
 QString verticaRoutineTemplate(const CatalogNode&);

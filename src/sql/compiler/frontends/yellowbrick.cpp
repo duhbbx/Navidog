@@ -4,7 +4,7 @@
 #include <unordered_map>
 #include <unordered_set>
 
-namespace navidog::sql::compiler {
+namespace quesail::sql::compiler {
 
 bool YellowbrickParser::customAliasBoundary() const {
   return at("DISTRIBUTE") || at("DATA") || (at("NO") && at("DATA", 1)) ||
@@ -195,4 +195,4 @@ void validateYellowbrickLayout(Compilation &c, ModelStatement &query, TableDefin
   if (query.source) query.derivedTableDefinition = std::make_shared<const TableDefinition>(std::move(output));
 }
 
-} // namespace navidog::sql::compiler
+} // namespace quesail::sql::compiler

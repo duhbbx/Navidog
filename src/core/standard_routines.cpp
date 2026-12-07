@@ -1,10 +1,10 @@
-#include "navidog/standard_routines.hpp"
-#include "navidog/database_sql.hpp"
+#include "quesail/standard_routines.hpp"
+#include "quesail/database_sql.hpp"
 #include <QRegularExpression>
 #include <QSet>
 #include <QUuid>
 #include <stdexcept>
-namespace navidog {
+namespace quesail {
 namespace {
 using K=DatabaseKind;
 [[noreturn]] void fail(const QString& message){throw std::runtime_error(message.toStdString());}
@@ -119,7 +119,7 @@ QString standardRoutineCallSql(const ConnectionProfile& p,const SourceDefinition
     for(const auto& arg:d.parameters){const auto split=arg.detail.indexOf(' ');const auto mode=arg.detail.left(split),type=arg.detail.mid(split+1);if(mode=="RETURN")continue;
         if(mode=="OUT" || mode=="INOUT"){
             if(p.driver==K::Derby)fail("Derby 的 OUT / INOUT 参数需要 JDBC CallableStatement 注册，请按参数页使用 JDBC 调用");
-            const auto variable="navidog_arg_"+suffix+"_"+QString::number(++index);declarations<<"DECLARE "+variable+" "+type+" DEFAULT NULL;";args<<variable;outputs<<"CALL "+variable+";";
+            const auto variable="quesail_arg_"+suffix+"_"+QString::number(++index);declarations<<"DECLARE "+variable+" "+type+" DEFAULT NULL;";args<<variable;outputs<<"CALL "+variable+";";
         }else args<<"CAST(NULL AS "+type+")";
     }
     const auto call=qualified(d.node)+"("+args.join(", ")+")";

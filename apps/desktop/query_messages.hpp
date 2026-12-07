@@ -1,6 +1,6 @@
 #pragma once
 
-#include "navidog/database_types.hpp"
+#include "quesail/database_types.hpp"
 #include <QPlainTextEdit>
 #include <QPointer>
 #include <functional>
@@ -17,7 +17,7 @@ struct QueryMessageSource {
 class QueryMessages final : public QPlainTextEdit {
 public:
     explicit QueryMessages(SqlEditor& editor);
-    void setDatabaseKind(navidog::DatabaseKind kind) { kind_ = kind; }
+    void setDatabaseKind(quesail::DatabaseKind kind) { kind_ = kind; }
     void appendSql(const QString& heading, const QString& displaySql,
                    const QueryMessageSource& = {}, int begin = 0, int end = 0);
     std::function<void(const QString&)> statusChanged;
@@ -30,5 +30,5 @@ protected:
 private:
     bool locate(const QTextBlock&);
     SqlEditor& editor_;
-    navidog::DatabaseKind kind_ = navidog::DatabaseKind::Unknown;
+    quesail::DatabaseKind kind_ = quesail::DatabaseKind::Unknown;
 };

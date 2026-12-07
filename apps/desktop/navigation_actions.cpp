@@ -1,28 +1,28 @@
 #include <QVersionNumber>
-#include "navidog/package_design.hpp"
-#include "navidog/trigger_design.hpp"
+#include "quesail/package_design.hpp"
+#include "quesail/trigger_design.hpp"
 #include "main_window.hpp"
 #include "query_snippet_controller.hpp"
 #include "connection_controller.hpp"
 #include "database_job.hpp"
 #include "navigation_pane.hpp"
-#include "navidog/node_actions.hpp"
-#include "navidog/consul_acl.hpp"
-#include "navidog/nacos_commands.hpp"
-#include "navidog/pulsar_commands.hpp"
-#include "navidog/neo4j.hpp"
-#include "navidog/nebula_design.hpp"
-#include "navidog/document_commands.hpp"
-#include "navidog/jdbc_routine_call.hpp"
+#include "quesail/node_actions.hpp"
+#include "quesail/consul_acl.hpp"
+#include "quesail/nacos_commands.hpp"
+#include "quesail/pulsar_commands.hpp"
+#include "quesail/neo4j.hpp"
+#include "quesail/nebula_design.hpp"
+#include "quesail/document_commands.hpp"
+#include "quesail/jdbc_routine_call.hpp"
 #include "query_pane.hpp"
 #include "source_pane.hpp"
 #include "data_pane.hpp"
 #include "redis_browser_pane.hpp"
 #include "redis_tools_dialog.hpp"
 #include "components.hpp"
-#include "navidog/rabbitmq_commands.hpp"
-#include "navidog/artemis_commands.hpp"
-#include "navidog/service_bus_commands.hpp"
+#include "quesail/rabbitmq_commands.hpp"
+#include "quesail/artemis_commands.hpp"
+#include "quesail/service_bus_commands.hpp"
 #include <QAction>
 #include <QApplication>
 #include <QClipboard>
@@ -45,12 +45,12 @@
 #include <algorithm>
 
 namespace {
-using Icon = navidog::ui::QuickActionIcon;
-using navidog::ui::addIconAction;
-using navidog::ui::addIconMenu;
+using Icon = quesail::ui::QuickActionIcon;
+using quesail::ui::addIconAction;
+using quesail::ui::addIconMenu;
 
-Icon nodeActionIcon(navidog::NodeAction action) {
-  using A = navidog::NodeAction;
+Icon nodeActionIcon(quesail::NodeAction action) {
+  using A = quesail::NodeAction;
   switch (action) {
   case A::GenerateSql:
   case A::MongoInsertDocument: return Icon::Query;
@@ -193,20 +193,20 @@ Icon nodeActionIcon(navidog::NodeAction action) {
   }
   return Icon::Document;
 }
-std::optional<QJsonObject> vectorEntityForm(QWidget* parent, navidog::ConnectionProfile profile,
-                                           const navidog::CatalogNode& node, QJsonObject command, const QString& title) {
-  navidog::ui::Dialog dialog(parent);
+std::optional<QJsonObject> vectorEntityForm(QWidget* parent, quesail::ConnectionProfile profile,
+                                           const quesail::CatalogNode& node, QJsonObject command, const QString& title) {
+  quesail::ui::Dialog dialog(parent);
   dialog.setWindowTitle(title);
   dialog.resize(540, 350);
   auto *form = new QFormLayout(&dialog);
-  const bool qdrant = profile.driver == navidog::DatabaseKind::Qdrant;
-  const bool weaviate = profile.driver == navidog::DatabaseKind::Weaviate;
-  const bool chroma = profile.driver == navidog::DatabaseKind::ChromaDb;
+  const bool qdrant = profile.driver == quesail::DatabaseKind::Qdrant;
+  const bool weaviate = profile.driver == quesail::DatabaseKind::Weaviate;
+  const bool chroma = profile.driver == quesail::DatabaseKind::ChromaDb;
   const auto database = command.value("dbName").toString(profile.database.isEmpty() ? QString("default") : profile.database);
   const auto partition = command.value("partitionName").toString();
   QString target = qdrant || weaviate ? node.object : database + '/' + node.object;
   if (chroma) {
-    const auto scope = node.database.isEmpty() ? navidog::vectorProfileNamespace(profile) : node.database;
+    const auto scope = node.database.isEmpty() ? quesail::vectorProfileNamespace(profile) : node.database;
     target = scope + '/' + command.value("collectionId").toString().toLower();
   }
   if (!partition.isEmpty()) target += '/' + partition;
@@ -273,7 +273,7 @@ std::optional<QJsonObject> vectorEntityForm(QWidget* parent, navidog::Connection
     auto input = command;
     try {
       if (qdrant) {
-        const auto document = navidog::parseVectorServiceCommand(profile.driver,
+        const auto document = quesail::parseVectorServiceCommand(profile.driver,
             QByteArray("{\"value\":") + value->toPlainText().toUtf8() + '}').value("value");
         if (remove || payloadOnly) {
           input.remove("points");
@@ -299,7 +299,7 @@ std::optional<QJsonObject> vectorEntityForm(QWidget* parent, navidog::Connection
         if (uuid && (!uuid->text().trimmed().isEmpty() || input.value("operation")!="insert"))
           input["id"] = uuid->text().trimmed();
         if (!remove) {
-          const auto data = navidog::parseVectorServiceCommand(profile.driver,value->toPlainText().toUtf8());
+          const auto data = quesail::parseVectorServiceCommand(profile.driver,value->toPlainText().toUtf8());
           for (auto field = data.constBegin(); field != data.constEnd(); ++field) {
             if (!QStringList{"properties","vector","vectors"}.contains(field.key()))
               throw std::runtime_error("对象内容只接受 properties、vector 或 vectors。");
@@ -307,7 +307,7 @@ std::optional<QJsonObject> vectorEntityForm(QWidget* parent, navidog::Connection
           }
         }
       } else if (chroma) {
-        const auto data = navidog::parseVectorServiceCommand(profile.driver,value->toPlainText().toUtf8());
+        const auto data = quesail::parseVectorServiceCommand(profile.driver,value->toPlainText().toUtf8());
         const QStringList allowed = remove ? QStringList{"ids","where","where_document"} :
             QStringList{"ids","documents","embeddings","metadatas","uris"};
         for (const auto& key : allowed) input.remove(key);
@@ -317,13 +317,13 @@ std::optional<QJsonObject> vectorEntityForm(QWidget* parent, navidog::Connection
         }
       } else if (remove) input["filter"] = value->toPlainText();
       else {
-        const auto document = navidog::parseVectorServiceCommand(profile.driver,
+        const auto document = quesail::parseVectorServiceCommand(profile.driver,
             QByteArray("{\"value\":") + value->toPlainText().toUtf8() + '}').value("value");
         if (!document.isObject() && !document.isArray()) throw std::runtime_error("请输入一个 JSON 对象或对象数组。");
         input["data"] = document;
       }
       if (confirmation) input["confirm"] = confirmation->text();
-      navidog::vectorServiceRequest(profile, input, {});
+      quesail::vectorServiceRequest(profile, input, {});
       command = std::move(input);
       dialog.accept();
     } catch (const std::exception& error) {
@@ -334,19 +334,19 @@ std::optional<QJsonObject> vectorEntityForm(QWidget* parent, navidog::Connection
 }
 } // namespace
 
-void MainWindow::openMilvusRecordEditor(const QString& id,const navidog::CatalogNode& selected,bool remove,
+void MainWindow::openMilvusRecordEditor(const QString& id,const quesail::CatalogNode& selected,bool remove,
                                          const std::function<void()>& refreshed) {
   const auto target=databaseToolProfile(id,selected);
-  if (!target || target->driver!=navidog::DatabaseKind::Milvus || target->readOnly) return;
+  if (!target || target->driver!=quesail::DatabaseKind::Milvus || target->readOnly) return;
   struct Snapshot {
-    navidog::CatalogNode node;
-    navidog::MilvusRecordSchema schema;
+    quesail::CatalogNode node;
+    quesail::MilvusRecordSchema schema;
     QJsonObject values;
-    navidog::QueryResult snapshot;
+    quesail::QueryResult snapshot;
   };
-  const auto read=[remove](navidog::Database& database,navidog::CatalogNode node) {
-    const auto send=[&](const QJsonObject& command,navidog::QueryLimits limits) {
-      auto result=database.execute(navidog::vectorServiceCommandText(command),limits,navidog::cancellation());
+  const auto read=[remove](quesail::Database& database,quesail::CatalogNode node) {
+    const auto send=[&](const QJsonObject& command,quesail::QueryLimits limits) {
+      auto result=database.execute(quesail::vectorServiceCommandText(command),limits,quesail::cancellation());
       if (!result.error.isEmpty()) throw std::runtime_error(result.error.toStdString());
       if (result.cancelled || result.truncated || result.cellTruncated)
         throw std::runtime_error("未能完整读取 Milvus 数据或目录。");
@@ -355,7 +355,7 @@ void MainWindow::openMilvusRecordEditor(const QString& id,const navidog::Catalog
     const QJsonObject scope{{"dbName",node.database},{"collectionName",node.object}};
     auto describe=scope;
     describe["operation"]="describe";
-    const auto schema=navidog::milvusRecordSchema(send(describe,{128,4*1024*1024,1024*1024}),node.object);
+    const auto schema=quesail::milvusRecordSchema(send(describe,{128,4*1024*1024,1024*1024}),node.object);
     if (!remove && (schema.autoId || schema.partitionKey || schema.requiredVectors.isEmpty()))
       throw std::runtime_error("结果编辑需要手动主键、明确分区和至少一个必填向量字段。");
     if (!schema.partitionKey && node.schema.isEmpty()) {
@@ -375,7 +375,7 @@ void MainWindow::openMilvusRecordEditor(const QString& id,const navidog::Catalog
       node.key=key.toString();
       node.tableProperties.remove("resultCells");
     }
-    const auto result=send(navidog::milvusRecordRead(node,schema),navidog::vectorRecordReadLimits);
+    const auto result=send(quesail::milvusRecordRead(node,schema),quesail::vectorRecordReadLimits);
     if (result.rows.size()!=1 || result.rows.front().value(result.columns.indexOf(schema.primaryKey)).toString()!=node.key)
       throw std::runtime_error("未能在原分区中确认所选 Milvus 实体。");
     QJsonObject values;
@@ -394,13 +394,13 @@ void MainWindow::openMilvusRecordEditor(const QString& id,const navidog::Catalog
   };
   status_->setText("正在读取 Milvus 实体及集合结构");
   runDatabaseJob(this,[target=*target,selected,read] {
-    return read(*navidog::connectDatabase(target),selected);
+    return read(*quesail::connectDatabase(target),selected);
   },[this,id,remove,read,refreshed](std::optional<Snapshot> loaded,const QString& error) {
     if (!loaded) { status_->setText(error.toHtmlEscaped()); return; }
     const auto profile=databaseToolProfile(id,loaded->node);
-    if (!profile || profile->driver!=navidog::DatabaseKind::Milvus || profile->readOnly) return;
+    if (!profile || profile->driver!=quesail::DatabaseKind::Milvus || profile->readOnly) return;
     const auto before=*loaded;
-    navidog::ui::Dialog dialog(this);
+    quesail::ui::Dialog dialog(this);
     dialog.setWindowTitle(remove?"删除 Milvus 实体":"编辑 Milvus 实体");
     dialog.resize(580,440);
     auto *form=new QFormLayout(&dialog);
@@ -415,8 +415,8 @@ void MainWindow::openMilvusRecordEditor(const QString& id,const navidog::Catalog
     key->setWordWrap(true);
     key->setTextInteractionFlags(Qt::TextSelectableByMouse);
     form->addRow(before.schema.primaryKey,key);
-    auto *confirmation=new navidog::ui::TextInput(&dialog);
-    auto *editor=new QPlainTextEdit(navidog::vectorServiceCommandText(before.values),&dialog);
+    auto *confirmation=new quesail::ui::TextInput(&dialog);
+    auto *editor=new QPlainTextEdit(quesail::vectorServiceCommandText(before.values),&dialog);
     editor->setObjectName("milvusRecordValues");
     editor->setReadOnly(remove);
     if (remove) form->addRow("输入完整主键确认",confirmation);
@@ -440,23 +440,23 @@ void MainWindow::openMilvusRecordEditor(const QString& id,const navidog::Catalog
     buttons->button(QDialogButtonBox::Cancel)->setDefault(true);
     form->addRow(buttons);
     connect(buttons,&QDialogButtonBox::rejected,&dialog,&QDialog::reject);
-    connect(buttons,&QDialogButtonBox::accepted,&dialog,[&,guard=QPointer<navidog::ui::Dialog>(&dialog)] {
+    connect(buttons,&QDialogButtonBox::accepted,&dialog,[&,guard=QPointer<quesail::ui::Dialog>(&dialog)] {
       QJsonObject changes;
       QJsonObject command;
       try {
         if (remove) {
           if (confirmation->text()!=before.node.key) throw std::runtime_error("请输入完整主键。");
         } else {
-          const auto value=navidog::parseVectorServiceCommand(profile->driver,editor->toPlainText().toUtf8());
+          const auto value=quesail::parseVectorServiceCommand(profile->driver,editor->toPlainText().toUtf8());
           for (auto field=value.constBegin();field!=value.constEnd();++field)
             if (field.value()!=before.values.value(field.key())) changes[field.key()]=field.value();
         }
-        command=navidog::milvusRecordChange(before.node,before.schema,changes,remove);
-        navidog::vectorServiceRequest(*profile,command,{});
+        command=quesail::milvusRecordChange(before.node,before.schema,changes,remove);
+        quesail::vectorServiceRequest(*profile,command,{});
       } catch (const std::exception& failure) { status->setText(QString::fromUtf8(failure.what())); return; }
       dialog.setEnabled(false);
       runDatabaseJob(this,[profile=*profile,before,command,read,remove] {
-        auto db=navidog::connectDatabase(profile);
+        auto db=quesail::connectDatabase(profile);
         const auto current=read(*db,before.node);
         if (current.schema.collectionId!=before.schema.collectionId ||
             current.schema.primaryKey!=before.schema.primaryKey || current.schema.primaryType!=before.schema.primaryType ||
@@ -465,7 +465,7 @@ void MainWindow::openMilvusRecordEditor(const QString& id,const navidog::Catalog
             current.schema.partitionKey!=before.schema.partitionKey ||
             current.snapshot.columns!=before.snapshot.columns || current.snapshot.rows!=before.snapshot.rows)
           throw std::runtime_error("集合或记录在编辑期间发生变化，请重新查询。");
-        auto result=db->execute(navidog::vectorServiceCommandText(command),{1,65536,8192},navidog::cancellation());
+        auto result=db->execute(quesail::vectorServiceCommandText(command),{1,65536,8192},quesail::cancellation());
         if (!remove && result.error.isEmpty() && result.affectedRows==1) {
           const auto output=result.rows.value(0).value(result.columns.indexOf("upsertIds")).toString();
           const auto ids=QJsonDocument::fromJson(output.toUtf8()).array();
@@ -475,7 +475,7 @@ void MainWindow::openMilvusRecordEditor(const QString& id,const navidog::Catalog
           }
         }
         return result;
-      },[this,guard,status,submit,refreshed](std::optional<navidog::QueryResult> result,const QString& failure) {
+      },[this,guard,status,submit,refreshed](std::optional<quesail::QueryResult> result,const QString& failure) {
         if (refreshed) refreshed();
         if (!guard) { status_->setText("请重新查询，核对 Milvus 实体当前状态。"); return; }
         if (!result || result->cancelled || result->executionUnknown || !result->error.isEmpty() || result->affectedRows!=1) {
@@ -493,9 +493,9 @@ void MainWindow::openMilvusRecordEditor(const QString& id,const navidog::Catalog
   });
 }
 
-void MainWindow::openVectorRecordEditor(const QString& id,const navidog::CatalogNode& node,
+void MainWindow::openVectorRecordEditor(const QString& id,const quesail::CatalogNode& node,
                                          const QString& operation,const std::function<void()>& refreshed) {
-  using navidog::DatabaseKind;
+  using quesail::DatabaseKind;
   const bool chroma=node.kind=="chromaRecord";
   const bool qdrant=node.kind=="qdrantRecord";
   const bool remove=operation=="delete";
@@ -504,11 +504,11 @@ void MainWindow::openVectorRecordEditor(const QString& id,const navidog::Catalog
   const auto target=databaseToolProfile(id,node);
   if (!target || target->driver!=driver || target->readOnly) return;
   status_->setText(QString("正在读取所选 %1 记录").arg(service));
-  const auto select=chroma?navidog::chromaRecordRead(node):
-      qdrant?navidog::qdrantRecordRead(node):navidog::weaviateRecordRead(node);
-  const auto read=[select,node,chroma,qdrant](navidog::Database& database) {
-    const auto send=[&](const QJsonObject& command,navidog::QueryLimits limits) {
-      return database.execute(navidog::vectorServiceCommandText(command),limits,navidog::cancellation());
+  const auto select=chroma?quesail::chromaRecordRead(node):
+      qdrant?quesail::qdrantRecordRead(node):quesail::weaviateRecordRead(node);
+  const auto read=[select,node,chroma,qdrant](quesail::Database& database) {
+    const auto send=[&](const QJsonObject& command,quesail::QueryLimits limits) {
+      return database.execute(quesail::vectorServiceCommandText(command),limits,quesail::cancellation());
     };
     if (qdrant) {
       const auto collections=send({{"operation","collections"}},{10000,4*1024*1024,8192});
@@ -527,7 +527,7 @@ void MainWindow::openVectorRecordEditor(const QString& id,const navidog::Catalog
       if (params.isEmpty() || (method!="auto" && method!="custom") || (method=="custom")!=hasShard)
         throw std::runtime_error("无法确定 Qdrant 点所在的分片。请使用明确的分片键查询。");
     }
-    auto result=send(select,navidog::vectorRecordReadLimits);
+    auto result=send(select,quesail::vectorRecordReadLimits);
     if (!result.error.isEmpty()) throw std::runtime_error(result.error.toStdString());
     if (result.cancelled || result.truncated || result.cellTruncated || result.rows.size()!=1 ||
         result.rows.front().value(result.columns.indexOf("id")).toString()!=node.key ||
@@ -536,9 +536,9 @@ void MainWindow::openVectorRecordEditor(const QString& id,const navidog::Catalog
     return result;
   };
   runDatabaseJob(this,[profile=*target,read] {
-    return read(*navidog::connectDatabase(profile));
+    return read(*quesail::connectDatabase(profile));
   },[this,id,node,driver,service,chroma,qdrant,read,select,operation,remove,refreshed](
-        std::optional<navidog::QueryResult> selected,const QString& error) {
+        std::optional<quesail::QueryResult> selected,const QString& error) {
     if (!selected) { status_->setText(error.toHtmlEscaped()); return; }
     if (qdrant && operation=="payload" &&
         selected->rows.front().value(selected->columns.indexOf("payloadHasWideIntegers")).toBool()) {
@@ -547,7 +547,7 @@ void MainWindow::openVectorRecordEditor(const QString& id,const navidog::Catalog
     }
     const auto profile=databaseToolProfile(id,node);
     if (!profile || profile->driver!=driver || profile->readOnly) return;
-    navidog::ui::Dialog dialog(this);
+    quesail::ui::Dialog dialog(this);
     dialog.setWindowTitle(QString(remove?"删除 %1 记录":"编辑 %1 记录").arg(service));
     dialog.resize(560,440);
     auto *form=new QFormLayout(&dialog);
@@ -572,7 +572,7 @@ void MainWindow::openVectorRecordEditor(const QString& id,const navidog::Catalog
 
     auto *editor=new QPlainTextEdit(&dialog);
     editor->setObjectName("vectorRecordChanges");
-    auto *confirmation=new navidog::ui::TextInput(&dialog);
+    auto *confirmation=new quesail::ui::TextInput(&dialog);
     const auto fields=chroma ? QVector<QPair<QString,QString>>{{"document","documents"},{"metadata","metadatas"},
         {"embedding","embeddings"},{"uri","uris"}} :
         qdrant ? QVector<QPair<QString,QString>>{{"payload","payload"},{"vector","vector"}} :
@@ -593,7 +593,7 @@ void MainWindow::openVectorRecordEditor(const QString& id,const navidog::Catalog
     }
     if (qdrant && operation=="payload" && !base.contains("payload")) base["payload"]=QJsonObject{};
     if (!chroma && !qdrant && !base.contains("properties")) base["properties"]=QJsonObject{};
-    const auto suggested=navidog::vectorServiceCommandText(base);
+    const auto suggested=quesail::vectorServiceCommandText(base);
     if (remove) {
       form->addRow("输入完整记录 ID 以确认",confirmation);
       editor->setReadOnly(true);
@@ -628,7 +628,7 @@ void MainWindow::openVectorRecordEditor(const QString& id,const navidog::Catalog
     buttons->button(QDialogButtonBox::Cancel)->setDefault(true);
     form->addRow(buttons);
     QObject::connect(buttons,&QDialogButtonBox::rejected,&dialog,&QDialog::reject);
-    QObject::connect(buttons,&QDialogButtonBox::accepted,&dialog,[&,dialogGuard=QPointer<navidog::ui::Dialog>(&dialog)] {
+    QObject::connect(buttons,&QDialogButtonBox::accepted,&dialog,[&,dialogGuard=QPointer<quesail::ui::Dialog>(&dialog)] {
       QJsonObject changes;
       if (remove && confirmation->text()!=node.key) {
         status->setText("请输入完整记录 ID。");
@@ -637,42 +637,42 @@ void MainWindow::openVectorRecordEditor(const QString& id,const navidog::Catalog
       if (!remove) {
         try {
           const auto input=editor->toPlainText().toUtf8();
-          const auto value=qdrant?navidog::parseVectorServiceCommand(profile->driver,
+          const auto value=qdrant?quesail::parseVectorServiceCommand(profile->driver,
               QByteArray(R"({"operation":"recordEdit","value":)")+input+'}').value("value").toObject():
-              navidog::parseVectorServiceCommand(profile->driver,input);
+              quesail::parseVectorServiceCommand(profile->driver,input);
           for (auto field=value.constBegin();field!=value.constEnd();++field) {
             if (!editKeys.contains(field.key()))
               throw std::runtime_error(QString("可以编辑的字段为 %1。").arg(editKeys.join("、")).toStdString());
             if (base.value(field.key())!=field.value()) changes[field.key()]=field.value();
           }
-          if (qdrant) changes=navidog::qdrantRecordPatch(base,changes);
-          else if (!chroma) changes=navidog::weaviateRecordPatch(base,changes);
+          if (qdrant) changes=quesail::qdrantRecordPatch(base,changes);
+          else if (!chroma) changes=quesail::weaviateRecordPatch(base,changes);
         } catch (const std::exception& failure) { status->setText(QString::fromUtf8(failure.what())); return; }
         if (changes.isEmpty()) { status->setText("请修改至少一个字段。"); return; }
       }
       QJsonObject command;
       try {
-        command=chroma?navidog::chromaRecordChange(node,selected->vectorReadToken,changes,remove):
-            qdrant?navidog::qdrantRecordChange(node,operation,changes):navidog::weaviateRecordChange(node,changes,remove);
-        navidog::vectorServiceRequest(*profile,command,{});
+        command=chroma?quesail::chromaRecordChange(node,selected->vectorReadToken,changes,remove):
+            qdrant?quesail::qdrantRecordChange(node,operation,changes):quesail::weaviateRecordChange(node,changes,remove);
+        quesail::vectorServiceRequest(*profile,command,{});
       } catch (const std::exception& failure) { status->setText(QString::fromUtf8(failure.what())); return; }
       submit->setEnabled(false);
       status->clear();
       dialog.setEnabled(false);
       runDatabaseJob(this,[target=*profile,command,chroma,qdrant,read,select,changes,remove,
-          before=chroma?navidog::QueryResult{}:*selected] {
-        auto db=navidog::connectDatabase(target);
+          before=chroma?quesail::QueryResult{}:*selected] {
+        auto db=quesail::connectDatabase(target);
         if (!chroma) {
           const auto current=read(*db);
           // Compare the full native snapshot, including creation/update time and vectors.
           if (current.columns!=before.columns || current.rows!=before.rows)
             throw std::runtime_error("记录在编辑期间发生了变化，请重新查询。");
         }
-        auto result=db->execute(navidog::vectorServiceCommandText(command),{1,65536,8192},navidog::cancellation());
+        auto result=db->execute(quesail::vectorServiceCommandText(command),{1,65536,8192},quesail::cancellation());
         if (qdrant && result.affectedRows==1 && result.error.isEmpty()) {
           // Qdrant acknowledges the operation rather than reporting the number of points touched.
-          const auto after=db->execute(navidog::vectorServiceCommandText(select),navidog::vectorRecordReadLimits,
-                                      navidog::cancellation());
+          const auto after=db->execute(quesail::vectorServiceCommandText(select),quesail::vectorRecordReadLimits,
+                                      quesail::cancellation());
           bool verified=!after.cancelled && after.error.isEmpty() && !after.truncated && !after.cellTruncated &&
               !after.vectorRecordScope.isEmpty() && after.rows.size()==(remove?0:1);
           if (verified && changes.contains("payload")) {
@@ -688,7 +688,7 @@ void MainWindow::openVectorRecordEditor(const QString& id,const navidog::Catalog
           }
         }
         return result;
-      },[this,dialogGuard,status,submit,refreshed,service](std::optional<navidog::QueryResult> result,const QString& failure) {
+      },[this,dialogGuard,status,submit,refreshed,service](std::optional<quesail::QueryResult> result,const QString& failure) {
         if (!dialogGuard) {
           if (refreshed) refreshed();
           status_->setText(QString("请重新查询，核对 %1 记录当前状态。").arg(service));
@@ -725,8 +725,8 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
   auto &menu = *contextMenu;
   const bool group = NavigationPane::isConnectionGroup(item);
   const auto node =
-      item ? item->data(0, Qt::UserRole + 2).value<navidog::CatalogNode>()
-           : navidog::CatalogNode{};
+      item ? item->data(0, Qt::UserRole + 2).value<quesail::CatalogNode>()
+           : quesail::CatalogNode{};
   const auto kind = !item  ? QString("root")
                     : group ? QString("group")
                     : item->data(0, Qt::UserRole + 2).isValid()
@@ -736,7 +736,7 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
   auto profile = std::find_if(profiles_.cbegin(), profiles_.cend(),
                               [&](const auto &p) { return p.id == id; });
   const auto driver = profile == profiles_.cend()
-                          ? navidog::DatabaseKind::Unknown
+                          ? quesail::DatabaseKind::Unknown
                           : profile->driver;
   const bool idle = !service_.busy(),
              readOnly = profile != profiles_.cend() && profile->readOnly,
@@ -746,19 +746,19 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
       kind == "connection"
           ? navigation_->connectionOpen(id)
           : navigation_->namespaceOpen(item);
-  using A = navidog::NodeAction;
+  using A = quesail::NodeAction;
   auto decoratedCount = menu.actions().size();
   auto actionNode=node;actionNode.kind=kind;
-  if (driver==navidog::DatabaseKind::Kylin)
+  if (driver==quesail::DatabaseKind::Kylin)
       appendKylinActions(menu,id,actionNode,idle && sourceWritable,refreshSearch);
-  for (auto action : navidog::nodeActions(actionNode, opened, driver)) {
+  for (auto action : quesail::nodeActions(actionNode, opened, driver)) {
     QAction *added = nullptr;
     switch (action) {
     case A::NewDb2Mqt:
     case A::EditDb2Mqt:
     case A::RefreshDb2Mqt:
     case A::DropDb2Mqt: {
-      using Command = navidog::Db2MqtAction;
+      using Command = quesail::Db2MqtAction;
       const auto command = action == A::NewDb2Mqt ? Command::Create : action == A::EditDb2Mqt ? Command::Edit
           : action == A::RefreshDb2Mqt ? Command::Refresh : Command::Drop;
       const auto title = command == Command::Create ? "新建物化查询表" : command == Command::Edit ? "编辑物化查询表属性"
@@ -786,9 +786,9 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
       break;
     case A::SetDatabaseTablespace:
       if (profile != profiles_.cend() &&
-          navidog::tablespaceActions(*profile, node).contains(navidog::TablespaceAction::SetDatabaseDefault)) {
+          quesail::tablespaceActions(*profile, node).contains(quesail::TablespaceAction::SetDatabaseDefault)) {
         added = menu.addAction("迁移数据库表空间", this, [this, id, node] {
-          tablespaceDialog(id, node, navidog::TablespaceAction::SetDatabaseDefault);
+          tablespaceDialog(id, node, quesail::TablespaceAction::SetDatabaseDefault);
         });
         added->setEnabled(idle);
       }
@@ -798,7 +798,7 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
     case A::AddCqlColumn:
     case A::DropCqlColumn:
     case A::RenameCqlKeyColumn: {
-      using Operation = navidog::CqlTableAction;
+      using Operation = quesail::CqlTableAction;
       const auto operation = action == A::NewCqlTable ? Operation::Create
           : action == A::EditCqlTableOptions ? Operation::EditOptions
           : action == A::AddCqlColumn ? Operation::AddColumn
@@ -835,10 +835,10 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
     }
     case A::NewTablespace:
       if (profile != profiles_.cend() &&
-          (navidog::tablespaceActions(*profile, node).contains(navidog::TablespaceAction::Create) ||
-           navidog::oceanBaseTablespaceDdlLimited(*profile, node))) {
+          (quesail::tablespaceActions(*profile, node).contains(quesail::TablespaceAction::Create) ||
+           quesail::oceanBaseTablespaceDdlLimited(*profile, node))) {
         added = menu.addAction("新建表空间", this, [this, id, node] {
-          tablespaceDialog(id, node, navidog::TablespaceAction::Create);
+          tablespaceDialog(id, node, quesail::TablespaceAction::Create);
         });
         added->setObjectName("contextNewTablespace");
         added->setEnabled(idle);
@@ -853,18 +853,18 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
       break;
     case A::ManageTablespace:
       if (profile != profiles_.cend()) {
-        const auto available = navidog::tablespaceActions(*profile, node);
+        const auto available = quesail::tablespaceActions(*profile, node);
         if (available.isEmpty()) break;
-        auto* controls = menu.addMenu(navidog::ui::quickActionIcon(Icon::Settings, false), "管理表空间");
+        auto* controls = menu.addMenu(quesail::ui::quickActionIcon(Icon::Settings, false), "管理表空间");
         controls->setEnabled(idle);
         for (const auto task : available) {
-          using Task = navidog::TablespaceAction;
+          using Task = quesail::TablespaceAction;
           if (task == Task::Create) continue;
           const auto icon = task == Task::Drop || task == Task::DropWithContents || task == Task::DropFile ? Icon::Remove
             : task == Task::AddFile ? Icon::Add
             : task == Task::ConfigureFileGrowth || task == Task::ResizeFile || task == Task::SetLogging || task == Task::SetForceLogging ? Icon::Settings
             : task == Task::Encrypt || task == Task::Decrypt ? Icon::Protection : Icon::Edit;
-          addIconAction(*controls, icon, navidog::tablespaceActionName(task), this, [this, id, node, task] {
+          addIconAction(*controls, icon, quesail::tablespaceActionName(task), this, [this, id, node, task] {
             tablespaceDialog(id, node, task);
           });
         }
@@ -885,17 +885,17 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
     case A::GenerateSql: {
       auto *generate = menu.addMenu("生成 SQL");
       generate->setEnabled(idle);
-      auto add = [&](const QString &title, navidog::StatementTemplate type) {
-        using T = navidog::StatementTemplate;
+      auto add = [&](const QString &title, quesail::StatementTemplate type) {
+        using T = quesail::StatementTemplate;
         const auto icon = type == T::Select ? Icon::Search : type == T::Insert ? Icon::Add
             : type == T::Update ? Icon::Edit : Icon::Remove;
         addIconAction(*generate, icon, title, this, [this, item, type] { generateStatement(item, type); });
       };
-      add("SELECT", navidog::StatementTemplate::Select);
-      if ((kind == "table" || kind=="iotdbDevice") && driver!=navidog::DatabaseKind::Kylin) {
-        add("INSERT", navidog::StatementTemplate::Insert);
-        if (driver!=navidog::DatabaseKind::PrestoSql) add("UPDATE", navidog::StatementTemplate::Update);
-        if (driver != navidog::DatabaseKind::QuestDb) add("DELETE", navidog::StatementTemplate::Delete);
+      add("SELECT", quesail::StatementTemplate::Select);
+      if ((kind == "table" || kind=="iotdbDevice") && driver!=quesail::DatabaseKind::Kylin) {
+        add("INSERT", quesail::StatementTemplate::Insert);
+        if (driver!=quesail::DatabaseKind::PrestoSql) add("UPDATE", quesail::StatementTemplate::Update);
+        if (driver != quesail::DatabaseKind::QuestDb) add("DELETE", quesail::StatementTemplate::Delete);
       }
       break;
     }
@@ -931,27 +931,27 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
         } else if (kind=="functions" || kind=="function") {
           draft(Icon::Add,"注册 UDF","CREATE FUNCTION <function> RETURNS INT SONAME '<library.so>';",true);
           if (kind=="function") {
-            const auto name=navidog::manticoreName(node.object);
+            const auto name=quesail::manticoreName(node.object);
             const auto library=node.tableProperties.value("library").toString();
             draft(Icon::Run,"生成调用 SQL","SELECT "+name+"(<arguments>) FROM <table> LIMIT 1;",false);
-            if (!library.isEmpty()) draft(Icon::Refresh,"重新加载函数库","RELOAD PLUGINS FROM SONAME "+navidog::manticoreText(library)+";",true);
+            if (!library.isEmpty()) draft(Icon::Refresh,"重新加载函数库","RELOAD PLUGINS FROM SONAME "+quesail::manticoreText(library)+";",true);
             draft(Icon::Remove,"删除 UDF","DROP FUNCTION "+name+";",true);
           }
         } else if (kind=="materializedViews" || kind=="materializedView") {
           draft(Icon::Add,"新建 Kafka 物化视图","CREATE MATERIALIZED VIEW <view> TO <destination> AS SELECT id FROM <kafka_source>;",true);
           if (kind=="materializedView") {
-            const auto name=navidog::manticoreName(node.object);
+            const auto name=quesail::manticoreName(node.object);
             draft(Icon::Stop,"暂停摄取","ALTER MATERIALIZED VIEW "+name+" suspended=1;",true);
             draft(Icon::Run,"恢复摄取","ALTER MATERIALIZED VIEW "+name+" suspended=0;",true);
             draft(Icon::Remove,"删除物化视图","DROP MATERIALIZED VIEW "+name+";",true);
           }
         } else {
-          const auto table=navidog::manticoreTableName(node);
+          const auto table=quesail::manticoreTableName(node);
           if (kind=="table") {
             draft(Icon::Document,"查看表状态","SHOW TABLE "+table+" STATUS;",false);
             draft(Icon::Document,"查看表设置","SHOW TABLE "+table+" SETTINGS;",false);
           }
-          if (navidog::manticoreLocalRt(node)) {
+          if (quesail::manticoreLocalRt(node)) {
             if (kind=="table")
               draft(Icon::Settings,"修改实时表设置","ALTER TABLE "+table+" <setting>='<value>';",true);
             draft(Icon::Refresh,"重建二级索引","ALTER TABLE "+table+" REBUILD SECONDARY;",true);
@@ -998,8 +998,8 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
       break;
     }
     case A::ManageSearchIndex: {
-      const bool solr=driver==navidog::DatabaseKind::Solr;
-      const bool meili=driver==navidog::DatabaseKind::Meilisearch;
+      const bool solr=driver==quesail::DatabaseKind::Solr;
+      const bool meili=driver==quesail::DatabaseKind::Meilisearch;
       const bool cloud=solr && node.detail=="solrcloud";
       const auto objectLabel=solr ? (cloud ? QString("集合") : QString("核心")) : QString("索引");
       auto *actions = addIconMenu(menu, Icon::Settings, "管理"+objectLabel);
@@ -1094,7 +1094,7 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
     }
     case A::NewDatabase:
       added = menu.addAction("新建数据库", this, [this, item] {
-        namespaceDialog(item, navidog::NamespaceKind::Database);
+        namespaceDialog(item, quesail::NamespaceKind::Database);
       });
       added->setObjectName("contextNewDatabase");
       added->setEnabled(!readOnly && idle);
@@ -1102,20 +1102,20 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
       break;
     case A::NewSchema:
       added = menu.addAction(
-          driver == navidog::DatabaseKind::Oracle ? "新建用户 / Schema"
-          : navidog::isCqlFamily(driver) ? "新建键空间" : driver==navidog::DatabaseKind::BigQuery ? "新建数据集" : "新建 Schema",
+          driver == quesail::DatabaseKind::Oracle ? "新建用户 / Schema"
+          : quesail::isCqlFamily(driver) ? "新建键空间" : driver==quesail::DatabaseKind::BigQuery ? "新建数据集" : "新建 Schema",
           this, [this, item] {
-            namespaceDialog(item, navidog::NamespaceKind::Schema);
+            namespaceDialog(item, quesail::NamespaceKind::Schema);
           });
       added->setObjectName("contextNewSchema");
       added->setEnabled(!readOnly && idle);
       added = nullptr;
       break;
     case A::DropNamespace:
-      added = menu.addAction(navidog::isCqlFamily(driver) ? "删除键空间"
-                             : driver==navidog::DatabaseKind::BigQuery ? "删除数据集"
+      added = menu.addAction(quesail::isCqlFamily(driver) ? "删除键空间"
+                             : driver==quesail::DatabaseKind::BigQuery ? "删除数据集"
                              : kind == "database" ? "删除数据库"
-                             : driver == navidog::DatabaseKind::Oracle
+                             : driver == quesail::DatabaseKind::Oracle
                                  ? "删除用户 / Schema"
                                  : "删除 Schema",
                              this, [this, item] { dropNamespaceDialog(item); });
@@ -1128,13 +1128,13 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
     case A::RunDatabaseSqlFile:
     case A::DatabaseDictionary:
     case A::SearchDatabase: {
-      using Handler = void (MainWindow::*)(const QString &, const navidog::CatalogNode &);
+      using Handler = void (MainWindow::*)(const QString &, const quesail::CatalogNode &);
       Handler handler;
       QString title, objectName;
       switch (action) {
       case A::EditDatabase:
         handler = &MainWindow::editDatabaseProperties;
-        title = navidog::isCqlFamily(driver) ? "编辑键空间" : "编辑数据库";
+        title = quesail::isCqlFamily(driver) ? "编辑键空间" : "编辑数据库";
         objectName = "contextEditDatabase";
         break;
       case A::DatabaseConsole:
@@ -1165,7 +1165,7 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
       break;
     }
     case A::DumpDatabaseSql: {
-      if (navidog::isRedisFamily(driver)) {
+      if (quesail::isRedisFamily(driver)) {
         added=menu.addAction("导出逻辑库",this,[this,id,node] {
           if (auto* pane=openRedisBrowser(id,node.database,false)) {
             tabs_->setCurrentWidget(pane);
@@ -1175,15 +1175,15 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
         added->setObjectName("contextRedisExportDatabase");
         break;
       }
-      const bool cql = navidog::isCqlFamily(driver);
-      auto *dump = menu.addMenu(navidog::isMongoFamily(driver) ? "导出 BSON 归档"
-                                : driver==navidog::DatabaseKind::Neo4j ? "导出 Cypher 文件"
+      const bool cql = quesail::isCqlFamily(driver);
+      auto *dump = menu.addMenu(quesail::isMongoFamily(driver) ? "导出 BSON 归档"
+                                : driver==quesail::DatabaseKind::Neo4j ? "导出 Cypher 文件"
                                 : cql ? "转储 CQL 文件" : "转储 SQL 文件");
       dump->setObjectName("contextDumpDatabaseSql");
-      const bool db2 = driver == navidog::DatabaseKind::Db2;
+      const bool db2 = driver == quesail::DatabaseKind::Db2;
       dump->setEnabled(quickBackup_.isEmpty() && (!db2 || !readOnly));
       for (bool withData : {true, false}) {
-        if (!navidog::supportsDatabaseSqlDump(driver, node.kind == "schema", withData)) continue;
+        if (!quesail::supportsDatabaseSqlDump(driver, node.kind == "schema", withData)) continue;
         addIconAction(*dump, withData ? Icon::Tables : Icon::Document, withData ? "结构和数据" : "仅结构", this, [this, id, node, withData] {
           QTimer::singleShot(0, this, [this, id, node, withData] { dumpDatabaseSql(id, node, withData); });
         })->setObjectName(withData ? "dumpDatabaseWithData" : "dumpDatabaseSchemaOnly");
@@ -1191,7 +1191,7 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
       break;
     }
     case A::NamespaceProperties:
-      if (navidog::isRedisFamily(driver)) {
+      if (quesail::isRedisFamily(driver)) {
         added=menu.addAction("逻辑库属性",this,[this,id,node] {
           if (auto* pane=openRedisBrowser(id,node.database,false)) {
             tabs_->setCurrentWidget(pane);
@@ -1205,12 +1205,12 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
       added->setObjectName("contextObjectProperties");
       break;
     case A::NewQuery: {
-      const auto draft = navidog::isSourceRelation(node.kind) && profile!=profiles_.cend()
-          ? "SELECT * FROM "+navidog::tableQualifiedName(*profile,node)+";"
-          : navidog::isMongoFamily(driver) && node.kind=="mongoCollection"
-              ? navidog::mongoCatalogCommand("find",node.object) : QString{};
+      const auto draft = quesail::isSourceRelation(node.kind) && profile!=profiles_.cend()
+          ? "SELECT * FROM "+quesail::tableQualifiedName(*profile,node)+";"
+          : quesail::isMongoFamily(driver) && node.kind=="mongoCollection"
+              ? quesail::mongoCatalogCommand("find",node.object) : QString{};
       added = menu.addAction("新建查询", this, [this,id,node,draft] {
-        newQuery(draft,id,node.database,navidog::WorkspaceTabKind::Query,node.schema);
+        newQuery(draft,id,node.database,quesail::WorkspaceTabKind::Query,node.schema);
       });
       added->setObjectName("contextNewQuery");
       added->setShortcut(QKeySequence("Ctrl+Y"));
@@ -1218,14 +1218,14 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
       break;
     }
     case A::VectorCommands: {
-      const auto templates = navidog::vectorServiceTemplates(driver, node);
+      const auto templates = quesail::vectorServiceTemplates(driver, node);
       if (templates.isEmpty()) break;
       auto *commands = menu.addMenu("向量库操作");
       for (const auto& entry : templates) {
         const auto operation = entry.command.value("operation").toString();
         const bool entityForm = operation == "insert" || operation == "upsert" || operation == "delete" ||
             operation == "setPayload" || operation == "update";
-        const bool loadWeaviateDefinition = driver == navidog::DatabaseKind::Weaviate && operation == "updateCollection";
+        const bool loadWeaviateDefinition = driver == quesail::DatabaseKind::Weaviate && operation == "updateCollection";
         const auto icon = operation == "insert" ? Icon::Add :
             operation == "upsert" || operation == "setPayload" || operation == "update" ? Icon::Edit :
             operation == "delete" ? Icon::Remove : entry.writes ? Icon::Settings : Icon::Search;
@@ -1235,15 +1235,15 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
             if (profile == profiles_.cend() || profile->readOnly) return;
             const auto selected = vectorEntityForm(this, *profile, node, entry.command, entry.label);
             if (!selected) return;
-            newQuery(navidog::vectorServiceCommandText(*selected), id, node.database, navidog::WorkspaceTabKind::Query, node.schema);
+            newQuery(quesail::vectorServiceCommandText(*selected), id, node.database, quesail::WorkspaceTabKind::Query, node.schema);
             runCurrent();
           } else if (loadWeaviateDefinition) {
             const auto target = databaseToolProfile(id,node);
             if (!target || target->readOnly) return;
-            const auto draft = navidog::vectorServiceCommandText({{"operation","definitionJson"},{"collectionName",node.object}});
+            const auto draft = quesail::vectorServiceCommandText({{"operation","definitionJson"},{"collectionName",node.object}});
             runDatabaseJob(this, [profile=*target,draft] {
-              const auto db=navidog::connectDatabase(profile);
-              auto result=db->execute(draft,{2,1024*1024,256*1024},navidog::cancellation());
+              const auto db=quesail::connectDatabase(profile);
+              auto result=db->execute(draft,{2,1024*1024,256*1024},quesail::cancellation());
               if (!result.error.isEmpty()) throw std::runtime_error(result.error.toStdString());
               if (result.truncated || result.cellTruncated || result.rows.size()!=1)
                 throw std::runtime_error("集合定义已截断或不存在，请刷新目录。");
@@ -1254,10 +1254,10 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
               if (!config) { status_->setText(error); return; }
               auto draft = entry.command;
               draft["definition"] = *config;
-              newQuery(navidog::vectorServiceCommandText(draft),id,node.database,navidog::WorkspaceTabKind::Query,node.schema);
+              newQuery(quesail::vectorServiceCommandText(draft),id,node.database,quesail::WorkspaceTabKind::Query,node.schema);
             });
           } else {
-            newQuery(navidog::vectorServiceCommandText(entry.command), id, node.database, navidog::WorkspaceTabKind::Query, node.schema);
+            newQuery(quesail::vectorServiceCommandText(entry.command), id, node.database, quesail::WorkspaceTabKind::Query, node.schema);
           }
         });
         command->setEnabled(!entry.writes || !readOnly);
@@ -1340,7 +1340,7 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
       break;
     }
     case A::ServiceBusCommands: {
-      if (!navidog::serviceBusMessageWorkerAvailable()) break;
+      if (!quesail::serviceBusMessageWorkerAvailable()) break;
       auto* commands=addIconMenu(menu,Icon::Message,"Service Bus 消息");
       const auto draft=[&](Icon icon,const QString& label,QJsonObject request,bool publish=false) {
         if (node.kind=="serviceBusQueue") request["queue"]=node.name;
@@ -1399,7 +1399,7 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
         draft(Icon::Views,"浏览队列消息",{{"operation","browse"},{"resource",node.object},{"page",1},{"count",25}});
         draft(Icon::Search,"按用户消息 ID 查找",{{"operation","browse"},{"resource",node.object},{"messageId",""}});
         draft(Icon::Users,"查看队列消费者",{{"operation","consumers"},{"resource",node.object}});
-      } else if (navidog::artemisSubscriptionAvailable())
+      } else if (quesail::artemisSubscriptionAvailable())
         draft(Icon::Query,"临时订阅组播消息",{{"operation","subscribe"},{"address",node.object},
             {"confirm",""},{"seconds",5}},true);
       draft(Icon::Export,queue?"发布到队列":"发布到地址",{{"operation","publish"},{"resource",node.object},
@@ -1438,7 +1438,7 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
       if (node.kind=="rabbitQueue") {
         if (node.detail=="classic")
           draft(Icon::Views,"预览消息并重新入队",{{"resource","messages"},{"name",node.object},{"confirm",""},{"count",10}});
-        if (node.detail=="stream" && navidog::rabbitMqStreamAvailable()) {
+        if (node.detail=="stream" && quesail::rabbitMqStreamAvailable()) {
           draft(Icon::Query,"订阅新消息",{{"resource","subscribe"},{"name",node.object},{"offset","next"},{"seconds",5}},false);
           draft(Icon::Views,"按位点查看 Stream",{{"resource","subscribe"},{"name",node.object},{"offset","first"},{"count",10}},false);
         }
@@ -1474,7 +1474,7 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
       break;
     }
     case A::PulsarCommands: {
-      if (!navidog::pulsarMessageTransportAvailable()) break;
+      if (!quesail::pulsarMessageTransportAvailable()) break;
       auto *commands=addIconMenu(menu,Icon::Message,"Pulsar 消息");
       const auto openDraft=[&](Icon icon,const QString& label,QJsonObject request,bool writes=false) {
         request["topic"]=node.object;
@@ -1518,7 +1518,7 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
       } else {
         edit(Icon::Edit,"编辑配置","updateConfig");
         edit(Icon::Remove,"删除配置","deleteConfig");
-        auto history=navidog::nacosNodeCommand(node);
+        auto history=quesail::nacosNodeCommand(node);
         history["operation"]="history";
         query(Icon::Document,"配置发布历史",history);
       }
@@ -1543,10 +1543,10 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
       auto *commands = addIconMenu(menu,Icon::Key,node.kind=="etcdStatus" ? "服务状态" : "键操作");
       const auto openCommand = [this,id,node](const QJsonObject& command) {
         newQuery(QString::fromUtf8(QJsonDocument(command).toJson(QJsonDocument::Indented)),id,node.database,
-                 navidog::WorkspaceTabKind::Query,node.schema);
+                 quesail::WorkspaceTabKind::Query,node.schema);
         runCurrent();
       };
-      if (driver==navidog::DatabaseKind::Consul) {
+      if (driver==quesail::DatabaseKind::Consul) {
         const auto edit=[&](Icon icon,const QString& label,const QString& operation) {
           auto* entry=addIconAction(*commands,icon,label,this,[this,id,node,operation,refreshSearch] {
             openEtcdKeyEditor(id,node,operation,refreshSearch);
@@ -1585,7 +1585,7 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
           else watch["key"]=node.object;
         } else {
           edit(Icon::Add,"新增键","create");
-          if (driver==navidog::DatabaseKind::EtcdV2) {
+          if (driver==quesail::DatabaseKind::EtcdV2) {
             edit(Icon::NewFolder,"新增目录","createDirectory");
             if (node.kind=="etcdDirectory" && node.object!="/")
               edit(Icon::Remove,"删除空目录","deleteDirectory");
@@ -1593,7 +1593,7 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
           watch["prefix"]=node.schema;
         }
         addIconAction(*commands,Icon::Run,node.kind=="etcdKey" ? "监听此键" :
-                      driver==navidog::DatabaseKind::EtcdV2 ? "监听目录" : "监听此前缀",this,
+                      driver==quesail::DatabaseKind::EtcdV2 ? "监听目录" : "监听此前缀",this,
                       [openCommand,watch] { openCommand(watch); });
       }
       added=commands->menuAction();
@@ -1617,7 +1617,7 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
         addIconAction(*commands,icon,label,this,[this,id,node,operation] {
           const QJsonObject request{{"operation",operation},{"path",node.object}};
           newQuery(QString::fromUtf8(QJsonDocument(request).toJson(QJsonDocument::Indented)),id,node.database,
-                   navidog::WorkspaceTabKind::Query,node.schema);
+                   quesail::WorkspaceTabKind::Query,node.schema);
           runCurrent();
         });
       };
@@ -1637,7 +1637,7 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
       auto *table = item;
       while (
           table &&
-          table->data(0, Qt::UserRole + 2).value<navidog::CatalogNode>().kind !=
+          table->data(0, Qt::UserRole + 2).value<quesail::CatalogNode>().kind !=
               "table")
         table = table->parent();
       auto label = kind == "primaryKey" || kind == "primaryKeys"                    ? QString("主键")
@@ -1658,7 +1658,7 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
                    : op == 4 ? "禁用"
                              : "设计") +
                   label;
-      if (op==2 && kind=="primaryKey" && driver==navidog::DatabaseKind::CockroachDb)
+      if (op==2 && kind=="primaryKey" && driver==quesail::DatabaseKind::CockroachDb)
         text="移除显式主键（使用自动行 ID）";
       auto *childAction = menu.addAction(
           text, this, [this, item, op] { editTableChild(item, op); });
@@ -1675,7 +1675,7 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
       added = nullptr;
       break;
     case A::AlterTable:
-      added = menu.addAction(driver==navidog::DatabaseKind::Tdengine &&
+      added = menu.addAction(driver==quesail::DatabaseKind::Tdengine &&
           node.tableProperties.value("tdengineTableKind")=="CHILD_TABLE" ? "修改所属超级表" : "修改表", this,
                              [this, item] { openTableDesigner(item, true); });
       added->setEnabled(!readOnly && idle);
@@ -1689,11 +1689,11 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
         }
         auto *target = item;
         if (target && !target->data(0, Qt::UserRole + 2)
-                           .value<navidog::CatalogNode>()
+                           .value<quesail::CatalogNode>()
                            .expandable)
           target = target->parent();
         if (target) {
-          if (navidog::supportsVectorService(driver)) service_.invalidateMetadata(id, node.database, false);
+          if (quesail::supportsVectorService(driver)) service_.invalidateMetadata(id, node.database, false);
           navigation_->expandCatalog(target, true);
           target->setExpanded(true);
         }
@@ -1706,13 +1706,13 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
                      [node] { QApplication::clipboard()->setText(node.name); });
       break;
     case A::Preview:
-      if (navidog::supportsVectorService(driver) && node.kind.startsWith("vector")) {
+      if (quesail::supportsVectorService(driver) && node.kind.startsWith("vector")) {
         const auto label = kind == "vectorCollection" || kind == "vectorPartition" ? "预览实体" :
             kind == "vectorIndex" ? "查看索引" : "查看目录";
         added = menu.addAction(label, this, [this, item] { openObject(item, false); });
         break;
       }
-      added = menu.addAction(driver == navidog::DatabaseKind::ZooKeeper ? "查看节点数据" : driver == navidog::DatabaseKind::Kafka ? "查看 Kafka 数据" : navidog::isEtcd(driver) ? "查看键值" : driver == navidog::DatabaseKind::RabbitMq ? "查看管理指标" : kind == "table" ? "打开表" : kind == "redisKey" ? "查看键" : kind == "mongoCollection" ? "预览集合" : "预览前 100 行", this,
+      added = menu.addAction(driver == quesail::DatabaseKind::ZooKeeper ? "查看节点数据" : driver == quesail::DatabaseKind::Kafka ? "查看 Kafka 数据" : quesail::isEtcd(driver) ? "查看键值" : driver == quesail::DatabaseKind::RabbitMq ? "查看管理指标" : kind == "table" ? "打开表" : kind == "redisKey" ? "查看键" : kind == "mongoCollection" ? "预览集合" : "预览前 100 行", this,
                              [this, item] { openObject(item, false); });
       break;
     case A::NewSourceList: {
@@ -1720,13 +1720,13 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
       objects->setObjectName("contextNewSourceObjects");
       objects->setEnabled(idle && sourceWritable);
       for (const auto& object : {QString("view"), QString("materializedView"), QString("function"), QString("procedure"), QString("trigger"), QString("sequence"), QString("streamSource"), QString("streamSink")}) {
-        if (!navidog::supportsSourceDesign(driver, object)) continue;
-        if ((driver == navidog::DatabaseKind::MySQL || driver == navidog::DatabaseKind::GBase8a) &&
+        if (!quesail::supportsSourceDesign(driver, object)) continue;
+        if ((driver == quesail::DatabaseKind::MySQL || driver == quesail::DatabaseKind::GBase8a) &&
             object == "materializedView") continue;
-        if(object=="sequence" && profile!=profiles_.cend() && !navidog::supportsSequences(*profile))continue;
+        if(object=="sequence" && profile!=profiles_.cend() && !quesail::supportsSequences(*profile))continue;
         auto target = node;
         target.kind = object;
-        addIconAction(*objects, Icon::Add, navidog::catalogObjectTypeName(object), this,
+        addIconAction(*objects, Icon::Add, quesail::catalogObjectTypeName(object), this,
                            [this, id, target] { if(target.kind=="sequence") sequenceDialog(id,target,false); else openSource(id, target, false); });
       }
       break;
@@ -1743,14 +1743,14 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
     }
     case A::NewSequence:
     case A::EditSequence:
-      added = menu.addAction(action == A::NewSequence ? "新建序列" : !navidog::supportsSequenceAlter(driver) || readOnly || node.detail=="TIME" || node.detail=="GROUP" ? "查看序列参数" : "可视化编辑参数", this,
+      added = menu.addAction(action == A::NewSequence ? "新建序列" : !quesail::supportsSequenceAlter(driver) || readOnly || node.detail=="TIME" || node.detail=="GROUP" ? "查看序列参数" : "可视化编辑参数", this,
           [this,id,node,action] { sequenceDialog(id,node,action==A::EditSequence); });
       added->setObjectName(action==A::NewSequence ? "contextNewSequence" : "contextEditSequence");
       added->setEnabled(idle && (action==A::EditSequence || sourceWritable));
       added=nullptr;
       break;
     case A::NewSource: {
-      if (driver == navidog::DatabaseKind::TimescaleDb && (kind=="timescaleAggregates" ||
+      if (driver == quesail::DatabaseKind::TimescaleDb && (kind=="timescaleAggregates" ||
           node.tableProperties.value("timescaleContinuous").toBool())) {
         auto target=node;
         target.kind="materializedView";
@@ -1761,7 +1761,7 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
       }
       auto object = kind;
       if (object.endsWith('s')) object.chop(1);
-      menu.addAction(object=="sequence" ? "新建序列（SQL 定义）" : "新建" + navidog::catalogObjectTypeName(object),
+      menu.addAction(object=="sequence" ? "新建序列（SQL 定义）" : "新建" + quesail::catalogObjectTypeName(object),
                      this, [this, item] { openSource(item, false); })
           ->setEnabled(idle && sourceWritable);
       break;
@@ -1772,40 +1772,40 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
       added->setObjectName("contextEditPackageSplit");
       break;
     case A::EditSource:
-      added = menu.addAction(navidog::isPackageMember(node)?"编辑所属包体":kind=="sequence"?"编辑定义":
-          kind=="materializedView" && navidog::supportsMaterializedViewRevision(driver)?"打开定义 / 另存新版":"设计 / 编辑定义", this,
+      added = menu.addAction(quesail::isPackageMember(node)?"编辑所属包体":kind=="sequence"?"编辑定义":
+          kind=="materializedView" && quesail::supportsMaterializedViewRevision(driver)?"打开定义 / 另存新版":"设计 / 编辑定义", this,
                              [this, item] { openSource(item, true); });
       break;
     case A::DropSource:
-      added = menu.addAction(navidog::isCqlFamily(driver) && kind == "view" ? "删除物化视图"
-                                 : "删除" + navidog::catalogObjectTypeName(kind),
+      added = menu.addAction(quesail::isCqlFamily(driver) && kind == "view" ? "删除物化视图"
+                                 : "删除" + quesail::catalogObjectTypeName(kind),
                              this, [this, item] { dropSource(item); });
       added->setObjectName("contextDropObject");
       added->setEnabled(idle && sourceWritable);
       added = nullptr;
       break;
     case A::DropCascade:
-      added = menu.addAction(kind=="database" && driver==navidog::DatabaseKind::CustomPostgres
-        ? QString("强制删除数据库") : kind=="database" && driver==navidog::DatabaseKind::Neo4j
-        ? QString("删除数据库及其别名") : "级联删除" + navidog::catalogObjectTypeName(kind), this,
+      added = menu.addAction(kind=="database" && driver==quesail::DatabaseKind::CustomPostgres
+        ? QString("强制删除数据库") : kind=="database" && driver==quesail::DatabaseKind::Neo4j
+        ? QString("删除数据库及其别名") : "级联删除" + quesail::catalogObjectTypeName(kind), this,
         [this, item, id, node, kind] {
-          if (kind == "table") tableTaskDialog(item, navidog::TableAction::Drop, {}, true, true);
+          if (kind == "table") tableTaskDialog(item, quesail::TableAction::Drop, {}, true, true);
           else if (kind == "schema" || kind == "database") dropNamespaceDialog(item, true);
-          else changeObject(id, node, navidog::CatalogObjectChange::DropCascade);
+          else changeObject(id, node, quesail::CatalogObjectChange::DropCascade);
         });
       added->setObjectName("contextCascadeDrop");
       added->setEnabled(idle && sourceWritable);
       added = nullptr;
       break;
     case A::DesignGraphObject: {
-      if (driver==navidog::DatabaseKind::NebulaGraph) {
-        using SpaceAction=navidog::NebulaSpaceAction;
-        using SchemaAction=navidog::NebulaSchemaAction;
+      if (driver==quesail::DatabaseKind::NebulaGraph) {
+        using SpaceAction=quesail::NebulaSpaceAction;
+        using SchemaAction=quesail::NebulaSchemaAction;
         const bool space=kind=="connection" || kind=="nebulaSpace";
         const bool existing=kind=="nebulaSpace" || kind=="nebulaTag" || kind=="nebulaEdge";
         const bool edge=kind=="nebulaEdges" || kind=="nebulaEdge";
         auto *action=addIconAction(menu,Icon::Edit,space?"图空间操作":"图结构设计",this,[this,id,node,space,existing,edge] {
-          navidog::ui::Dialog dialog(this);
+          quesail::ui::Dialog dialog(this);
           dialog.setWindowTitle(space?"NebulaGraph 图空间":"NebulaGraph 图结构设计");
           dialog.resize(550,375);
           auto *form=new QFormLayout(&dialog);
@@ -1867,9 +1867,9 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
             nullable->setEnabled(type->isEnabled());
             try {
               preview->setPlainText(space ?
-                navidog::nebulaSpaceDdl(SpaceAction(selected),selected==int(SpaceAction::Drop)?node.database:name->text().trimmed(),
+                quesail::nebulaSpaceDdl(SpaceAction(selected),selected==int(SpaceAction::Drop)?node.database:name->text().trimmed(),
                     node.database,partitions->value(),replicas->value(),vid->value()) :
-                navidog::nebulaSchemaDdl(SchemaAction(selected),edge,name->text().trimmed(),
+                quesail::nebulaSchemaDdl(SchemaAction(selected),edge,name->text().trimmed(),
                     field->text().trimmed(),type->currentText(),nullable->isChecked()));
               buttons->button(QDialogButtonBox::Ok)->setEnabled(true);
             } catch (const std::exception& error) {
@@ -1890,14 +1890,14 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
         action->setEnabled(idle && !readOnly);
         break;
       }
-      using D = navidog::Neo4jSchemaAction;
+      using D = quesail::Neo4jSchemaAction;
       auto *design=addIconMenu(menu,Icon::Edit,"图对象操作");
       design->setEnabled(idle && !readOnly && node.database!="system");
       if (kind=="neoIndex" || kind=="neoConstraint") {
         const bool index=kind=="neoIndex";
         auto *drop=addIconAction(*design,Icon::Remove,index?"生成删除索引语句":"生成删除约束语句",this,[this,id,node,index] {
           try {
-            newQuery(navidog::neo4jSchemaDdl(index?D::DropIndex:D::DropConstraint,false,{},node.object,{}),id,node.database);
+            newQuery(quesail::neo4jSchemaDdl(index?D::DropIndex:D::DropConstraint,false,{},node.object,{}),id,node.database);
           } catch (const std::exception& error) {
             showError("无法生成 Cypher",QString::fromUtf8(error.what()));
           }
@@ -1910,7 +1910,7 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
       if (isToken) {
         addIconAction(*design,Icon::Query,relationship?"生成新建关系语句":"生成新建节点语句",this,[this,id,node,relationship] {
           try {
-            const auto label=navidog::neo4jIdentifier(node.object);
+            const auto label=quesail::neo4jIdentifier(node.object);
             const auto query=relationship ?
               "MATCH (source), (target)\nWHERE elementId(source) = 'source-id' AND elementId(target) = 'target-id'\n"
               "CREATE (source)-[item:"+label+"]->(target)\nRETURN item" :
@@ -1920,7 +1920,7 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
         });
       }
       addIconAction(*design,Icon::Edit,"设计索引或约束",this,[this,id,node,isToken,relationship] {
-        navidog::ui::Dialog dialog(this);
+        quesail::ui::Dialog dialog(this);
         dialog.setWindowTitle("Neo4j 图结构设计");
         dialog.resize(570,350);
         auto *layout=new QFormLayout(&dialog);
@@ -1953,7 +1953,7 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
           try {
             auto properties=fields->text().split(',',Qt::SkipEmptyParts);
             for (auto& property : properties) property=property.trimmed();
-            preview->setPlainText(navidog::neo4jSchemaDdl(D(type->currentData().toInt()),entity->currentIndex()==1,
+            preview->setPlainText(quesail::neo4jSchemaDdl(D(type->currentData().toInt()),entity->currentIndex()==1,
                 token->text(),name->text().trimmed(),properties));
             buttons->button(QDialogButtonBox::Ok)->setEnabled(true);
           } catch (const std::exception& error) {
@@ -1973,13 +1973,13 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
     }
     case A::EnableTrigger:
     case A::DisableTrigger: {
-      const auto change = action==A::EnableTrigger ? navidog::CatalogObjectChange::EnableTrigger
-                                                  : navidog::CatalogObjectChange::DisableTrigger;
+      const auto change = action==A::EnableTrigger ? quesail::CatalogObjectChange::EnableTrigger
+                                                  : quesail::CatalogObjectChange::DisableTrigger;
       added=menu.addAction(action==A::EnableTrigger?"启用触发器":"禁用触发器",this,
                            [this,id,node,change]{changeObject(id,node,change);});
       bool supported = true;
-      if (driver==navidog::DatabaseKind::CockroachDb && profile!=profiles_.cend()) {
-        const auto version=QVersionNumber::fromString(navidog::cockroachVersionNumber(profile->serverVersion));
+      if (driver==quesail::DatabaseKind::CockroachDb && profile!=profiles_.cend()) {
+        const auto version=QVersionNumber::fromString(quesail::cockroachVersionNumber(profile->serverVersion));
         supported=version.isNull() || version>=QVersionNumber(26,2);
         if (!supported) added->setToolTip("CockroachDB 26.2 或更高版本支持触发器启停");
       }
@@ -1996,24 +1996,24 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
       added = nullptr;
       break;
     case A::RefreshMaterializedView:
-      added=menu.addAction("刷新物化视图数据",this,[this,id,node]{changeObject(id,node,navidog::CatalogObjectChange::RefreshMaterializedView);});
+      added=menu.addAction("刷新物化视图数据",this,[this,id,node]{changeObject(id,node,quesail::CatalogObjectChange::RefreshMaterializedView);});
       added->setObjectName("contextRefreshMaterializedView");
       added->setEnabled(idle && sourceWritable);added=nullptr;break;
     case A::CompileObject: {
-      const auto label=driver==navidog::DatabaseKind::SQLServer ? QString("下次运行时重新编译") :
-        driver==navidog::DatabaseKind::Db2 ? (kind=="packageBody" ? QString("重新编译包体") :
-            navidog::isPackageObject(kind) || navidog::isPackageMember(node) ?
-            QString("重新验证整个包") : "重新验证" + navidog::catalogObjectTypeName(kind)) :
-        navidog::isPackageMember(node) ? QString("编译所属包体") :
-        (driver==navidog::DatabaseKind::IvorySql || driver==navidog::DatabaseKind::OpenGauss) ?
-            (navidog::isPackageObject(kind) ? "验证"+navidog::catalogObjectTypeName(kind) : QString("验证定义")) :
-        navidog::isPackageObject(kind) ? "编译"+navidog::catalogObjectTypeName(kind) :
-        driver==navidog::DatabaseKind::PolarDbPostgres ? QString("编译或验证定义") :
-        navidog::isInterSystems(driver) ? QString("编译所属类") :
-        (navidog::usesUpstreamPostgres(driver) || driver==navidog::DatabaseKind::YugabyteDb) ?
-            QString("验证例程定义") : "编译"+navidog::catalogObjectTypeName(kind);
+      const auto label=driver==quesail::DatabaseKind::SQLServer ? QString("下次运行时重新编译") :
+        driver==quesail::DatabaseKind::Db2 ? (kind=="packageBody" ? QString("重新编译包体") :
+            quesail::isPackageObject(kind) || quesail::isPackageMember(node) ?
+            QString("重新验证整个包") : "重新验证" + quesail::catalogObjectTypeName(kind)) :
+        quesail::isPackageMember(node) ? QString("编译所属包体") :
+        (driver==quesail::DatabaseKind::IvorySql || driver==quesail::DatabaseKind::OpenGauss) ?
+            (quesail::isPackageObject(kind) ? "验证"+quesail::catalogObjectTypeName(kind) : QString("验证定义")) :
+        quesail::isPackageObject(kind) ? "编译"+quesail::catalogObjectTypeName(kind) :
+        driver==quesail::DatabaseKind::PolarDbPostgres ? QString("编译或验证定义") :
+        quesail::isInterSystems(driver) ? QString("编译所属类") :
+        (quesail::usesUpstreamPostgres(driver) || driver==quesail::DatabaseKind::YugabyteDb) ?
+            QString("验证例程定义") : "编译"+quesail::catalogObjectTypeName(kind);
       added = menu.addAction(label, this,
-        [this, id, node] { changeObject(id, node, navidog::CatalogObjectChange::Compile); });
+        [this, id, node] { changeObject(id, node, quesail::CatalogObjectChange::Compile); });
       added->setObjectName("contextCompileObject");
       added->setEnabled(idle && sourceWritable);
       added = nullptr;
@@ -2021,20 +2021,20 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
     }
     case A::RenameObject:
       added = menu.addAction("重命名", this,
-        [this, id, node] { changeObject(id,node,navidog::CatalogObjectChange::Rename); });
+        [this, id, node] { changeObject(id,node,quesail::CatalogObjectChange::Rename); });
       added->setObjectName("contextRenameObject");
       added->setEnabled(idle && sourceWritable);
       added = nullptr;
       break;
     case A::ObjectProperties:
-      added = menu.addAction(navidog::isCqlFamily(driver) && (kind == "table" || kind == "view")
+      added = menu.addAction(quesail::isCqlFamily(driver) && (kind == "table" || kind == "view")
                                  ? "属性 / CQL 定义" : "属性",
                              this, [this, id, node] { showObjectProperties(id, node); });
       added->setObjectName("contextObjectProperties");
       break;
     case A::DebugSource:
     case A::CallSource: {
-      if (driver==navidog::DatabaseKind::PrestoSql && kind=="builtin") {
+      if (driver==quesail::DatabaseKind::PrestoSql && kind=="builtin") {
         added=menu.addAction("生成调用 SQL",this,[this,id,node] {
           newQuery(node.tableProperties.value("invocationSql").toString(),id,node.database);
         });
@@ -2042,12 +2042,12 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
         break;
       }
       const bool traceCall = action==A::DebugSource &&
-          (driver==navidog::DatabaseKind::CockroachDb || driver==navidog::DatabaseKind::SunDb ||
-           (navidog::isGenericJdbc(driver) && navidog::genericJdbcPostgresObject(node)));
-      const bool directCall = navidog::usesTypedPgwireValues(driver) || driver==navidog::DatabaseKind::SQLServer ||
-          driver==navidog::DatabaseKind::Db2 || driver==navidog::DatabaseKind::SunDb ||
-          navidog::supportsNativeMySqlRoutineCall(driver) || navidog::usesSchemaOnlyJdbc(driver) ||
-          (navidog::isGenericJdbc(driver) && navidog::genericJdbcPostgresObject(node));
+          (driver==quesail::DatabaseKind::CockroachDb || driver==quesail::DatabaseKind::SunDb ||
+           (quesail::isGenericJdbc(driver) && quesail::genericJdbcPostgresObject(node)));
+      const bool directCall = quesail::usesTypedPgwireValues(driver) || driver==quesail::DatabaseKind::SQLServer ||
+          driver==quesail::DatabaseKind::Db2 || driver==quesail::DatabaseKind::SunDb ||
+          quesail::supportsNativeMySqlRoutineCall(driver) || quesail::usesSchemaOnlyJdbc(driver) ||
+          (quesail::isGenericJdbc(driver) && quesail::genericJdbcPostgresObject(node));
       added = menu.addAction(action==A::DebugSource ? (traceCall ? "跟踪例程调用" : "调试例程") :
           directCall ? "调用例程" : "生成调用 SQL",
           this, [this, item, action, traceCall] {
@@ -2066,9 +2066,9 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
           auto id = p->requestId;
           auto connection = std::make_shared<QMetaObject::Connection>();
           *connection = connect(
-              &service_, &navidog::QueryService::sourceDesignCompleted, p,
+              &service_, &quesail::QueryService::sourceDesignCompleted, p,
               [p, id, invoke, connection](const QString &done,
-                           const navidog::SourceDesignResult &result) {
+                           const quesail::SourceDesignResult &result) {
                 if (done != id)
                   return;
                 disconnect(*connection);
@@ -2107,7 +2107,7 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
         if (ttl.isValid()) options["expireAfterSeconds"]=QJsonValue::fromVariant(ttl);
         if (node.tableProperties.value("mongoIndexHidden").toBool()) options["hidden"]=true;
       }
-      const auto draft = navidog::mongoCommandDraft(command, create ? QString("new_collection") : node.object, node.name, options);
+      const auto draft = quesail::mongoCommandDraft(command, create ? QString("new_collection") : node.object, node.name, options);
       auto *entry = menu.addAction(text, this, [this, draft, id, node, editIndex] {
         newQuery(draft, id, node.database);
         status_->setText(editIndex ? "可在 index 中修改 hidden 或 expireAfterSeconds，支持范围取决于服务端版本"
@@ -2162,19 +2162,19 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
       break;
     }
     case A::TablePermissions:
-      if (navidog::supportsTableAction(driver,
-                                       navidog::TableAction::GrantPrivileges)) {
+      if (quesail::supportsTableAction(driver,
+                                       quesail::TableAction::GrantPrivileges)) {
         added = menu.addAction("设置权限", this, [this, item] {
-          tableTaskDialog(item, navidog::TableAction::GrantPrivileges);
+          tableTaskDialog(item, quesail::TableAction::GrantPrivileges);
         });
         added->setEnabled(idle && !readOnly);
         added = nullptr;
       }
       break;
     case A::GenerateTableData:
-      if (navidog::supportsTableAction(driver, navidog::TableAction::GenerateData)) {
+      if (quesail::supportsTableAction(driver, quesail::TableAction::GenerateData)) {
         added = menu.addAction("数据生成", this, [this, item] {
-          tableTaskDialog(item, navidog::TableAction::GenerateData);
+          tableTaskDialog(item, quesail::TableAction::GenerateData);
         });
         added->setEnabled(idle);
         added = nullptr;
@@ -2198,22 +2198,22 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
     }
     case A::TableBI:
       added = menu.addAction("创建 BI 工作区", this, [this, item] {
-        tableTaskDialog(item, navidog::TableAction::BuildBI);
+        tableTaskDialog(item, quesail::TableAction::BuildBI);
       });
       break;
     case A::ShareTable:
       added = menu.addAction("共享结构文档", this, [this, item] {
-        tableTaskDialog(item, navidog::TableAction::Dictionary);
+        tableTaskDialog(item, quesail::TableAction::Dictionary);
       });
       break;
     case A::FastOpen:
       added = menu.addAction("打开表（快速）", this, [this, item] {
-        auto n = item->data(0, Qt::UserRole + 2).value<navidog::CatalogNode>();
+        auto n = item->data(0, Qt::UserRole + 2).value<quesail::CatalogNode>();
         auto id = item->data(0, Qt::UserRole).toString();
         for (const auto &p : profiles_)
           if (p.id == id) {
-            newQuery(navidog::previewSql(p, n), id, n.database,
-                     navidog::WorkspaceTabKind::Preview);
+            newQuery(quesail::previewSql(p, n), id, n.database,
+                     quesail::WorkspaceTabKind::Preview, n.schema);
             tabs_->setTabText(tabs_->currentIndex(), n.object + " · 快速");
             runCurrent();
             break;
@@ -2222,14 +2222,14 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
       break;
     case A::RenameTable:
       added = menu.addAction("重命名", this, [this, item] {
-        tableTaskDialog(item, navidog::TableAction::Rename);
+        tableTaskDialog(item, quesail::TableAction::Rename);
       });
       added->setEnabled(idle && !readOnly);
       added = nullptr;
       break;
     case A::DropTable:
       added = menu.addAction("删除表", this, [this, item] {
-        tableTaskDialog(item, navidog::TableAction::Drop);
+        tableTaskDialog(item, quesail::TableAction::Drop);
       });
       added->setEnabled(idle && !readOnly);
       added = nullptr;
@@ -2238,8 +2238,8 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
     case A::ClearAllTables:
     case A::DropAllTables: {
       const bool drop=action==A::DropAllTables;
-      const auto title=navidog::isRedisFamily(driver) ? QString("清空当前库的键")
-          : navidog::isMongoFamily(driver) ? (drop ? QString("删除所有集合")
+      const auto title=quesail::isRedisFamily(driver) ? QString("清空当前库的键")
+          : quesail::isMongoFamily(driver) ? (drop ? QString("删除所有集合")
                 : kind=="mongoCollection" ? QString("清空集合") : QString("清空所有集合数据"))
           : drop ? QString("删除所有表") : kind=="table" || kind=="cassandraTable"
                 ? QString("清空表") : QString("清空所有表数据");
@@ -2252,58 +2252,58 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
     }
     case A::TruncateTable:
       added = menu.addAction("截断表", this, [this, item] {
-        tableTaskDialog(item, navidog::TableAction::Truncate);
+        tableTaskDialog(item, quesail::TableAction::Truncate);
       });
       added->setEnabled(idle && !readOnly);
       added = nullptr;
       break;
     case A::CopyTable: {
-      if (!navidog::supportsTableAction(driver, navidog::TableAction::CopyData))
+      if (!quesail::supportsTableAction(driver, quesail::TableAction::CopyData))
         break;
       auto *copy = menu.addMenu("复制表");
       copy->setEnabled(idle && !readOnly);
       addIconAction(*copy, Icon::Tables, "结构和数据", this, [this, item] {
-        tableTaskDialog(item, navidog::TableAction::CopyData);
+        tableTaskDialog(item, quesail::TableAction::CopyData);
       });
       addIconAction(*copy, Icon::Document, "仅结构", this, [this, item] {
-        tableTaskDialog(item, navidog::TableAction::CopyStructure);
+        tableTaskDialog(item, quesail::TableAction::CopyStructure);
       });
       break;
     }
     case A::ImportTable:
       added = menu.addAction("导入向导", this, [this, item] {
-        tableTaskDialog(item, navidog::TableAction::ImportCsv);
+        tableTaskDialog(item, quesail::TableAction::ImportCsv);
       });
       added->setEnabled(idle && !readOnly);
       added = nullptr;
       break;
     case A::ExportTable:
       added = menu.addAction("导出向导", this, [this, item] {
-        tableTaskDialog(item, navidog::TableAction::ExportCsv);
+        tableTaskDialog(item, quesail::TableAction::ExportCsv);
       });
       break;
     case A::Dictionary:
       added = menu.addAction("数据字典", this, [this, item] {
-        tableTaskDialog(item, navidog::TableAction::Dictionary);
+        tableTaskDialog(item, quesail::TableAction::Dictionary);
       });
       break;
     case A::DumpTable: {
-      if (!navidog::supportsTableAction(driver,
-                                        navidog::TableAction::ExportSql))
+      if (!quesail::supportsTableAction(driver,
+                                        quesail::TableAction::ExportSql))
         break;
       auto *dump = menu.addMenu("转储 SQL 文件");
       dump->setEnabled(idle);
       addIconAction(*dump, Icon::Tables, "结构和数据", this, [this, item] {
-        tableTaskDialog(item, navidog::TableAction::ExportSql, {}, true);
+        tableTaskDialog(item, quesail::TableAction::ExportSql, {}, true);
       });
       addIconAction(*dump, Icon::Document, "仅结构", this, [this, item] {
-        tableTaskDialog(item, navidog::TableAction::ExportSql, {}, false);
+        tableTaskDialog(item, quesail::TableAction::ExportSql, {}, false);
       });
       break;
     }
     case A::MaintainTable: {
       auto *maintain = menu.addMenu("维护");
-      using T = navidog::TableAction;
+      using T = quesail::TableAction;
       auto taskAction = [&](QMenu *m, const QString &title, T a,
                             const QString &option = QString{}) {
         const auto icon = a == T::Repair ? Icon::Repair : a == T::Check ? Icon::Check
@@ -2312,11 +2312,11 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
           tableTaskDialog(item, a, option);
         });
         action->setEnabled(idle &&
-                           (!readOnly || !navidog::tableActionWrites(a)));
+                           (!readOnly || !quesail::tableActionWrites(a)));
       };
-      if (navidog::supportsTableAction(driver, T::Analyze)) taskAction(maintain, "分析表", T::Analyze);
-      if (navidog::supportsTableAction(driver, T::Check)) {
-        if (navidog::isMySqlFamily(driver) && driver != navidog::DatabaseKind::TiDB) {
+      if (quesail::supportsTableAction(driver, T::Analyze)) taskAction(maintain, "分析表", T::Analyze);
+      if (quesail::supportsTableAction(driver, T::Check)) {
+        if (quesail::isMySqlFamily(driver) && driver != quesail::DatabaseKind::TiDB) {
           auto *checks = addIconMenu(*maintain, Icon::Check, "检查表");
           for (auto pair :
                {qMakePair(QString("常规"), QString{}),
@@ -2326,19 +2326,19 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
                 qMakePair(QString("扩展"), QString("EXTENDED"))})
             taskAction(checks, pair.first, T::Check, pair.second);
         } else
-          taskAction(maintain, driver == navidog::DatabaseKind::ScyllaDb ? "检查表目录" : "检查表", T::Check);
+          taskAction(maintain, driver == quesail::DatabaseKind::ScyllaDb ? "检查表目录" : "检查表", T::Check);
       }
-      if (navidog::supportsTableAction(driver, T::Optimize))
+      if (quesail::supportsTableAction(driver, T::Optimize))
         taskAction(maintain,
-                   driver == navidog::DatabaseKind::SQLite ? "整理数据库文件"
+                   driver == quesail::DatabaseKind::SQLite ? "整理数据库文件"
                                                            : "优化表",
                    T::Optimize);
-      if (navidog::supportsTableAction(driver, T::Repair)) {
+      if (quesail::supportsTableAction(driver, T::Repair)) {
         auto *repairs = addIconMenu(*maintain, Icon::Repair, "修复表");
         taskAction(repairs, "快速（Quick）", T::Repair, "QUICK");
         taskAction(repairs, "扩展", T::Repair, "EXTENDED");
       }
-      if (navidog::supportsTableAction(driver, T::CountRows)) taskAction(maintain, "获取行的总数", T::CountRows);
+      if (quesail::supportsTableAction(driver, T::CountRows)) taskAction(maintain, "获取行的总数", T::CountRows);
       break;
     }
     case A::CopyTableReference:
@@ -2348,7 +2348,7 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
                               {"database", node.database},
                               {"schema", node.schema},
                               {"table", node.object}};
-        mime->setData("application/x-navidog-table",
+        mime->setData("application/x-quesail-table",
                       QJsonDocument(reference).toJson(QJsonDocument::Compact));
         mime->setText(node.object);
         QApplication::clipboard()->setMimeData(mime);
@@ -2357,7 +2357,7 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
     case A::PasteTable: {
       auto *mime = QApplication::clipboard()->mimeData();
       auto reference = mime ? QJsonDocument::fromJson(
-                                  mime->data("application/x-navidog-table"))
+                                  mime->data("application/x-quesail-table"))
                                   .object()
                             : QJsonObject{};
       auto *paste =
@@ -2366,7 +2366,7 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
           idle && !readOnly && reference["profile"].toString() == id &&
           reference["database"].toString() == node.database &&
           reference["schema"].toString() == node.schema &&
-          navidog::supportsTableAction(driver, navidog::TableAction::CopyData));
+          quesail::supportsTableAction(driver, quesail::TableAction::CopyData));
       break;
     }
     }
@@ -2375,6 +2375,6 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
     const auto entries = menu.actions();
     for (; decoratedCount < entries.size(); ++decoratedCount)
       if (!entries[decoratedCount]->isSeparator())
-        navidog::ui::setActionIcon(entries[decoratedCount], nodeActionIcon(action));
+        quesail::ui::setActionIcon(entries[decoratedCount], nodeActionIcon(action));
   }
 }

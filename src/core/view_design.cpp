@@ -1,26 +1,26 @@
-#include "navidog/intersystems.hpp"
+#include "quesail/intersystems.hpp"
 #include "dremio.hpp"
-#include "navidog/informix.hpp"
-#include "navidog/oscar.hpp"
-#include "navidog/kwdb.hpp"
-#include "navidog/analytical_jdbc.hpp"
-#include "navidog/questdb.hpp"
-#include "navidog/olap_workbench.hpp"
-#include "navidog/spanner.hpp"
-#include "navidog/bigquery.hpp"
-#include "navidog/transwarp_catalog.hpp"
-#include "navidog/view_design.hpp"
-#include "navidog/database_sql.hpp"
-#include "navidog/snowflake_catalog.hpp"
-#include "navidog/databricks_catalog.hpp"
-#include "navidog/spark_catalog.hpp"
-#include "navidog/impala_catalog.hpp"
+#include "quesail/informix.hpp"
+#include "quesail/oscar.hpp"
+#include "quesail/kwdb.hpp"
+#include "quesail/analytical_jdbc.hpp"
+#include "quesail/questdb.hpp"
+#include "quesail/olap_workbench.hpp"
+#include "quesail/spanner.hpp"
+#include "quesail/bigquery.hpp"
+#include "quesail/transwarp_catalog.hpp"
+#include "quesail/view_design.hpp"
+#include "quesail/database_sql.hpp"
+#include "quesail/snowflake_catalog.hpp"
+#include "quesail/databricks_catalog.hpp"
+#include "quesail/spark_catalog.hpp"
+#include "quesail/impala_catalog.hpp"
 #include <QUuid>
 #include <QVersionNumber>
 #include <QSet>
 #include <stdexcept>
 
-namespace navidog {
+namespace quesail {
 namespace {
 using K=DatabaseKind;
 [[noreturn]] void fail(const QString& s){throw std::runtime_error(s.toStdString());}

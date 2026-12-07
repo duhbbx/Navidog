@@ -1,10 +1,10 @@
-#include "navidog/kylin_catalog.hpp"
-#include "navidog/sql.hpp"
+#include "quesail/kylin_catalog.hpp"
+#include "quesail/sql.hpp"
 #include <QJsonArray>
 #include <QRegularExpression>
 #include <stdexcept>
 
-namespace navidog {
+namespace quesail {
 namespace {
 using A=KylinAction;
 [[noreturn]] void fail(const QString& message) { throw std::runtime_error(message.toStdString()); }

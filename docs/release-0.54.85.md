@@ -1,4 +1,4 @@
-# Navidog 0.54.85
+# Quesail 0.54.85
 
 - PostgreSQL aggregate argument lists support `ORDER BY` with multiple expressions, directions, explicit NULL placement and collations. The compiler distinguishes actual arguments from ordering expressions for binding and type inference.
 - Order expressions use the aggregate input scope for column, table and function completion, including nested subqueries, filters and PL/pgSQL array iteration.

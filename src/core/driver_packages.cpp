@@ -1,4 +1,4 @@
-#include "navidog/driver_packages.hpp"
+#include "quesail/driver_packages.hpp"
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -13,9 +13,9 @@
 #include <QVersionNumber>
 #include <stdexcept>
 
-namespace navidog {
+namespace quesail {
 namespace {
-constexpr auto releaseRepository = "https://github.com/duhbbx/Navidog/releases/download/";
+constexpr auto releaseRepository = "https://github.com/duhbbx/Quesail/releases/download/";
 constexpr auto maven = "https://repo.maven.apache.org/maven2/";
 constexpr qint64 mib = 1024 * 1024;
 constexpr auto javaPreferenceKey = "jdbc/javaRuntime";
@@ -182,9 +182,9 @@ QString javaLaunchSettingsError(const JavaLaunchSettings& settings) {
             return "请使用上方的初始堆和最大堆设置内存，不要重复填写 -Xms / -Xmx。";
         for (const auto& name : reserved)
             if (option == name || option.startsWith(name + '=') || option.startsWith(name + ' '))
-                return "JVM 参数不能替换 Navidog 的 Java 入口或类路径，也不能使用帮助 / 版本退出参数。";
+                return "JVM 参数不能替换 Quesail 的 Java 入口或类路径，也不能使用帮助 / 版本退出参数。";
         if (option.startsWith("-Djava.class.path="))
-            return "JVM 参数不能替换 Navidog 的 Java 类路径。";
+            return "JVM 参数不能替换 Quesail 的 Java 类路径。";
     }
     if (settings.environment.size() + settings.removedEnvironment.size() > 128)
         return "环境变量配置不能超过 128 项。";
@@ -283,18 +283,18 @@ QString javaRuntimeExecutable(const std::optional<JavaRuntimePreference>& prefer
     if (const auto managed = absoluteExecutable(javaPackageExecutable()); !managed.isEmpty())
         return managed;
     if (!preference)
-        if (const auto external = absoluteExecutable(qEnvironmentVariable("NAVIDOG_JAVA")); !external.isEmpty())
+        if (const auto external = absoluteExecutable(qEnvironmentVariable("QUESAIL_JAVA")); !external.isEmpty())
             return external;
     return absoluteExecutable(bundledExecutable);
 }
 
 QString redisPackageLibraryName() {
 #ifdef Q_OS_WIN
-    return "navidog-hiredis.dll";
+    return "quesail-hiredis.dll";
 #elif defined(Q_OS_MACOS)
-    return "libnavidog-hiredis.dylib";
+    return "libquesail-hiredis.dylib";
 #else
-    return "libnavidog-hiredis.so";
+    return "libquesail-hiredis.so";
 #endif
 }
 
@@ -389,7 +389,7 @@ DriverDownload driverDownload(DriverPackage package) {
         const auto platform = packagePlatform();
         if (platform.isEmpty()) return {};
         const auto prefix = package == DriverPackage::Java ? "JRE" : "Driver-Redis";
-        return {QString("Navidog-%1-%2-%3.tar.gz").arg(NAVIDOG_VERSION, prefix, platform), {},
+        return {QString("Quesail-%1-%2-%3.tar.gz").arg(QUESAIL_VERSION, prefix, platform), {},
                 {}, package == DriverPackage::Java ? 180 * mib : 8 * mib, true};
     }
     }
@@ -398,7 +398,7 @@ DriverDownload driverDownload(DriverPackage package) {
 
 DriverDownload githubDriverAsset(DriverDownload download, const QByteArray& releaseJson) {
     const auto release = QJsonDocument::fromJson(releaseJson).object();
-    const auto tag = QStringLiteral("v" NAVIDOG_VERSION);
+    const auto tag = QStringLiteral("v" QUESAIL_VERSION);
     if (release["tag_name"].toString() != tag || release["draft"].toBool()) return {};
     const auto expectedUrl = QUrl(releaseRepository + tag + '/' + download.asset);
     static const QRegularExpression hashPattern("^sha256:[0-9a-f]{64}$");
@@ -419,14 +419,14 @@ DriverDownload githubDriverAsset(DriverDownload download, const QByteArray& rele
 }
 
 bool jdbcBridgeSupported() {
-#ifdef NAVIDOG_HAS_JDBC
+#ifdef QUESAIL_HAS_JDBC
     return true;
 #else
     return false;
 #endif
 }
 bool managedRedisSupported() {
-#ifdef NAVIDOG_MANAGED_REDIS
+#ifdef QUESAIL_MANAGED_REDIS
     return true;
 #else
     return false;

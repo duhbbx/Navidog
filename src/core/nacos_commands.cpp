@@ -1,11 +1,11 @@
-#include "navidog/nacos_commands.hpp"
+#include "quesail/nacos_commands.hpp"
 #include "../drivers/collector.hpp"
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QRegularExpression>
 #include <QUrl>
 
-namespace navidog {
+namespace quesail {
 namespace {
 using native::fail;
 using Form = QVector<QPair<QByteArray,QString>>;

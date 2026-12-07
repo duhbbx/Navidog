@@ -3,7 +3,7 @@
 #include <charconv>
 #include <unordered_set>
 
-namespace navidog::sql::compiler {
+namespace quesail::sql::compiler {
 namespace {
 using Method = OraclePartitionMethod;
 constexpr std::uint32_t maxPartitions = 1048575;
@@ -344,4 +344,4 @@ void validateOraclePartition(Compilation &c, const ModelStatement &statement) {
     }
   }
 }
-} // namespace navidog::sql::compiler
+} // namespace quesail::sql::compiler

@@ -1,16 +1,16 @@
 #include "database_search_internal.hpp"
-#include "navidog/database_sql.hpp"
-#include "navidog/node_actions.hpp"
-#include "navidog/jdbc_routine_call.hpp"
-#include "navidog/package_design.hpp"
-#include "navidog/package_members.hpp"
-#include "navidog/postgres_routine.hpp"
-#include "navidog/sql.hpp"
+#include "quesail/database_sql.hpp"
+#include "quesail/node_actions.hpp"
+#include "quesail/jdbc_routine_call.hpp"
+#include "quesail/package_design.hpp"
+#include "quesail/package_members.hpp"
+#include "quesail/postgres_routine.hpp"
+#include "quesail/sql.hpp"
 #include <QTemporaryDir>
 #include <QTest>
 #include <QUuid>
 #include <functional>
-using namespace navidog;
+using namespace quesail;
 namespace {
 ConnectionProfile profile(DatabaseKind k = DatabaseKind::Oracle) {
     ConnectionProfile p;
@@ -90,28 +90,28 @@ class PackageTest : public QObject {
     Q_OBJECT
   private slots:
     void ownedPackageFixtureBootstrap() {
-        if (qEnvironmentVariable("NAVIDOG_PACKAGE_TEST_OWNED") != "1" ||
-            (qEnvironmentVariable("NAVIDOG_PACKAGE_TEST_KIND") != "xugudb" &&
-             qEnvironmentVariable("NAVIDOG_PACKAGE_TEST_KIND") != "oscar") ||
-            qEnvironmentVariable("NAVIDOG_PACKAGE_TEST_BOOTSTRAP_PASSWORD")
+        if (qEnvironmentVariable("QUESAIL_PACKAGE_TEST_OWNED") != "1" ||
+            (qEnvironmentVariable("QUESAIL_PACKAGE_TEST_KIND") != "xugudb" &&
+             qEnvironmentVariable("QUESAIL_PACKAGE_TEST_KIND") != "oscar") ||
+            qEnvironmentVariable("QUESAIL_PACKAGE_TEST_BOOTSTRAP_PASSWORD")
                 .isEmpty())
             QSKIP("Only used to rotate the factory account in a newly owned "
                   "fixture");
         auto p = profile(databaseKindFromKey(
-            qEnvironmentVariable("NAVIDOG_PACKAGE_TEST_KIND")));
+            qEnvironmentVariable("QUESAIL_PACKAGE_TEST_KIND")));
         p.host = "127.0.0.1";
         p.tls = false;
-        p.port = qEnvironmentVariableIntValue("NAVIDOG_PACKAGE_TEST_PORT");
-        p.user = qEnvironmentVariable("NAVIDOG_PACKAGE_TEST_USER");
+        p.port = qEnvironmentVariableIntValue("QUESAIL_PACKAGE_TEST_PORT");
+        p.user = qEnvironmentVariable("QUESAIL_PACKAGE_TEST_USER");
         p.password =
-            qEnvironmentVariable("NAVIDOG_PACKAGE_TEST_BOOTSTRAP_PASSWORD");
-        p.database = qEnvironmentVariable("NAVIDOG_PACKAGE_TEST_DATABASE");
-        p.jdbcDriverJar = qEnvironmentVariable("NAVIDOG_PACKAGE_TEST_JAR");
-        p.jdbcDriverClass = qEnvironmentVariable("NAVIDOG_PACKAGE_TEST_CLASS");
-        p.jdbcConnectionUrl = qEnvironmentVariable("NAVIDOG_PACKAGE_TEST_URL");
+            qEnvironmentVariable("QUESAIL_PACKAGE_TEST_BOOTSTRAP_PASSWORD");
+        p.database = qEnvironmentVariable("QUESAIL_PACKAGE_TEST_DATABASE");
+        p.jdbcDriverJar = qEnvironmentVariable("QUESAIL_PACKAGE_TEST_JAR");
+        p.jdbcDriverClass = qEnvironmentVariable("QUESAIL_PACKAGE_TEST_CLASS");
+        p.jdbcConnectionUrl = qEnvironmentVariable("QUESAIL_PACKAGE_TEST_URL");
         p.advanced.connectTimeout = 2;
         p.advanced.readTimeout = 5;
-        const auto next = qEnvironmentVariable("NAVIDOG_PACKAGE_TEST_PASSWORD");
+        const auto next = qEnvironmentVariable("QUESAIL_PACKAGE_TEST_PASSWORD");
         QVERIFY(!next.isEmpty());
         const auto safe = [&](QString message) {
             message.replace(p.password, "[redacted]");
@@ -136,24 +136,24 @@ class PackageTest : public QObject {
     }
     void ownedNetworkLifecycle() {
         const auto port =
-            qEnvironmentVariableIntValue("NAVIDOG_PACKAGE_TEST_PORT");
-        if (!port || qEnvironmentVariable("NAVIDOG_PACKAGE_TEST_OWNED") != "1")
+            qEnvironmentVariableIntValue("QUESAIL_PACKAGE_TEST_PORT");
+        if (!port || qEnvironmentVariable("QUESAIL_PACKAGE_TEST_OWNED") != "1")
             QSKIP("Run scripts/test-package-objects.py to provision a "
                   "disposable package fixture");
         auto p = profile(databaseKindFromKey(
-            qEnvironmentVariable("NAVIDOG_PACKAGE_TEST_KIND")));
+            qEnvironmentVariable("QUESAIL_PACKAGE_TEST_KIND")));
         p.id = "owned-package-integration";
         p.host = "127.0.0.1";
         p.port = port;
         p.tls = false;
-        p.user = qEnvironmentVariable("NAVIDOG_PACKAGE_TEST_USER");
-        p.password = qEnvironmentVariable("NAVIDOG_PACKAGE_TEST_PASSWORD");
-        p.database = qEnvironmentVariable("NAVIDOG_PACKAGE_TEST_DATABASE");
-        p.jdbcDriverJar = qEnvironmentVariable("NAVIDOG_PACKAGE_TEST_JAR");
-        p.jdbcDriverClass = qEnvironmentVariable("NAVIDOG_PACKAGE_TEST_CLASS");
-        p.jdbcConnectionUrl = qEnvironmentVariable("NAVIDOG_PACKAGE_TEST_URL");
+        p.user = qEnvironmentVariable("QUESAIL_PACKAGE_TEST_USER");
+        p.password = qEnvironmentVariable("QUESAIL_PACKAGE_TEST_PASSWORD");
+        p.database = qEnvironmentVariable("QUESAIL_PACKAGE_TEST_DATABASE");
+        p.jdbcDriverJar = qEnvironmentVariable("QUESAIL_PACKAGE_TEST_JAR");
+        p.jdbcDriverClass = qEnvironmentVariable("QUESAIL_PACKAGE_TEST_CLASS");
+        p.jdbcConnectionUrl = qEnvironmentVariable("QUESAIL_PACKAGE_TEST_URL");
         p.oracle.clientDirectory =
-            qEnvironmentVariable("NAVIDOG_TEST_ORACLE_CLIENT_DIR");
+            qEnvironmentVariable("QUESAIL_TEST_ORACLE_CLIENT_DIR");
         p.advanced.connectTimeout = 4;
         p.advanced.readTimeout = 20;
         if (!availableDrivers().contains(p.driver))
@@ -999,7 +999,7 @@ class PackageTest : public QObject {
         bool definer = false, system = false, postgresMode = false;
         QString config, init = "BEGIN state := 11; END",
                         head = "state INT; FUNCTION score(p INT) RETURN INT; "
-                               "-- 中文 $navidog$",
+                               "-- 中文 $quesail$",
                         body = "FUNCTION score(p INT) RETURN INT AS BEGIN "
                                "RETURN p+state; END;\n" +
                                init;
@@ -1010,7 +1010,7 @@ class PackageTest : public QObject {
                 return rows({"sql_mode"}, {{postgresMode ? "postgresql"
                                                          : "opentenbase_ora"}});
             if (query.startsWith("SELECT CASE WHEN"))
-                return rows({"navidog_body_exists"}, {{1}});
+                return rows({"quesail_body_exists"}, {{1}});
             return rows({"oid", "pkgowner", "pkgsecdef", "pkgeditionable",
                          "pkgseriallyreuseable", "pkgcollation",
                          "pkgaccesstype", "pkgaccessobject", "pkgissystem",
@@ -1401,8 +1401,8 @@ class PackageTest : public QObject {
         db.reader = [head, implementation](const QString &s) {
             if (s.startsWith("SELECT p.PACK_NAME"))
                 return rows({"PACK_NAME", "STATUS"}, {{"API", "VALID"}});
-            if (s.contains("AS navidog_body_exists"))
-                return rows({"navidog_body_exists"}, {{1}});
+            if (s.contains("AS quesail_body_exists"))
+                return rows({"quesail_body_exists"}, {{1}});
             return rows(
                 {"SPEC", "BODY", "VALID", "ALL_OK", "CREATE_TIME", "COMMENTS"},
                 {{head, implementation, true, true, "2026-12-05",
@@ -1479,8 +1479,8 @@ class PackageTest : public QObject {
             "run(p INT) AS BEGIN NULL; END; BEGIN marker:=42; END \"API\";");
         Fixture db;
         db.reader = [original, implementation](const QString &s) {
-            if (s.contains("AS navidog_body_exists"))
-                return rows({"navidog_body_exists"}, {{1}});
+            if (s.contains("AS quesail_body_exists"))
+                return rows({"quesail_body_exists"}, {{1}});
             if (s.contains("pg_class"))
                 return rows({"oid"}, {{7}});
             if (s.startsWith("SELECT source"))
@@ -2118,7 +2118,7 @@ class PackageTest : public QObject {
                 if (!query.startsWith("SELECT CASE WHEN"))
                     throw std::runtime_error(
                         "Expansion must only read body presence");
-                return rows({"navidog_body_exists"}, {{exists ? 1 : 0}});
+                return rows({"quesail_body_exists"}, {{exists ? 1 : 0}});
             };
             const auto parts =
                 loadPackageCatalog(db, profile(kind), root, cancellation());
@@ -2240,11 +2240,11 @@ class PackageTest : public QObject {
             else
                 QVERIFY(script.contains("END -- trailing annotation"));
             if (kind == DatabaseKind::MariaDB) {
-                QVERIFY(script.contains("SET @navidog_package_collation = "
+                QVERIFY(script.contains("SET @quesail_package_collation = "
                                         "@@SESSION.collation_connection;"));
                 QVERIFY(script.contains(
                     "SET SESSION "
-                    "collation_connection=@navidog_package_collation"));
+                    "collation_connection=@quesail_package_collation"));
             }
         }
     }
@@ -2529,7 +2529,7 @@ class PackageTest : public QObject {
                            ? rows({"schema", "name"},
                                   {{"Other Schema", "Trusted Package"}})
                            : QueryResult{};
-            if (query.startsWith("SELECT 0 AS navidog_position")) {
+            if (query.startsWith("SELECT 0 AS quesail_position")) {
                 auto result = rows({"position", "entry"}, {{0, accessors}});
                 for (int i = 0; i < accessorEntries.size(); ++i)
                     result.rows << QVector<QVariant>{i + 1, accessorEntries[i]};
@@ -3008,8 +3008,8 @@ class PackageTest : public QObject {
         using Mode = JdbcRoutineArgumentMode;
         const auto call = mysqlRoutineCallSql(p.driver, member,
             {{1, {Mode::Value, "3"}}, {2, {Mode::Value, "9.00"}}});
-        QVERIFY(call.contains("SET @navidog_return = `app`.`API`.`total`(@navidog_arg_2, @navidog_arg_3)"));
-        QVERIFY(call.contains("SELECT @navidog_return AS `result`, @navidog_arg_3 AS `sum_value`"));
+        QVERIFY(call.contains("SET @quesail_return = `app`.`API`.`total`(@quesail_arg_2, @quesail_arg_3)"));
+        QVERIFY(call.contains("SELECT @quesail_return AS `result`, @quesail_arg_3 AS `sum_value`"));
 
         db.version = "10.6.22-MariaDB";
         db.definitions.clear();

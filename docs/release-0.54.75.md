@@ -1,4 +1,4 @@
-# Navidog 0.54.75
+# Quesail 0.54.75
 
 ## SQL editor
 

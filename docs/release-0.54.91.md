@@ -1,4 +1,4 @@
-# Navidog 0.54.91
+# Quesail 0.54.91
 
 - Add named Oracle PL/SQL RECORD declarations, field defaults, NOT NULL constraints and anchored field types. Use named records as strong REF CURSOR return rows.
 - Complete local type names, record fields, referenced tables and columns, and variables and functions in defaults. List declared fields in the SQL structure outline.

@@ -1,4 +1,4 @@
-# Navidog 0.57.19
+# Quesail 0.57.19
 
 - Show the workspace tab dropdown only when tabs overflow; its menu and search include only folded tabs. Close the overflow menu when all tabs fit, while Cmd/Ctrl + P continues to search every workspace tab.
 - Add a visual sequence parameter dialog: fill engine-specific fields, inspect generated SQL and execute it explicitly. Numeric fields retain exact integers beyond JavaScript/64-bit limits.

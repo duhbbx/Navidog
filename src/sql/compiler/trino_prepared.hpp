@@ -1,8 +1,8 @@
 #pragma once
 
-#include "navidog/sql/compiler/compiler.hpp"
+#include "quesail/sql/compiler/compiler.hpp"
 
-namespace navidog::sql::compiler {
+namespace quesail::sql::compiler {
 
 struct TrinoImmediateAnalysis {
   std::size_t argumentCount = 0;
@@ -12,4 +12,4 @@ struct TrinoImmediateAnalysis {
 std::optional<TrinoImmediateAnalysis> analyzeTrinoImmediate(
     Compilation &, const ModelExpression &literal);
 
-} // namespace navidog::sql::compiler
+} // namespace quesail::sql::compiler

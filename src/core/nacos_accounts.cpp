@@ -1,11 +1,11 @@
-#include "navidog/nacos_accounts.hpp"
+#include "quesail/nacos_accounts.hpp"
 #include "../drivers/collector.hpp"
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QRegularExpression>
 #include <QUrl>
 
-namespace navidog {
+namespace quesail {
 namespace {
 using native::fail;
 constexpr auto adminRole="ROLE_ADMIN";

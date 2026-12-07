@@ -5,7 +5,7 @@
 #include <QDateTime>
 #include <QMessageAuthenticationCode>
 
-namespace navidog::native {
+namespace quesail::native {
 inline HttpHeaders awsJsonHeaders(const ConnectionProfile &profile, const QByteArray &payload,
                                   const QByteArray &service, const QByteArray &target) {
     const auto now = QDateTime::currentDateTimeUtc();

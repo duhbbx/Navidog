@@ -1,12 +1,12 @@
-#include "navidog/goldendb.hpp"
-#include "navidog/database_tools.hpp"
+#include "quesail/goldendb.hpp"
+#include "quesail/database_tools.hpp"
 #include "table_design_internal.hpp"
 
 #include <QCryptographicHash>
 #include <QRegularExpression>
 #include <QSet>
 
-namespace navidog {
+namespace quesail {
 namespace {
 constexpr auto driver = DatabaseKind::GoldenDb;
 
@@ -226,4 +226,4 @@ QString goldenDbTableIdentity(Database& db, const CatalogNode& node, const Cance
                                 QByteArray::number(dataId),QCryptographicHash::Sha256).toHex());
 }
 
-} // namespace navidog
+} // namespace quesail

@@ -1,15 +1,15 @@
-#include "navidog/questdb.hpp"
-#include "navidog/tdengine.hpp"
-#include "navidog/iotdb.hpp"
-#include "navidog/cnosdb.hpp"
-#include "navidog/statement_templates.hpp"
+#include "quesail/questdb.hpp"
+#include "quesail/tdengine.hpp"
+#include "quesail/iotdb.hpp"
+#include "quesail/cnosdb.hpp"
+#include "quesail/statement_templates.hpp"
 #include "clickhouse_table.hpp"
 #include "databend_table.hpp"
-#include "navidog/data_edit.hpp"
-#include "navidog/manticore.hpp"
-#include "navidog/access.hpp"
+#include "quesail/data_edit.hpp"
+#include "quesail/manticore.hpp"
+#include "quesail/access.hpp"
 #include <stdexcept>
-namespace navidog {
+namespace quesail {
 QString statementTemplate(const ConnectionProfile& p,const TableDefinition& definition,StatementTemplate kind){
     if(definition.columns.isEmpty())throw std::runtime_error("未读取到字段，无法生成 SQL");
     const auto table=tableQualifiedName(p,definition.node);QStringList all,writable,editable;
@@ -186,7 +186,7 @@ QString statementTemplate(const ConnectionProfile& p,const TableDefinition& defi
                 throw std::runtime_error("没有可用于写入默认值的字段。");
             }
             if(usesOracleSql(p.driver))throw std::runtime_error("Oracle 表没有普通可写字段，请按实际默认值编写插入语句");
-            return prefix+"INSERT INTO "+table+(navidog::isMySqlFamily(p.driver)?" () VALUES ();\n":" DEFAULT VALUES;\n");
+            return prefix+"INSERT INTO "+table+(quesail::isMySqlFamily(p.driver)?" () VALUES ();\n":" DEFAULT VALUES;\n");
         }
         QStringList values;for(int i=0;i<writable.size();++i)values<<"NULL";
         return prefix+"INSERT INTO "+table+" (\n    "+writable.join(",\n    ")+"\n) VALUES (\n    "+values.join(",\n    ")+"\n);\n";

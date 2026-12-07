@@ -6,7 +6,7 @@
 #include <QHideEvent>
 #include <QScrollArea>
 
-namespace navidog::ui::connectionForm {
+namespace quesail::ui::connectionForm {
 inline QIcon icon(const QString& name) {
     return QIcon(QStringLiteral(":/connection/icons/") + name + QStringLiteral(".png"));
 }

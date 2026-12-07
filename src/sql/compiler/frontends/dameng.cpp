@@ -1,6 +1,6 @@
 #include "frontends.hpp"
 
-namespace navidog::sql::compiler {
+namespace quesail::sql::compiler {
 
 bool DamengParser::sessionStatementAhead() const {
   return at("SET") && at("IDENTITY_INSERT", 1);
@@ -154,4 +154,4 @@ void DamengParser::pagination(SelectStatement &query) {
   }
 }
 
-} // namespace navidog::sql::compiler
+} // namespace quesail::sql::compiler

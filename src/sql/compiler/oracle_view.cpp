@@ -3,7 +3,7 @@
 
 #include <set>
 
-namespace navidog::sql::compiler {
+namespace quesail::sql::compiler {
 
 std::string_view oracleViewActionName(OracleViewAction action) {
   switch (action) {
@@ -342,4 +342,4 @@ void validateOracleViewWrite(Compilation &c, const ModelStatement &statement) {
              "an Oracle read-only view cannot be changed with DML");
 }
 
-} // namespace navidog::sql::compiler
+} // namespace quesail::sql::compiler

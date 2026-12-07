@@ -1,15 +1,15 @@
-#include "navidog/database_sql.hpp"
-#include "navidog/query_analysis.hpp"
-#include "navidog/sql/compiler/compiler.hpp"
-#include "navidog/sql/compiler/conversion.hpp"
-#include "navidog/sql/compiler/script_context.hpp"
+#include "quesail/database_sql.hpp"
+#include "quesail/query_analysis.hpp"
+#include "quesail/sql/compiler/compiler.hpp"
+#include "quesail/sql/compiler/conversion.hpp"
+#include "quesail/sql/compiler/script_context.hpp"
 #include <QCryptographicHash>
 #include <QElapsedTimer>
 #include <QJsonDocument>
 #include <algorithm>
 #include <chrono>
 
-namespace navidog {
+namespace quesail {
 namespace {
 QString label(SqlAnalysisState state) {
   switch (state) {
@@ -373,4 +373,4 @@ QString queryAnalysisText(const QueryOutcome &outcome) {
             "准。\n";
   return text;
 }
-} // namespace navidog
+} // namespace quesail

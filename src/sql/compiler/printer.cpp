@@ -1,5 +1,5 @@
 #include "cockroach_explain.hpp"
-#include "navidog/sql/compiler/dialect_features.hpp"
+#include "quesail/sql/compiler/dialect_features.hpp"
 #include "sqlserver_alter_index.hpp"
 #include "sqlserver_local_scalar.hpp"
 #include "conversion_internal.hpp"
@@ -10,8 +10,8 @@
 #include "db2_merge.hpp"
 #include "oracle_collection.hpp"
 #include "firebird_context.hpp"
-#include "navidog/sql/compiler/compiler.hpp"
-#include "navidog/sql/compiler/operator_catalog.hpp"
+#include "quesail/sql/compiler/compiler.hpp"
+#include "quesail/sql/compiler/operator_catalog.hpp"
 #include "parser.hpp"
 #include "firebird_numeric.hpp"
 #include "firebird_session.hpp"
@@ -34,7 +34,7 @@
 #include <stdexcept>
 #include <unordered_set>
 
-namespace navidog::sql::compiler {
+namespace quesail::sql::compiler {
 namespace {
 struct PrintFailure {
   DiagnosticCode code;
@@ -10953,4 +10953,4 @@ generateTypeSql(const BasicTypeSpec<std::vector<std::string>> &spec,
   p.sourceDialect = target;
   return Printer(p, target, {}).runType(spec);
 }
-} // namespace navidog::sql::compiler
+} // namespace quesail::sql::compiler

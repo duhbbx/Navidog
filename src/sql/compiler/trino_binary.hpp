@@ -6,7 +6,7 @@
 #include <string>
 #include <string_view>
 
-namespace navidog::sql::compiler {
+namespace quesail::sql::compiler {
 
 // Trino 377 switched from ASCII separators to the Unicode whitespace set.
 // SQL input has already passed UTF-8 validation before reaching the parser.
@@ -39,4 +39,4 @@ inline std::optional<std::string> trinoBinaryLiteralDigits(std::string_view payl
   return digits;
 }
 
-} // namespace navidog::sql::compiler
+} // namespace quesail::sql::compiler

@@ -1,9 +1,9 @@
 #pragma once
 
-#include "navidog/table_design.hpp"
-#include "navidog/table_actions.hpp"
+#include "quesail/table_design.hpp"
+#include "quesail/table_actions.hpp"
 
-namespace navidog {
+namespace quesail {
 QString ignite3TableId(Database&, const CatalogNode&, const Cancellation&);
 QString ignite3ColumnType(const QString& nativeType, int precision, int scale, int length);
 QString ignite3Identifier(const QString&);

@@ -1,9 +1,9 @@
 #pragma once
-#include "navidog/source_design.hpp"
-#include "navidog/metadata_cache.hpp"
-#include "navidog/table_design.hpp"
+#include "quesail/source_design.hpp"
+#include "quesail/metadata_cache.hpp"
+#include "quesail/table_design.hpp"
 
-namespace navidog {
+namespace quesail {
 QStringList dremioPathParts(const QString&);
 QString dremioQualifiedPath(const QStringList&);
 QString dremioObjectName(const CatalogNode&);

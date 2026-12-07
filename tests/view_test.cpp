@@ -1,51 +1,51 @@
-#include "navidog/informix.hpp"
-#include "navidog/analytical_jdbc.hpp"
+#include "quesail/informix.hpp"
+#include "quesail/analytical_jdbc.hpp"
 #include "../src/core/jdbc_catalog.hpp"
 #include "../src/core/hsql_objects.hpp"
 #include "../src/core/derby_objects.hpp"
 #include "../src/core/ignite3_objects.hpp"
 #include "../src/core/ignite2_objects.hpp"
 #include "../src/core/database_search_internal.hpp"
-#include "navidog/etcd_commands.hpp"
-#include "navidog/consul_commands.hpp"
-#include "navidog/consul_acl.hpp"
-#include "navidog/nacos_commands.hpp"
-#include "navidog/nacos_accounts.hpp"
-#include "navidog/zookeeper_commands.hpp"
-#include "navidog/kafka_commands.hpp"
-#include "navidog/pulsar_commands.hpp"
-#include "navidog/rocketmq_commands.hpp"
-#include "navidog/rabbitmq_commands.hpp"
-#include "navidog/nats_commands.hpp"
-#include "navidog/artemis_commands.hpp"
-#include "navidog/sqs_commands.hpp"
-#include "navidog/service_bus_commands.hpp"
-#include "navidog/pubsub_commands.hpp"
-#include "navidog/mqtt_commands.hpp"
-#include "navidog/salesforce_commands.hpp"
+#include "quesail/etcd_commands.hpp"
+#include "quesail/consul_commands.hpp"
+#include "quesail/consul_acl.hpp"
+#include "quesail/nacos_commands.hpp"
+#include "quesail/nacos_accounts.hpp"
+#include "quesail/zookeeper_commands.hpp"
+#include "quesail/kafka_commands.hpp"
+#include "quesail/pulsar_commands.hpp"
+#include "quesail/rocketmq_commands.hpp"
+#include "quesail/rabbitmq_commands.hpp"
+#include "quesail/nats_commands.hpp"
+#include "quesail/artemis_commands.hpp"
+#include "quesail/sqs_commands.hpp"
+#include "quesail/service_bus_commands.hpp"
+#include "quesail/pubsub_commands.hpp"
+#include "quesail/mqtt_commands.hpp"
+#include "quesail/salesforce_commands.hpp"
 #include "../src/drivers/rabbitmq_stomp.hpp"
-#include "navidog/oscar.hpp"
-#include "navidog/sequence_design.hpp"
-#include "navidog/node_actions.hpp"
-#include "navidog/source_design.hpp"
-#include "navidog/sql.hpp"
-#include "navidog/view_design.hpp"
-#include "navidog/postgres_materialized_view.hpp"
-#include "navidog/postgres_routine.hpp"
-#include "navidog/table_design.hpp"
-#include "navidog/result_filter.hpp"
-#include "navidog/vector_service.hpp"
+#include "quesail/oscar.hpp"
+#include "quesail/sequence_design.hpp"
+#include "quesail/node_actions.hpp"
+#include "quesail/source_design.hpp"
+#include "quesail/sql.hpp"
+#include "quesail/view_design.hpp"
+#include "quesail/postgres_materialized_view.hpp"
+#include "quesail/postgres_routine.hpp"
+#include "quesail/table_design.hpp"
+#include "quesail/result_filter.hpp"
+#include "quesail/vector_service.hpp"
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QFile>
 #include <QTemporaryDir>
 #include <QTest>
 #include <functional>
-#ifdef NAVIDOG_VIEW_DUCKDB
+#ifdef QUESAIL_VIEW_DUCKDB
 #include <duckdb.h>
 #endif
 
-using namespace navidog;
+using namespace quesail;
 namespace {
 class ViewCatalog final : public Database {
 public:
@@ -682,7 +682,7 @@ private slots:
         QCOMPARE(sub.streamOffset,QByteArray("offset=9007199254740993"));
         QCOMPARE(native::rabbitMqStreamDestination("my/stream"),QByteArray("/amq/queue/my%2Fstream"));
         QVERIFY_EXCEPTION_THROWN(native::rabbitMqStreamDestination("my%2Fstream"),std::runtime_error);
-        auto bytes=QByteArray("\r\nMESSAGE\r\nsubscription:navidog\r\nx-stream-offset:9007199254740993\r\n"
+        auto bytes=QByteArray("\r\nMESSAGE\r\nsubscription:quesail\r\nx-stream-offset:9007199254740993\r\n"
             "destination:/queue/my\\cstream\r\ncontent-length:3\r\n\r\n")+QByteArray("a\0",2);
         QVERIFY(!native::takeStompFrame(bytes));
         bytes+=QByteArray("b\0\n",3);
@@ -1119,7 +1119,7 @@ private slots:
         snapshot.profileId=profile.id;
         snapshot.identity=metadataIdentity(profile);
         snapshot.database=profile.database;
-        snapshot.schema="navidog-chroma-search-v1-comments";
+        snapshot.schema="quesail-chroma-search-v1-comments";
         snapshot.key=metadataKey(profile,snapshot.database,snapshot.schema);
         snapshot.driver=profile.driver;
         snapshot.refreshedMs=QDateTime::currentMSecsSinceEpoch();
@@ -1391,14 +1391,14 @@ private slots:
         QCOMPARE(schema.primaryKey,"pk");
         QCOMPARE(schema.primaryType,"Int64");
         QCOMPARE(schema.requiredVectors,QSet<QString>{"vector"});
-        const auto selected=vectorServiceRequest(profile,milvusRecordRead(node,schema),navidog::vectorRecordReadLimits);
+        const auto selected=vectorServiceRequest(profile,milvusRecordRead(node,schema),quesail::vectorRecordReadLimits);
         QCOMPARE(selected.path,"/v2/vectordb/entities/get");
         QCOMPARE(selected.body.value("consistencyLevel").toString(),"Strong");
         QCOMPARE(selected.body.value("partitionNames").toArray(),QJsonArray{"pilot"});
         QCOMPARE(selected.body.value("id").toVariant().toLongLong(),-9007199254740993LL);
         const auto data=decodeVectorServiceResult(profile.driver,selected,200,
             R"({"code":0,"data":[{"pk":-9007199254740993,"label":"example","vector":[0.5]}]})",
-            navidog::vectorRecordReadLimits,cancellation());
+            quesail::vectorRecordReadLimits,cancellation());
         QCOMPARE(data.vectorRecordScope.value("partition").toString(),node.schema);
         QCOMPARE(data.rows.front().value(data.columns.indexOf("pk")).toLongLong(),-9007199254740993LL);
         const auto change=milvusRecordChange(node,schema,{{"label","replacement"}},false);
@@ -1417,8 +1417,8 @@ private slots:
         QVERIFY_EXCEPTION_THROWN(milvusRecordChange(node,autoId,{{"label","new"}},false),std::runtime_error);
         const auto erase=vectorServiceRequest(profile,milvusRecordChange(node,schema,{},true),{});
         QCOMPARE(erase.path,"/v2/vectordb/entities/delete");
-        QCOMPARE(erase.body.value("filter").toString(),"pk == {navidog_record_id}");
-        QCOMPARE(erase.body.value("exprParams").toObject().value("navidog_record_id").toVariant().toLongLong(),-9007199254740993LL);
+        QCOMPARE(erase.body.value("filter").toString(),"pk == {quesail_record_id}");
+        QCOMPARE(erase.body.value("exprParams").toObject().value("quesail_record_id").toVariant().toLongLong(),-9007199254740993LL);
         node.schema.clear();
         QVERIFY_EXCEPTION_THROWN(milvusRecordChange(node,schema,{},true),std::runtime_error);
         profile.readOnly=true;
@@ -1519,7 +1519,7 @@ private slots:
         profile.id="milvus-offline-catalog";
         profile.database="research";
         profile.host="offline-fixture";
-        constexpr auto scope="navidog-vector-search-comments";
+        constexpr auto scope="quesail-vector-search-comments";
         MetadataSnapshot snapshot;
         snapshot.key=metadataKey(profile,profile.database,scope);
         snapshot.profileId=profile.id;
@@ -3219,7 +3219,7 @@ private slots:
         QVERIFY(db->execute("SELECT * FROM main.view_owned",{},cancel).rows.isEmpty());
     }
     void duckDbOwnFileCrud() {
-#ifndef NAVIDOG_VIEW_DUCKDB
+#ifndef QUESAIL_VIEW_DUCKDB
         QSKIP("DuckDB SDK unavailable");
 #else
         QTemporaryDir own;ConnectionProfile p;p.driver=DatabaseKind::DuckDb;p.tls=false;

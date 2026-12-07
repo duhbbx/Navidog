@@ -1,6 +1,6 @@
-#include "navidog/secret_store.hpp"
-#include "navidog/local_store.hpp"
-#include "navidog/metadata_cache.hpp"
+#include "quesail/secret_store.hpp"
+#include "quesail/local_store.hpp"
+#include "quesail/metadata_cache.hpp"
 #include "secret_crypto.hpp"
 #include <QFile>
 #include <QFileInfo>
@@ -14,7 +14,7 @@
 #include <windows.h>
 #include <wincrypt.h>
 #endif
-namespace navidog {
+namespace quesail {
 namespace {
 [[noreturn]] void fail() {
   throw std::runtime_error("本机加密凭据无法读取或校验，请重新输入并保存密码");
@@ -58,7 +58,7 @@ QByteArray crypt(const QByteArray &bytes, const ConnectionProfile &p,
                reinterpret_cast<BYTE *>(const_cast<char *>(bytes.constData()))},
       extra{DWORD(entropy.size()), reinterpret_cast<BYTE *>(entropy.data())},
       out{};
-  bool ok = encrypt ? CryptProtectData(&in, L"Navidog", &extra, nullptr,
+  bool ok = encrypt ? CryptProtectData(&in, L"Quesail", &extra, nullptr,
                                        nullptr, CRYPTPROTECT_UI_FORBIDDEN, &out)
                     : CryptUnprotectData(&in, nullptr, &extra, nullptr, nullptr,
                                          CRYPTPROTECT_UI_FORBIDDEN, &out);
@@ -177,4 +177,4 @@ void removeConnectionSecrets(
     const QString &) { /* Legacy API cannot address a workspace; no OS access.
                           ProfileStore prunes SQLite rows atomically. */
 }
-} // namespace navidog
+} // namespace quesail

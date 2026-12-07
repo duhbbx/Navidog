@@ -1,8 +1,8 @@
 #include "parser.hpp"
-#include "navidog/sql/compiler/dialect_features.hpp"
+#include "quesail/sql/compiler/dialect_features.hpp"
 #include <algorithm>
 
-namespace navidog::sql::compiler {
+namespace quesail::sql::compiler {
 namespace {
 enum class ParameterKind { Text, Schema, TimeZone, Isolation, Boolean, UnsignedInteger, Length, NumericCharacters };
 struct Parameter {
@@ -143,4 +143,4 @@ Statement Parser::oracleSessionStatement() {
   statement.oracleSession = std::move(settings);
   return statement;
 }
-} // namespace navidog::sql::compiler
+} // namespace quesail::sql::compiler

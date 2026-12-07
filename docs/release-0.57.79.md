@@ -1,4 +1,4 @@
-# Navidog 0.57.79
+# Quesail 0.57.79
 
 - Trino and PrestoSQL expand ROW expressions and qualified row columns into typed outputs. The compiler binds relation and field qualifiers, validates alias counts, preserves anonymous fields and resolves expanded output aliases and sort positions.
 - HyperSQL parses period containment, equality, overlaps, preceding and succeeding predicates. Syntax analysis and the IR preserve both date bounds and the scalar point form. The editor offers operators and in-scope columns.

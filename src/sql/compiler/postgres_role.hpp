@@ -1,9 +1,9 @@
 #pragma once
-#include "navidog/sql/compiler/compiler.hpp"
+#include "quesail/sql/compiler/compiler.hpp"
 #include <array>
 #include <string_view>
 
-namespace navidog::sql::compiler {
+namespace quesail::sql::compiler {
 struct PgRoleFlagSpelling {
   PgRoleAttribute kind;
   std::string_view enabled, disabled;
@@ -18,4 +18,4 @@ inline constexpr std::array postgresRoleFlags = {
     PgRoleFlagSpelling{PgRoleAttribute::BypassRls, "BYPASSRLS", "NOBYPASSRLS"},
 };
 ModelPgRole lowerPostgresRole(Compilation &, const PgRoleSyntax &);
-} // namespace navidog::sql::compiler
+} // namespace quesail::sql::compiler

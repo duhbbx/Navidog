@@ -1,9 +1,9 @@
 #include "server_accounts_internal.hpp"
-#include "navidog/vector_service.hpp"
+#include "quesail/vector_service.hpp"
 #include <QJsonDocument>
 #include <QRegularExpression>
 
-namespace navidog::accounts {
+namespace quesail::accounts {
 QueryResult jsonAccountResult(Database& db, const QJsonObject& command, const Cancellation& cancel,
                                 const QVector<QVariant>& parameters) {
     const auto result = db.executeBound(vectorServiceCommandText(command), parameters, {5001,4*1024*1024,16384}, cancel);
@@ -196,4 +196,4 @@ ServerAccountDetails readCommandDetails(Database &db, const ConnectionProfile &p
     return out;
 }
 
-} // namespace navidog::accounts
+} // namespace quesail::accounts

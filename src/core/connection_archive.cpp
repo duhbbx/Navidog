@@ -1,6 +1,7 @@
-#include "navidog/connection_archive.hpp"
-#include "navidog/profile_store.hpp"
-#include "navidog/secret_store.hpp"
+#include "quesail/brand_compatibility.hpp"
+#include "quesail/connection_archive.hpp"
+#include "quesail/profile_store.hpp"
+#include "quesail/secret_store.hpp"
 #include "secret_crypto.hpp"
 
 #include <QFile>
@@ -14,7 +15,7 @@
 #include <stdexcept>
 #include <utility>
 
-namespace navidog {
+namespace quesail {
 namespace {
 constexpr char magic[] = "NDCA1";
 constexpr int magicSize = sizeof(magic) - 1;
@@ -22,7 +23,7 @@ constexpr int blockSize = 16, tagSize = 32, saltSize = 16;
 constexpr int headerSize = magicSize + saltSize + blockSize;
 constexpr qint64 maxJsonBytes = 8 * 1024 * 1024;
 constexpr qint64 maxFileBytes = maxJsonBytes + headerSize + blockSize + tagSize;
-constexpr auto format = "navidog-connections";
+constexpr auto format = "quesail-connections";
 
 [[noreturn]] void fail(const QString& message) { throw std::runtime_error(message.toStdString()); }
 
@@ -163,9 +164,9 @@ WorkspaceProfiles decodeConnectionArchive(const QByteArray& data, const QString&
     const auto json = QJsonDocument::fromJson(plain, &error).object();
     const auto connections = json.value("connections");
     const auto groups = json.value("groups");
-    if (error.error != QJsonParseError::NoError || json.value("format") != format ||
+    if (error.error != QJsonParseError::NoError || !quesail::acceptsProductFormat(json.value("format").toString(), "connections") ||
         json.value("version") != 1 || !connections.isArray() || !groups.isArray())
-        fail("此文件不是受支持的 Navidog 连接备份");
+        fail("此文件不是受支持的 Quesail 连接备份");
     WorkspaceProfiles workspace;
     QSet<QString> groupIds, connectionIds;
     for (const auto& entry : groups.toArray()) {

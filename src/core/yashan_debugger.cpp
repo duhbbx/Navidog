@@ -1,12 +1,12 @@
 #include "yashan_debugger.hpp"
 
-#include "navidog/namespace_design.hpp"
-#include "navidog/query_context.hpp"
-#include "navidog/sql.hpp"
+#include "quesail/namespace_design.hpp"
+#include "quesail/query_context.hpp"
+#include "quesail/sql.hpp"
 
 #include <algorithm>
 
-namespace navidog {
+namespace quesail {
 namespace {
 [[noreturn]] void fail(const QString& message) { throw std::runtime_error(message.toStdString()); }
 

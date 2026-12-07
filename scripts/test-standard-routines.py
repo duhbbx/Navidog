@@ -26,9 +26,9 @@ def main():
     parser.add_argument("--hsql-jar", type=Path)
     parser.add_argument("--derby-dir", type=Path, help="Official Derby lib directory including derby, shared, tools, client and net JARs")
     args = parser.parse_args()
-    binary = args.build_dir.resolve() / "navidog-routine-tests"
+    binary = args.build_dir.resolve() / "quesail-routine-tests"
     if not binary.is_file() or not args.java or not Path(args.java).is_file():
-        parser.error("Build navidog-routine-tests and select a source-capable JDK with --java")
+        parser.error("Build quesail-routine-tests and select a source-capable JDK with --java")
     engines = []
     if args.hsql_jar:
         if not args.hsql_jar.is_file():
@@ -42,14 +42,14 @@ def main():
         parser.error("Pass --hsql-jar and/or --derby-dir")
     failures = []
     for kind in engines:
-        with tempfile.TemporaryDirectory(prefix="navidog-routines-owned-") as temp:
+        with tempfile.TemporaryDirectory(prefix="quesail-routines-owned-") as temp:
             password = "Nd9@" + secrets.token_hex(12)
             with socket.socket() as listener:
                 listener.bind(("127.0.0.1", 0))
                 port = listener.getsockname()[1]
-            env = {key: value for key, value in os.environ.items() if not key.startswith("NAVIDOG_ROUTINE_STANDARD_")}
-            env.update(NAVIDOG_OWNED_STANDARD_PASSWORD=password, NAVIDOG_OWNED_STANDARD_PORT=str(port),
-                       NAVIDOG_OWNED_STANDARD_LOG=str(Path(temp) / "derby.log"))
+            env = {key: value for key, value in os.environ.items() if not key.startswith("QUESAIL_ROUTINE_STANDARD_")}
+            env.update(QUESAIL_OWNED_STANDARD_PASSWORD=password, QUESAIL_OWNED_STANDARD_PORT=str(port),
+                       QUESAIL_OWNED_STANDARD_LOG=str(Path(temp) / "derby.log"))
             classpath = str(args.hsql_jar.resolve()) if kind == "hsqldb" else str(args.derby_dir.resolve() / "*")
             server = subprocess.Popen([str(args.java), "--class-path", classpath,
                                        str(ROOT / "scripts/fixtures/OwnedStandardRoutinesServer.java"), kind],
@@ -73,11 +73,11 @@ def main():
                 selector.close()
                 if not ready:
                     raise RuntimeError("Owned server did not become ready")
-                env.update(NAVIDOG_ROUTINE_STANDARD_OWNED="1", NAVIDOG_ROUTINE_STANDARD_KIND=kind,
-                           NAVIDOG_ROUTINE_STANDARD_PASSWORD=password,
-                           NAVIDOG_ROUTINE_STANDARD_JAR=str(args.hsql_jar.resolve() if kind == "hsqldb" else args.derby_dir.resolve() / "derbyclient.jar"),
-                           NAVIDOG_ROUTINE_STANDARD_CLASS="org.hsqldb.jdbc.JDBCDriver" if kind == "hsqldb" else "org.apache.derby.client.ClientAutoloadedDriver",
-                           NAVIDOG_ROUTINE_STANDARD_URL=f"jdbc:hsqldb:hsql://127.0.0.1:{port}/owned" if kind == "hsqldb" else f"jdbc:derby://127.0.0.1:{port}/memory:owned;create=true")
+                env.update(QUESAIL_ROUTINE_STANDARD_OWNED="1", QUESAIL_ROUTINE_STANDARD_KIND=kind,
+                           QUESAIL_ROUTINE_STANDARD_PASSWORD=password,
+                           QUESAIL_ROUTINE_STANDARD_JAR=str(args.hsql_jar.resolve() if kind == "hsqldb" else args.derby_dir.resolve() / "derbyclient.jar"),
+                           QUESAIL_ROUTINE_STANDARD_CLASS="org.hsqldb.jdbc.JDBCDriver" if kind == "hsqldb" else "org.apache.derby.client.ClientAutoloadedDriver",
+                           QUESAIL_ROUTINE_STANDARD_URL=f"jdbc:hsqldb:hsql://127.0.0.1:{port}/owned" if kind == "hsqldb" else f"jdbc:derby://127.0.0.1:{port}/memory:owned;create=true")
                 result = subprocess.run([str(binary), "ownedStandardRoutineLifecycle"], env=env, capture_output=True,
                                         text=True, timeout=180, cwd=temp)
                 print(kind, flush=True)

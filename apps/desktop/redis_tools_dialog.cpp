@@ -1,7 +1,8 @@
+#include "quesail/brand_compatibility.hpp"
 #include "redis_tools_dialog.hpp"
 #include "components.hpp"
 #include "message_dialog.hpp"
-#include "navidog/query_service.hpp"
+#include "quesail/query_service.hpp"
 #include "result_model.hpp"
 
 #include <QDialogButtonBox>
@@ -27,7 +28,7 @@
 #include <QUuid>
 
 namespace {
-using namespace navidog;
+using namespace quesail;
 using ui::Button;
 using Icon = ui::QuickActionIcon;
 using Op = RedisOperation;
@@ -61,7 +62,7 @@ QVector<RedisKeySnapshot> readBackup(QFile &file) {
     const auto bytes = file.read(jsonLimit + 1);
     if (bytes.size() > jsonLimit || !file.atEnd()) return {};
     const auto root = QJsonDocument::fromJson(bytes).object();
-    if (root.value("format") != QJsonValue("navidog-redis-backup") || root.value("version") != QJsonValue(1) ||
+    if (!quesail::acceptsProductFormat(root.value("format").toString(), "redis-backup") || root.value("version") != QJsonValue(1) ||
         !root.value("entries").isArray()) return {};
     const auto entries = root.value("entries").toArray();
     if (entries.isEmpty() || entries.size() > keyLimit) return {};
@@ -128,7 +129,7 @@ public:
         table->verticalHeader()->hide();
         layout->addWidget(table, 1);
         auto *actions = new QHBoxLayout;
-        navidog::ui::compactToolbarRow(actions, 0, 0, 0);
+        quesail::ui::compactToolbarRow(actions, 0, 0, 0);
         actions->addStretch();
         stop_ = button(actions, "停止", "redisToolsStop", Icon::Stop, [this] { stop(); });
         stop_->setEnabled(false);
@@ -191,7 +192,7 @@ private:
         auto *tab = new QWidget;
         auto *layout = new QVBoxLayout(tab);
         auto *actions = new QHBoxLayout;
-        navidog::ui::compactToolbarRow(actions, 0, 0, 0);
+        quesail::ui::compactToolbarRow(actions, 0, 0, 0);
         button(actions, "实例指标", "redisMetrics", Icon::Info, [this] { operation(Op::Info); });
         live_ = new ui::CheckBox("每 5 秒刷新");
         connect(live_, &QCheckBox::toggled, this, [this](bool on) {
@@ -254,7 +255,7 @@ private:
         auto *tab = new QWidget;
         auto *layout = new QVBoxLayout(tab);
         auto *actions = new QHBoxLayout;
-        navidog::ui::compactToolbarRow(actions, 0, 0, 0);
+        quesail::ui::compactToolbarRow(actions, 0, 0, 0);
         exportJson_ = button(actions, "导出 JSON", "redisExportJson", Icon::Export, [this] { exportBackup(false); });
         exportCsvButton_ = button(actions, "导出 CSV", "redisExportCsv", Icon::Export, [this] { exportBackup(true); });
         auto *import = button(actions, "导入 JSON", "redisImportJson", Icon::Import, [this] { importBackup(); });
@@ -385,7 +386,7 @@ private:
         } else {
             QJsonArray entries;
             for (const auto &entry : result.redisSnapshots) entries.append(backupEntry(entry));
-            bytes = QJsonDocument(QJsonObject{{"format", "navidog-redis-backup"}, {"version", 1}, {"entries", entries}})
+            bytes = QJsonDocument(QJsonObject{{"format", "quesail-redis-backup"}, {"version", 1}, {"entries", entries}})
                         .toJson(QJsonDocument::Compact);
         }
         QSaveFile file(path);
@@ -398,7 +399,7 @@ private:
     void importBackup() {
         if (busy_ || readOnly_) return;
         live_->setChecked(false);
-        const auto path = QFileDialog::getOpenFileName(this, "导入 Redis 备份", {}, "Navidog Redis JSON (*.json)");
+        const auto path = QFileDialog::getOpenFileName(this, "导入 Redis 备份", {}, "Quesail Redis JSON (*.json)");
         if (path.isEmpty()) return;
         QFile file(path);
         auto entries = readBackup(file);
@@ -632,9 +633,9 @@ private:
 };
 }
 
-void openRedisTools(QWidget *parent, navidog::QueryService &service, const QString &profileId, const QString &title,
+void openRedisTools(QWidget *parent, quesail::QueryService &service, const QString &profileId, const QString &title,
                     const QString &database, bool readOnly, QVector<QByteArray> keys,
-                    std::function<std::optional<navidog::ConnectionProfile>()> resolve, RedisToolsPage page) {
+                    std::function<std::optional<quesail::ConnectionProfile>()> resolve, RedisToolsPage page) {
     if (auto *existing = dynamic_cast<RedisToolsDialog*>(parent->findChild<QDialog *>("redisTools", Qt::FindDirectChildrenOnly))) {
         existing->show();
         existing->raise();

@@ -1,15 +1,15 @@
 #pragma once
-#include "navidog/cql_table_design.hpp"
+#include "quesail/cql_table_design.hpp"
 #include "export_paths.hpp"
 #include "workspace_pane.hpp"
-#include "navidog/data_edit.hpp"
-#include "navidog/table_actions.hpp"
+#include "quesail/data_edit.hpp"
+#include "quesail/table_actions.hpp"
 #include <QAbstractTableModel>
 #include <functional>
 #include <optional>
 
-namespace navidog { class QueryService; }
-namespace navidog::ui { class ObjectGrid; }
+namespace quesail { class QueryService; }
+namespace quesail::ui { class ObjectGrid; }
 
 class QAction;
 class QComboBox;
@@ -18,13 +18,13 @@ class QToolButton;
 class QTimer;
 class QLabel;
 // Returns true if submitted data changed or the commit outcome needs a fresh query.
-bool editCachedQueryRows(QWidget*, navidog::QueryService&, const navidog::ConnectionProfile&,
-                         const navidog::TableDefinition&, const navidog::QueryResult&,const QVector<QString>& versions={});
+bool editCachedQueryRows(QWidget*, quesail::QueryService&, const quesail::ConnectionProfile&,
+                         const quesail::TableDefinition&, const quesail::QueryResult&,const QVector<QString>& versions={});
 class DataGridModel final : public QAbstractTableModel {
     Q_OBJECT
 public:
-    navidog::TableDefinition schema;
-    QVector<navidog::DataRowChange> rows;
+    quesail::TableDefinition schema;
+    QVector<quesail::DataRowChange> rows;
     bool editable=false, canInsertSingleRow=false, canModifyCqlRow=false, canUpdateSingleRow=false;
     using QAbstractTableModel::QAbstractTableModel;
     int rowCount(const QModelIndex& p={})const override{return p.isValid()?0:rows.size();}
@@ -33,7 +33,7 @@ public:
     QVariant headerData(int,Qt::Orientation,int role)const override;
     Qt::ItemFlags flags(const QModelIndex&)const override;
     bool setData(const QModelIndex&,const QVariant&,int role=Qt::EditRole)override;
-    void setPage(const navidog::DataPageResult&);
+    void setPage(const quesail::DataPageResult&);
     void addRow();
     bool canDeleteStagedRows(const QVector<int>&) const;
     void deleteRows(QVector<int>);
@@ -42,27 +42,27 @@ public:
     bool canUseDefault(const QModelIndex&) const;
     void discard();
     int pendingCount()const;
-    QVector<navidog::DataRowChange> changes()const;
-    navidog::QueryResult exportResult()const;
+    QVector<quesail::DataRowChange> changes()const;
+    quesail::QueryResult exportResult()const;
 signals:
     void pendingChanged();
 };
 class DataPane final : public WorkspacePane {
     Q_OBJECT
 public:
-    using ResolveProfile = std::function<std::optional<navidog::ConnectionProfile>()>;
-    DataPane(const navidog::ConnectionProfile &, const navidog::CatalogNode &,
-             navidog::QueryService &, ResolveProfile, QWidget *parent = nullptr);
+    using ResolveProfile = std::function<std::optional<quesail::ConnectionProfile>()>;
+    DataPane(const quesail::ConnectionProfile &, const quesail::CatalogNode &,
+             quesail::QueryService &, ResolveProfile, QWidget *parent = nullptr);
     bool dirty() const { return model->pendingCount() > 0; }
     bool isLoaded() const { return loaded; }
-    const navidog::CatalogNode& tableNode() const { return genericTableStructure_ && loaded ? page.schema.node : node; }
+    const quesail::CatalogNode& tableNode() const { return genericTableStructure_ && loaded ? page.schema.node : node; }
     bool isCommitting() const { return operation_ == Operation::Commit; }
-    bool matchesTable(const QString &id, const navidog::CatalogNode &table,
+    bool matchesTable(const QString &id, const quesail::CatalogNode &table,
                       bool wholeSchema = false) const;
     QString tabTitle() const;
     QJsonObject viewSettings() const;
-    navidog::QueryResult cachedRows() const { return model->exportResult(); }
-    navidog::ui::ExportContext exportContext() const { return exportContext_; }
+    quesail::QueryResult cachedRows() const { return model->exportResult(); }
+    quesail::ui::ExportContext exportContext() const { return exportContext_; }
     void setBusy(bool) override;
     void updateWorkspaceActivity(Activity activity) override { setBusy(activity.exclusiveOperation); }
     void finishCellEditing();
@@ -84,19 +84,19 @@ signals:
     void errorOccurred(const QString &title, const QString &detail);
     void tabTitleChanged(const QString &title);
     void tableDesignRequested();
-    void cqlTableEditRequested(const navidog::CatalogNode&, navidog::CqlTableAction);
+    void cqlTableEditRequested(const quesail::CatalogNode&, quesail::CqlTableAction);
     void tablePropertiesRequested();
-    void tableTaskRequested(navidog::TableAction);
+    void tableTaskRequested(quesail::TableAction);
 
 private:
     enum class Operation { Idle, Load, Commit };
-    navidog::QueryService &service_;
+    quesail::QueryService &service_;
     ResolveProfile resolveProfile_;
-    navidog::ui::ExportContext exportContext_;
-    navidog::DatabaseKind driver_;
-    navidog::CatalogNode node;
-    navidog::DataPageResult page;
-    navidog::DataPageRequest pending;
+    quesail::ui::ExportContext exportContext_;
+    quesail::DatabaseKind driver_;
+    quesail::CatalogNode node;
+    quesail::DataPageResult page;
+    quesail::DataPageRequest pending;
     QString requestId_;
     Operation operation_ = Operation::Idle;
     bool busy_ = false, loaded = false, blocked = false;
@@ -108,37 +108,37 @@ private:
     QToolButton* genericTableStructure_ = nullptr;
     QToolButton* cqlTableStructure_ = nullptr;
     QVector<QAction*> writeTools_;
-    std::optional<navidog::ConnectionProfile> autoRefreshProfile_;
+    std::optional<quesail::ConnectionProfile> autoRefreshProfile_;
 
     DataGridModel *model;
-    navidog::ui::ObjectGrid *grid;
+    quesail::ui::ObjectGrid *grid;
     QToolButton *refresh, *add, *remove, *commit, *discard, *stop, *first,
         *previous, *next, *apply;
     QComboBox *filterColumn, *filterOp, *sortColumn, *direction, *pageSize;
     QLineEdit *filterValue;
     QLabel *summary, *transaction;
 
-    std::optional<navidog::ConnectionProfile> targetProfile();
+    std::optional<quesail::ConnectionProfile> targetProfile();
     bool loadPage(bool automatic = false);
     void setAutoRefreshInterval(int seconds);
     void refreshAutomatically();
     QVector<int> selectedRowsForDeletion() const;
     void commitChanges();
-    void finishPage(const QString &, const navidog::DataPageResult &);
-    void finishCommit(const QString &, const navidog::DataCommitResult &);
+    void finishPage(const QString &, const quesail::DataPageResult &);
+    void finishCommit(const QString &, const quesail::DataCommitResult &);
     void startOperation(Operation, const QString &id, const QString &message);
     void finishOperation();
-    QString applyPageResult(const navidog::DataPageResult &);
-    QString applyCommitResult(const navidog::DataCommitResult &);
+    QString applyPageResult(const quesail::DataPageResult &);
+    QString applyCommitResult(const quesail::DataCommitResult &);
     void updateActions();
     void showCell();
     void editDataCriteria();
     void showColumnSortMenu(const QPoint&);
     void updateSortIndicator();
-    void acceptPage(const navidog::DataPageResult&);
+    void acceptPage(const quesail::DataPageResult&);
     void prepareFirstPage();
-    QVector<navidog::DataPageRequest> history_,pendingHistory_;
+    QVector<quesail::DataPageRequest> history_,pendingHistory_;
     bool confirmDiscard();
-    navidog::DataPageRequest controlsRequest()const;
-    void queue(const navidog::DataPageRequest&,QVector<navidog::DataPageRequest>);
+    quesail::DataPageRequest controlsRequest()const;
+    void queue(const quesail::DataPageRequest&,QVector<quesail::DataPageRequest>);
 };

@@ -1,4 +1,4 @@
-# Navidog 0.54.79
+# Quesail 0.54.79
 
 - Parse Oracle `SYS_REFCURSOR` declarations and parameters, static and dynamic `OPEN FOR`, `FETCH`, and `CLOSE`.
 - Complete tables, columns, and functions in a static cursor query or a literal SQL string. Complete cursor variables, dynamic bind expressions, fetch targets, and cursor attributes in their PL/SQL scope.

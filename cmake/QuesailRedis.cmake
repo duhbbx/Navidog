@@ -1,0 +1,63 @@
+option(QUESAIL_WITH_REDIS "Enable the official hiredis driver" ON)
+option(QUESAIL_BUNDLE_HIREDIS "Build the separate official hiredis package" OFF)
+if(NOT QUESAIL_WITH_REDIS OR QUESAIL_WIN7 OR QUESAIL_HARMONYOS)
+    return()
+endif()
+
+if(QUESAIL_BUNDLE_HIREDIS)
+    include(FetchContent)
+    FetchContent_Declare(quesail_hiredis
+        URL https://codeload.github.com/redis/hiredis/tar.gz/refs/tags/v1.3.0
+        URL_HASH SHA256=25cee4500f359cf5cad3b51ed62059aadfc0939b05150c1f19c7e2829123631c
+        EXCLUDE_FROM_ALL)
+    # Build the upstream library sources without its tests and packaging targets.
+    FetchContent_GetProperties(quesail_hiredis)
+    if(NOT quesail_hiredis_POPULATED)
+        cmake_policy(PUSH)
+        if(POLICY CMP0169)
+            cmake_policy(SET CMP0169 OLD)
+        endif()
+        FetchContent_Populate(quesail_hiredis)
+        cmake_policy(POP)
+    endif()
+    set(hiredis_sources alloc.c async.c hiredis.c net.c read.c sds.c sockcompat.c)
+    list(TRANSFORM hiredis_sources PREPEND "${quesail_hiredis_SOURCE_DIR}/")
+    add_library(quesail_hiredis SHARED ${hiredis_sources})
+    set_target_properties(quesail_hiredis PROPERTIES C_STANDARD 99 AUTOMOC OFF
+        OUTPUT_NAME "quesail-hiredis" WINDOWS_EXPORT_ALL_SYMBOLS ON
+        LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/driver-runtime/redis"
+        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/driver-runtime/redis")
+    foreach(config Debug Release RelWithDebInfo MinSizeRel)
+        string(TOUPPER "${config}" upper)
+        set_target_properties(quesail_hiredis PROPERTIES
+            LIBRARY_OUTPUT_DIRECTORY_${upper} "${CMAKE_BINARY_DIR}/driver-runtime/redis"
+            RUNTIME_OUTPUT_DIRECTORY_${upper} "${CMAKE_BINARY_DIR}/driver-runtime/redis")
+    endforeach()
+    configure_file("${quesail_hiredis_SOURCE_DIR}/COPYING" "${CMAKE_BINARY_DIR}/driver-runtime/redis/COPYING" COPYONLY)
+    target_include_directories(quesail_core PRIVATE "${quesail_hiredis_SOURCE_DIR}")
+    target_compile_definitions(quesail_core PRIVATE QUESAIL_MANAGED_REDIS=1)
+    target_include_directories(quesail_hiredis PUBLIC "${quesail_hiredis_SOURCE_DIR}")
+    if(WIN32)
+        target_compile_definitions(quesail_hiredis PRIVATE _CRT_SECURE_NO_WARNINGS WIN32_LEAN_AND_MEAN)
+        target_link_libraries(quesail_hiredis PUBLIC ws2_32 crypt32)
+    endif()
+    set(quesail_redis_library quesail_hiredis)
+else()
+    find_package(hiredis 1.0 CONFIG QUIET)
+    if(TARGET hiredis::hiredis)
+        set(quesail_redis_library hiredis::hiredis)
+    elseif(PkgConfig_FOUND AND NOT CMAKE_CROSSCOMPILING)
+        pkg_check_modules(HIREDIS QUIET IMPORTED_TARGET hiredis>=1.0)
+        if(TARGET PkgConfig::HIREDIS)
+            set(quesail_redis_library PkgConfig::HIREDIS)
+        endif()
+    endif()
+endif()
+
+if(quesail_redis_library)
+    target_sources(quesail_core PRIVATE src/drivers/redis.cpp)
+    target_compile_definitions(quesail_core PRIVATE QUESAIL_HAS_REDIS=1)
+    if(NOT QUESAIL_BUNDLE_HIREDIS)
+        target_link_libraries(quesail_core PRIVATE ${quesail_redis_library})
+    endif()
+endif()

@@ -5,7 +5,7 @@
 #include <set>
 #include <unordered_map>
 
-namespace navidog::sql::compiler {
+namespace quesail::sql::compiler {
 
 Statement Db2iParser::labelStatement() {
   auto label = std::make_shared<Db2iLabelSyntax>();
@@ -112,4 +112,4 @@ std::shared_ptr<const ModelDb2iLabel> lowerDb2iLabel(Compilation &c, const Db2iL
   return label;
 }
 
-} // namespace navidog::sql::compiler
+} // namespace quesail::sql::compiler

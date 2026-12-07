@@ -92,10 +92,10 @@ void QueryMessages::contextMenuEvent(QContextMenuEvent* event) {
     const auto block = event->reason() == QContextMenuEvent::Keyboard ? textCursor().block() :
         cursorForPosition(event->pos()).block();
     std::unique_ptr<QMenu> menu(createStandardContextMenu(event->pos()));
-    navidog::ui::setTextMenuIcons(*menu);
+    quesail::ui::setTextMenuIcons(*menu);
     if (dynamic_cast<const Location*>(block.userData())) {
         auto* action = new QAction("定位到 SQL", menu.get());
-        navidog::ui::setActionIcon(action, navidog::ui::QuickActionIcon::Locate);
+        quesail::ui::setActionIcon(action, quesail::ui::QuickActionIcon::Locate);
         connect(action, &QAction::triggered, this, [this, block] { locate(block); });
         menu->insertAction(menu->actions().value(0), action);
     }

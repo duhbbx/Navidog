@@ -1,10 +1,10 @@
-#include "navidog/artemis_commands.hpp"
+#include "quesail/artemis_commands.hpp"
 
 #include "../drivers/collector.hpp"
 
 #include <QRegularExpression>
 
-namespace navidog {
+namespace quesail {
 namespace {
 
 using native::fail;

@@ -1,12 +1,12 @@
-#include "navidog/olap_workbench.hpp"
-#include "navidog/database_tools.hpp"
+#include "quesail/olap_workbench.hpp"
+#include "quesail/database_tools.hpp"
 #include "table_design_internal.hpp"
 #include <QElapsedTimer>
 #include <QSaveFile>
 #include <QThread>
 #include <QSet>
 
-namespace navidog {
+namespace quesail {
 namespace {
 using K=DatabaseKind;
 using O=TableObjectKind;

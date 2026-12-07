@@ -1,17 +1,17 @@
 #include "main_window.hpp"
 #include "database_action_form.hpp"
 #include "navigation_pane.hpp"
-#include "navidog/cql_indexes.hpp"
+#include "quesail/cql_indexes.hpp"
 #include <QDialogButtonBox>
 #include <QMap>
 #include <QUuid>
 
-void MainWindow::cqlIndexDialog(const QString& profileId, const navidog::CatalogNode& node, bool drop) {
+void MainWindow::cqlIndexDialog(const QString& profileId, const quesail::CatalogNode& node, bool drop) {
     if (service_.busy()) return;
     const auto profile = databaseToolProfile(profileId, node);
-    if (!profile || !navidog::isCqlFamily(profile->driver) || profile->readOnly || navidog::protectedSchema(profile->driver, node.schema))
+    if (!profile || !quesail::isCqlFamily(profile->driver) || profile->readOnly || quesail::protectedSchema(profile->driver, node.schema))
         return;
-    namespace ui = navidog::ui;
+    namespace ui = quesail::ui;
     namespace appearance = ui::databaseActionForm;
     class IndexDialog final : public ui::Dialog {
     public:
@@ -40,11 +40,11 @@ void MainWindow::cqlIndexDialog(const QString& profileId, const navidog::Catalog
     } else {
         name->setPlaceholderText(node.name);
     }
-    using IndexKind = navidog::CqlIndexKind;
+    using IndexKind = quesail::CqlIndexKind;
     auto* indexType = drop ? nullptr : new ui::Select(form);
     if (indexType) {
         indexType->setObjectName("cqlIndexType");
-        const bool scylla = profile->driver == navidog::DatabaseKind::ScyllaDb;
+        const bool scylla = profile->driver == quesail::DatabaseKind::ScyllaDb;
         indexType->addItem(scylla ? "全局二级索引" : "二级索引", int(IndexKind::Secondary));
         if (scylla)
             indexType->addItem("本地二级索引", int(IndexKind::LocalSecondary));
@@ -63,7 +63,7 @@ void MainWindow::cqlIndexDialog(const QString& profileId, const navidog::Catalog
     apply->setAutoDefault(false);
     layout->addWidget(buttons);
 
-    navidog::CqlIndexRequest request;
+    quesail::CqlIndexRequest request;
     request.drop = drop;
     QMap<int, QString> partitionFields;
     const auto rebuild = [&] {
@@ -72,7 +72,7 @@ void MainWindow::cqlIndexDialog(const QString& profileId, const navidog::Catalog
         request.kind = indexType ? IndexKind(indexType->currentData().toInt()) : IndexKind::Secondary;
         request.partitionFields = partitionFields.values();
         try {
-            preview->setSourceSql(navidog::cqlIndexSql(*profile, node, request));
+            preview->setSourceSql(quesail::cqlIndexSql(*profile, node, request));
             apply->setEnabled(!dialog.saving && (!drop || name->text() == node.name));
         } catch (const std::exception& e) {
             preview->setSourceSql({});
@@ -87,8 +87,8 @@ void MainWindow::cqlIndexDialog(const QString& profileId, const navidog::Catalog
         auto fieldsNode = node;
         fieldsNode.kind = "columns";
         const auto loadId = QUuid::createUuid().toString(QUuid::Id128);
-        connect(&service_, &navidog::QueryService::catalogCompleted, &dialog,
-                [&, loadId](const QString& id, const navidog::CatalogResult& result) {
+        connect(&service_, &quesail::QueryService::catalogCompleted, &dialog,
+                [&, loadId](const QString& id, const quesail::CatalogResult& result) {
             if (id != loadId) return;
             column->clear();
             column->addItem("选择字段");
@@ -123,8 +123,8 @@ void MainWindow::cqlIndexDialog(const QString& profileId, const navidog::Catalog
         refreshWorkspaceActivity();
     });
     connect(cancel, &QPushButton::clicked, &dialog, &QDialog::reject);
-    connect(&service_, &navidog::QueryService::objectChangeCompleted, &dialog,
-            [&](const QString& id, const navidog::CatalogObjectChangeResult& result) {
+    connect(&service_, &quesail::QueryService::objectChangeCompleted, &dialog,
+            [&](const QString& id, const quesail::CatalogObjectChangeResult& result) {
         if (id != saveId) return;
         dialog.saving = false;
         refreshWorkspaceActivity();

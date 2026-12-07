@@ -1,12 +1,12 @@
-#include "navidog/postgres_routine.hpp"
-#include "navidog/jdbc_routine_call.hpp"
+#include "quesail/postgres_routine.hpp"
+#include "quesail/jdbc_routine_call.hpp"
 #include "debug_pane.hpp"
 #include "components.hpp"
 #include "debug_controller.hpp"
 #include "editor.hpp"
-#include "navidog/catalog.hpp"
-#include "navidog/database_sql.hpp"
-#include "navidog/script_document.hpp"
+#include "quesail/catalog.hpp"
+#include "quesail/database_sql.hpp"
+#include "quesail/script_document.hpp"
 #include <QDateTime>
 #include <QFileDialog>
 #include <QFormLayout>
@@ -49,7 +49,7 @@ QStandardItem *cell(QString text) {
     item->setToolTip(text.left(32768));
     return item;
 }
-void variableRows(QStandardItem *parent, const navidog::DebugVariable &v,
+void variableRows(QStandardItem *parent, const quesail::DebugVariable &v,
                   int depth = 0) {
     if (depth > 8)
         return;
@@ -67,11 +67,11 @@ void variableRows(QStandardItem *parent, const navidog::DebugVariable &v,
     for (const auto &child : v.children)
         variableRows(name, child, depth + 1);
 }
-QString routineBody(const navidog::SourceDefinition &d,
-                    navidog::DatabaseKind kind) {
+QString routineBody(const quesail::SourceDefinition &d,
+                    quesail::DatabaseKind kind) {
     if (!d.debugSql.isEmpty())
         return d.debugSql;
-    if (kind == navidog::DatabaseKind::Oracle) {
+    if (kind == quesail::DatabaseKind::Oracle) {
         auto text = d.sql;
         auto prefix =
             QRegularExpression(
@@ -83,7 +83,7 @@ QString routineBody(const navidog::SourceDefinition &d,
             text.replace(0, prefix.capturedEnd(), prefix.captured(1));
         return text;
     }
-    if (navidog::usesPostgresCatalogDdl(kind)) {
+    if (quesail::usesPostgresCatalogDdl(kind)) {
         QRegularExpression tag("\\$[a-zA-Z_0-9]*\\$");
         auto first = tag.match(d.sql);
         if (first.hasMatch()) {
@@ -102,20 +102,20 @@ DebugPane::DebugPane(SqlEditor *source, QWidget *parent)
     setObjectName("routineDebugger");
     auto *layout = new QVBoxLayout(this);
     layout->setContentsMargins(0, 0, 0, 0);
-    auto *toolbarStrip = new navidog::ui::OverflowStrip;
+    auto *toolbarStrip = new quesail::ui::OverflowStrip;
     auto *toolbar = toolbarStrip->row();
-    startButton_ = new navidog::ui::Button("启动 / 继续", "debugContinue");
-    into_ = new navidog::ui::Button("逐语句", "debugStepInto");
-    over_ = new navidog::ui::Button("逐过程", "debugStepOver");
-    out_ = new navidog::ui::Button("跳出", "debugStepOut");
-    stop_ = new navidog::ui::Button("停止", "debugStop");
-    check_ = new navidog::ui::Button("检查环境", "debugInspect");
-    collapse_ = new navidog::ui::Button("辅助面板", "debugTogglePanels");
+    startButton_ = new quesail::ui::Button("启动 / 继续", "debugContinue");
+    into_ = new quesail::ui::Button("逐语句", "debugStepInto");
+    over_ = new quesail::ui::Button("逐过程", "debugStepOver");
+    out_ = new quesail::ui::Button("跳出", "debugStepOut");
+    stop_ = new quesail::ui::Button("停止", "debugStop");
+    check_ = new quesail::ui::Button("检查环境", "debugInspect");
+    collapse_ = new quesail::ui::Button("辅助面板", "debugTogglePanels");
     collapse_->setCheckable(true);
     collapse_->setChecked(true);
     for (auto *b : {startButton_, into_, over_, out_, stop_, check_, collapse_})
         toolbar->addWidget(b);
-    keymap_ = new navidog::ui::Select;
+    keymap_ = new quesail::ui::Select;
     keymap_->setObjectName("debugKeymap");
     keymap_->setMinimumWidth(135);
     keymap_->addItems({"VS Code 风格", "传统 IDE 风格"});
@@ -123,7 +123,7 @@ DebugPane::DebugPane(SqlEditor *source, QWidget *parent)
         QSettings().value("debugger/keymap", 0).toInt() == 1 ? 1 : 0);
     keymap_->setToolTip("调试快捷键方案（仅在当前调试页生效）");
     toolbar->addWidget(keymap_);
-    auto *guide = new navidog::ui::Button("使用引导", "debugGuide");
+    auto *guide = new quesail::ui::Button("使用引导", "debugGuide");
     toolbar->addWidget(guide);
     toolbar->addStretch();
     toolbarStrip->complete(
@@ -136,20 +136,20 @@ DebugPane::DebugPane(SqlEditor *source, QWidget *parent)
     capability_->setWordWrap(true);
     capability_->setContentsMargins(8, 4, 8, 4);
     layout->addWidget(capability_);
-    auto *assistedStrip = new navidog::ui::OverflowStrip;
+    auto *assistedStrip = new quesail::ui::OverflowStrip;
     auto *assisted = assistedStrip->row();
-    auto *output = outputButton_ = new navidog::ui::Button("插入调试输出", "debugInsertOutput");
-    auto *log = logButton_ = new navidog::ui::Button("插入日志写入", "debugInsertLog");
-    auto *create = createLogButton_ = new navidog::ui::Button("创建调试日志表", "debugCreateLog");
+    auto *output = outputButton_ = new quesail::ui::Button("插入调试输出", "debugInsertOutput");
+    auto *log = logButton_ = new quesail::ui::Button("插入日志写入", "debugInsertLog");
+    auto *create = createLogButton_ = new quesail::ui::Button("创建调试日志表", "debugCreateLog");
     auto *selection = selectionButton_ =
-        new navidog::ui::Button("执行定义选区", "debugExecuteSelection");
-    using Icon = navidog::ui::QuickActionIcon;
-    splStartButton_ = new navidog::ui::Button("插入追踪开始", "debugSplTraceStart", Icon::Debug);
-    splStopButton_ = new navidog::ui::Button("插入追踪结束", "debugSplTraceStop", Icon::Stop);
-    splCallButton_ = new navidog::ui::Button("生成调用 SQL", "debugSplCall", Icon::NewQuery);
-    splOpenButton_ = new navidog::ui::Button("打开追踪文件", "debugSplOpenTrace", Icon::Import);
-    auto *copy = new navidog::ui::Button("复制调试上下文", "debugCopyContext");
-    mysqlCopyButton_ = new navidog::ui::Button("选择测试库",
+        new quesail::ui::Button("执行定义选区", "debugExecuteSelection");
+    using Icon = quesail::ui::QuickActionIcon;
+    splStartButton_ = new quesail::ui::Button("插入追踪开始", "debugSplTraceStart", Icon::Debug);
+    splStopButton_ = new quesail::ui::Button("插入追踪结束", "debugSplTraceStop", Icon::Stop);
+    splCallButton_ = new quesail::ui::Button("生成调用 SQL", "debugSplCall", Icon::NewQuery);
+    splOpenButton_ = new quesail::ui::Button("打开追踪文件", "debugSplOpenTrace", Icon::Import);
+    auto *copy = new quesail::ui::Button("复制调试上下文", "debugCopyContext");
+    mysqlCopyButton_ = new quesail::ui::Button("选择测试库",
                                                "debugChooseMySqlTestCopy");
     assisted->addWidget(mysqlCopyButton_);
     connect(mysqlCopyButton_, &QToolButton::clicked, this,
@@ -169,7 +169,7 @@ DebugPane::DebugPane(SqlEditor *source, QWidget *parent)
     connect(splStartButton_, &QToolButton::clicked, this, &DebugPane::insertSplTraceStart);
     connect(splStopButton_, &QToolButton::clicked, this, [this] { insertSplTraceSql("TRACE OFF;\n"); });
     connect(splCallButton_, &QToolButton::clicked, this, [this] {
-        if (navidog::supportsJdbcRoutineTrace(profile_.driver))
+        if (quesail::supportsJdbcRoutineTrace(profile_.driver))
             emit traceCallRequested();
         else
             openCallQuery();
@@ -195,7 +195,7 @@ DebugPane::DebugPane(SqlEditor *source, QWidget *parent)
     });
     connect(copy, &QToolButton::clicked, this, [this] {
         QApplication::clipboard()->setText(
-            navidog::debugContextText(start_, snapshot_));
+            quesail::debugContextText(start_, snapshot_));
         appendOutput("已复制上下文。分享前请检查参数和变量中的敏感数据。");
     });
     splitter_ = new QSplitter(Qt::Vertical);
@@ -215,8 +215,8 @@ DebugPane::DebugPane(SqlEditor *source, QWidget *parent)
     auto *watchLayout = new QVBoxLayout(watches);
     watchLayout->setContentsMargins(0, 0, 0, 0);
     auto *watchTools = new QHBoxLayout;
-    auto *add = new navidog::ui::Button("添加监视", "debugAddWatch");
-    auto *remove = new navidog::ui::Button("删除监视", "debugRemoveWatch");
+    auto *add = new quesail::ui::Button("添加监视", "debugAddWatch");
+    auto *remove = new quesail::ui::Button("删除监视", "debugRemoveWatch");
     watchTools->addWidget(add);
     watchTools->addWidget(remove);
     watchTools->addWidget(new QLabel(
@@ -243,8 +243,8 @@ DebugPane::DebugPane(SqlEditor *source, QWidget *parent)
     watchView_->setContextMenuPolicy(Qt::CustomContextMenu);
     connect(watchView_, &QWidget::customContextMenuRequested, this,
             [this](QPoint point) {
-                navidog::ui::ContextMenu menu(this);
-                navidog::ui::addIconAction(menu, navidog::ui::QuickActionIcon::Add, "添加监视", this, &DebugPane::addWatch);
+                quesail::ui::ContextMenu menu(this);
+                quesail::ui::addIconAction(menu, quesail::ui::QuickActionIcon::Add, "添加监视", this, &DebugPane::addWatch);
                 menu.execAt(watchView_->viewport()->mapToGlobal(point),
                             watchView_);
             });
@@ -263,7 +263,7 @@ DebugPane::DebugPane(SqlEditor *source, QWidget *parent)
     bpLayout->setContentsMargins(0, 0, 0, 0);
     auto *bpTools = new QHBoxLayout;
     for (int mode = 0; mode < 3; ++mode) {
-        auto *button = new navidog::ui::Button(mode == 0   ? "全部启用"
+        auto *button = new quesail::ui::Button(mode == 0   ? "全部启用"
                                                : mode == 1 ? "全部禁用"
                                                            : "全部删除",
                                                mode == 0   ? "debugEnableAll"
@@ -308,10 +308,10 @@ DebugPane::DebugPane(SqlEditor *source, QWidget *parent)
                 auto index = bpView_->indexAt(point);
                 if (!index.isValid())
                     return;
-                navidog::ui::ContextMenu menu(this);
-                navidog::ui::addIconAction(menu, navidog::ui::QuickActionIcon::Edit, "编辑条件 / 命中次数", this,
+                quesail::ui::ContextMenu menu(this);
+                quesail::ui::addIconAction(menu, quesail::ui::QuickActionIcon::Edit, "编辑条件 / 命中次数", this,
                                [this, index] { editBreakpoint(index.row()); });
-                navidog::ui::addIconAction(menu, navidog::ui::QuickActionIcon::Remove, "删除所选断点", this, [this] {
+                quesail::ui::addIconAction(menu, quesail::ui::QuickActionIcon::Remove, "删除所选断点", this, [this] {
                     if (controller_->busy())
                         return;
                     auto rows = bpView_->selectionModel()->selectedRows();
@@ -337,11 +337,11 @@ DebugPane::DebugPane(SqlEditor *source, QWidget *parent)
     auto *traceLayout = new QVBoxLayout(tracePage);
     traceLayout->setContentsMargins(0, 0, 0, 0);
     auto *traceTools = new QHBoxLayout;
-    traceFilter_ = new navidog::ui::TextInput;
+    traceFilter_ = new quesail::ui::TextInput;
     traceFilter_->setObjectName("debugTraceFilter");
     traceFilter_->setPlaceholderText("按变量名精确筛选");
-    auto *reload = new navidog::ui::Button("刷新轨迹", "debugReloadTrace");
-    auto *newRun = new navidog::ui::Button("新建追踪批次", "debugNewTraceRun");
+    auto *reload = new quesail::ui::Button("刷新轨迹", "debugReloadTrace");
+    auto *newRun = new quesail::ui::Button("新建追踪批次", "debugNewTraceRun");
     traceTools->addWidget(traceFilter_);
     traceTools->addWidget(reload);
     traceTools->addWidget(newRun);
@@ -389,11 +389,11 @@ DebugPane::DebugPane(SqlEditor *source, QWidget *parent)
     layout->addWidget(status_);
     connect(startButton_, &QToolButton::clicked, this, &DebugPane::start);
     connect(into_, &QToolButton::clicked, this,
-            [this] { controller_->advance(navidog::DebugCommand::StepInto); });
+            [this] { controller_->advance(quesail::DebugCommand::StepInto); });
     connect(over_, &QToolButton::clicked, this,
-            [this] { controller_->advance(navidog::DebugCommand::StepOver); });
+            [this] { controller_->advance(quesail::DebugCommand::StepOver); });
     connect(out_, &QToolButton::clicked, this,
-            [this] { controller_->advance(navidog::DebugCommand::StepOut); });
+            [this] { controller_->advance(quesail::DebugCommand::StepOut); });
     connect(stop_, &QToolButton::clicked, this, &DebugPane::stop);
     connect(check_, &QToolButton::clicked, this, &DebugPane::inspect);
     connect(collapse_, &QToolButton::toggled, panels_, &QWidget::setVisible);
@@ -439,9 +439,9 @@ DebugPane::DebugPane(SqlEditor *source, QWidget *parent)
                                          : "正在检查或执行…");
                     // Execution markers are cleared by executionStarted, not
                     // heartbeat.
-                } else if (snapshot_.state == navidog::DebugState::Paused &&
+                } else if (snapshot_.state == quesail::DebugState::Paused &&
                            controller_->active()) {
-                    status_->setText(navidog::debugStateName(snapshot_.state) +
+                    status_->setText(quesail::debugStateName(snapshot_.state) +
                                      " · " + snapshot_.routine + ":" +
                                      QString::number(snapshot_.line));
                 }
@@ -449,9 +449,9 @@ DebugPane::DebugPane(SqlEditor *source, QWidget *parent)
                 emit activityChanged();
             });
     connect(controller_, &DebugController::capabilitiesReady, this,
-            [this](const navidog::DebugCapabilities &c) {
+            [this](const quesail::DebugCapabilities &c) {
                 capabilities_ = c;
-                capability_->setText(navidog::debugLevelName(c.level) + " · " +
+                capability_->setText(quesail::debugLevelName(c.level) + " · " +
                                      c.summary);
                 checks_->removeRows(0, checks_->rowCount());
                 for (const auto &item : c.checks)
@@ -478,7 +478,7 @@ DebugPane::DebugPane(SqlEditor *source, QWidget *parent)
                 updateControls();
             });
     connect(controller_, &DebugController::executionReady, this,
-            [this](const navidog::QueryResult &result) {
+            [this](const quesail::QueryResult &result) {
                 trace_->removeRows(0, trace_->rowCount());
                 trace_->setHorizontalHeaderLabels(result.columns.isEmpty()
                                                       ? QStringList{"结果"}
@@ -520,54 +520,54 @@ bool DebugPane::active() const {
     return controller_->busy() || controller_->active();
 }
 void DebugPane::stop() { controller_->stop(); }
-void DebugPane::setContext(const navidog::ConnectionProfile &profile,
-                           const navidog::SourceDefinition &definition) {
+void DebugPane::setContext(const quesail::ConnectionProfile &profile,
+                           const quesail::SourceDefinition &definition) {
     if (active())
         return;
     profile_ = profile;
     mysqlTestProfile_.reset();
     definition_ = definition;
     capabilities_ =
-        navidog::debugCapabilities(profile.driver, profile.serverVersion);
+        quesail::debugCapabilities(profile.driver, profile.serverVersion);
     start_ = {};
     start_.definition = definition;
     snapshot_ = {};
     frame_ = 0;
     code_->setDiagnosticContext(profile.driver);
     code_->setPlainText(routineBody(definition, profile.driver));
-    const bool splTrace = navidog::supportsSplFileTrace(profile.driver);
-    const bool jdbcTrace = navidog::supportsJdbcRoutineTrace(profile.driver);
-    const bool canInsert = navidog::canInsertRoutineTrace(profile.driver,definition) &&
-        (!splTrace || navidog::canTraceSplDefinition(definition));
+    const bool splTrace = quesail::supportsSplFileTrace(profile.driver);
+    const bool jdbcTrace = quesail::supportsJdbcRoutineTrace(profile.driver);
+    const bool canInsert = quesail::canInsertRoutineTrace(profile.driver,definition) &&
+        (!splTrace || quesail::canTraceSplDefinition(definition));
     source_->setDebugAssistanceEnabled(canInsert, splTrace, jdbcTrace);
     if (splTrace)
-        status_->setText(navidog::canTraceSplDefinition(definition) ? "SPL 追踪就绪" : "请读取原生 SPL 例程定义");
-    capability_->setText(navidog::debugLevelName(capabilities_.level) + " · " +
+        status_->setText(quesail::canTraceSplDefinition(definition) ? "SPL 追踪就绪" : "请读取原生 SPL 例程定义");
+    capability_->setText(quesail::debugLevelName(capabilities_.level) + " · " +
                          capabilities_.summary);
     renderBreakpoints();
     updateControls();
 }
-void DebugPane::activate(const navidog::ConnectionProfile &profile,
-                         const navidog::SourceDefinition &definition) {
+void DebugPane::activate(const quesail::ConnectionProfile &profile,
+                         const quesail::SourceDefinition &definition) {
     if (active())
         return;
     setContext(profile, definition);
-    if (navidog::supportsSplFileTrace(profile.driver)) {
+    if (quesail::supportsSplFileTrace(profile.driver)) {
         emit activated();
         collapse_->setChecked(true);
         panels_->setCurrentWidget(splTraceOutput_);
         return;
     }
-    if (navidog::supportsJdbcRoutineTrace(profile.driver)) {
+    if (quesail::supportsJdbcRoutineTrace(profile.driver)) {
         emit activated();
         collapse_->setChecked(true);
         panels_->setCurrentWidget(output_);
         return;
     }
-    if (capabilities_.backend == navidog::DebugBackend::None ||
-        capabilities_.backend == navidog::DebugBackend::SqlServerExternal) {
+    if (capabilities_.backend == quesail::DebugBackend::None ||
+        capabilities_.backend == quesail::DebugBackend::SqlServerExternal) {
         showAssistance();
-        if (capabilities_.backend == navidog::DebugBackend::SqlServerExternal)
+        if (capabilities_.backend == quesail::DebugBackend::SqlServerExternal)
             inspect();
         return;
     }
@@ -580,17 +580,17 @@ void DebugPane::activate(const navidog::ConnectionProfile &profile,
     inspect();
 }
 bool DebugPane::supportsMySqlTestCopy() const {
-    return navidog::supportsMySqlTestCopy(profile_.driver) &&
-           navidog::isRoutineObject(definition_.node.kind) && definition_.exists;
+    return quesail::supportsMySqlTestCopy(profile_.driver) &&
+           quesail::isRoutineObject(definition_.node.kind) && definition_.exists;
 }
-void DebugPane::activateMySqlTestCopy(navidog::ConnectionProfile profile) {
+void DebugPane::activateMySqlTestCopy(quesail::ConnectionProfile profile) {
     if (active() || profile.driver != profile_.driver || !supportsMySqlTestCopy() ||
         source_->toPlainText() != definition_.sql)
         return;
     mysqlTestProfile_ = std::move(profile);
     capabilities_ = {};
-    capabilities_.backend = navidog::DebugBackend::MySqlTestCopy;
-    capabilities_.level = navidog::DebugLevel::Limited;
+    capabilities_.backend = quesail::DebugBackend::MySqlTestCopy;
+    capabilities_.level = quesail::DebugLevel::Limited;
     snapshot_ = {};
     frame_ = 0;
     code_->setPlainText(definition_.sql);
@@ -615,12 +615,12 @@ void DebugPane::appendOutput(const QString &text) {
 void DebugPane::updateControls() {
     const bool busy = controller_->busy(),
                paused = controller_->active() &&
-                        snapshot_.state == navidog::DebugState::Paused;
+                        snapshot_.state == quesail::DebugState::Paused;
     const bool native =
-        capabilities_.backend != navidog::DebugBackend::None &&
-        capabilities_.backend != navidog::DebugBackend::SqlServerExternal;
+        capabilities_.backend != quesail::DebugBackend::None &&
+        capabilities_.backend != quesail::DebugBackend::SqlServerExternal;
     const bool mysqlCopy =
-        capabilities_.backend == navidog::DebugBackend::MySqlTestCopy;
+        capabilities_.backend == quesail::DebugBackend::MySqlTestCopy;
     for (auto *b : {startButton_, into_, over_, out_, stop_, check_}) {
         const bool visible =
             native && (!mysqlCopy || (b != over_ && b != out_));
@@ -631,10 +631,10 @@ void DebugPane::updateControls() {
     mysqlCopyButton_->setProperty("overflowExcluded", !chooseTestCopy);
     mysqlCopyButton_->setVisible(chooseTestCopy);
     mysqlCopyButton_->setEnabled(!busy && !controller_->active());
-    const bool spl = navidog::supportsSplFileTrace(profile_.driver);
-    const bool jdbcTrace = navidog::supportsJdbcRoutineTrace(profile_.driver);
+    const bool spl = quesail::supportsSplFileTrace(profile_.driver);
+    const bool jdbcTrace = quesail::supportsJdbcRoutineTrace(profile_.driver);
     keymap_->setVisible(!spl && !jdbcTrace);
-    const bool loadedSpl = spl && navidog::canTraceSplDefinition(definition_);
+    const bool loadedSpl = spl && quesail::canTraceSplDefinition(definition_);
     const bool writableSpl = loadedSpl && !profile_.readOnly && !profile_.http.enabled &&
         !definition_.creationContext.value("readOnlyDefinition").toBool();
     auto showControl = [](QToolButton *button, bool visible) {
@@ -643,7 +643,7 @@ void DebugPane::updateControls() {
     };
     for (auto *button : {logButton_, createLogButton_, selectionButton_})
         showControl(button, !spl && !jdbcTrace);
-    showControl(outputButton_, (!spl || loadedSpl) && navidog::canInsertRoutineTrace(profile_.driver,definition_));
+    showControl(outputButton_, (!spl || loadedSpl) && quesail::canInsertRoutineTrace(profile_.driver,definition_));
     outputButton_->setText(spl ? "插入变量追踪" : "插入调试输出");
     outputButton_->setEnabled((!spl && !jdbcTrace) || writableSpl ||
         (jdbcTrace && !profile_.readOnly && !profile_.http.enabled &&
@@ -651,7 +651,7 @@ void DebugPane::updateControls() {
     for (auto *button : {splStartButton_, splStopButton_, splOpenButton_})
         showControl(button, spl);
     showControl(splCallButton_, spl || jdbcTrace);
-    const bool trinoTrial=profile_.driver == navidog::DatabaseKind::Trino;
+    const bool trinoTrial=profile_.driver == quesail::DatabaseKind::Trino;
     splCallButton_->setText(trinoTrial ? "试跑函数草稿" : jdbcTrace ? "跟踪例程调用" : "生成调用 SQL");
     splStartButton_->setEnabled(writableSpl);
     splStopButton_->setEnabled(writableSpl);
@@ -729,17 +729,17 @@ void DebugPane::start() {
     if (controller_->busy())
         return;
     if (controller_->active()) {
-        controller_->advance(navidog::DebugCommand::Continue);
+        controller_->advance(quesail::DebugCommand::Continue);
         return;
     }
     if (!capabilities_.ready)
         return;
-    if (capabilities_.backend == navidog::DebugBackend::MySqlTestCopy) {
+    if (capabilities_.backend == quesail::DebugBackend::MySqlTestCopy) {
         startMySqlTestCopy();
         return;
     }
-    if (capabilities_.backend == navidog::DebugBackend::InterSystems) {
-        navidog::ui::Dialog launch(this);
+    if (capabilities_.backend == quesail::DebugBackend::InterSystems) {
+        quesail::ui::Dialog launch(this);
         launch.setObjectName("atelierDebugStart");
         launch.setWindowTitle("启动 ObjectScript 调试");
         launch.resize(590,420);
@@ -753,7 +753,7 @@ void DebugPane::start() {
         QVector<QLineEdit*> inputs;
         for (const auto& parameter:definition_.parameters) {
             if (parameter.name=="RETURN" || parameter.detail.section(' ',0,0).toUpper()!="IN") continue;
-            auto* value=new navidog::ui::TextInput;
+            auto* value=new quesail::ui::TextInput;
             value->setMaxLength(4096);
             parameters->addRow(parameter.name+"  "+parameter.detail,value);
             inputs<<value;
@@ -774,7 +774,7 @@ void DebugPane::start() {
             values.clear();
             for (const auto* input:inputs) values<<input->text();
             try {
-                preview->setPlainText(navidog::interSystemsDebugInvocation(definition_,values));
+                preview->setPlainText(quesail::interSystemsDebugInvocation(definition_,values));
                 run->setEnabled(true);
             } catch (const std::exception& e) {
                 preview->setPlainText(QString::fromUtf8(e.what()));
@@ -788,17 +788,17 @@ void DebugPane::start() {
         start_.definition=definition_;
         start_.objectScriptArguments=values;
         frame_=0;
-        snapshot_.state=navidog::DebugState::Starting;
+        snapshot_.state=quesail::DebugState::Starting;
         appendOutput("启动 ObjectScript 调试进程…");
         controller_->start(start_,breakpoints_,watches_);
         return;
     }
-    navidog::ui::Dialog dialog(this);
+    quesail::ui::Dialog dialog(this);
     dialog.setObjectName("debugStartDialog");
     dialog.setWindowTitle("启动例程调试");
     dialog.resize(760, 600);
     auto *layout = new QVBoxLayout(&dialog);
-    auto *mode = new navidog::ui::Select;
+    auto *mode = new quesail::ui::Select;
     mode->addItems(
         {"直接调试：在独立会话调用例程", "上下文调试：等待 / 附加其他会话"});
     layout->addWidget(mode);
@@ -809,17 +809,17 @@ void DebugPane::start() {
     paramView->setObjectName("debugStartParameters");
     paramView->setModel(params);
     paramView->header()->setStretchLastSection(true);
-    const bool oracle = profile_.driver == navidog::DatabaseKind::Oracle;
-    const bool dameng = capabilities_.backend == navidog::DebugBackend::Dameng;
-    const bool yashan = capabilities_.backend == navidog::DebugBackend::YashanDb;
-    const bool jdbc = dameng || yashan || profile_.driver==navidog::DatabaseKind::Oscar;
+    const bool oracle = profile_.driver == quesail::DatabaseKind::Oracle;
+    const bool dameng = capabilities_.backend == quesail::DebugBackend::Dameng;
+    const bool yashan = capabilities_.backend == quesail::DebugBackend::YashanDb;
+    const bool jdbc = dameng || yashan || profile_.driver==quesail::DatabaseKind::Oscar;
     if (!capabilities_.context) mode->removeItem(1);
-    const bool postgres = (navidog::usesPostgresCatalogDdl(profile_.driver) || profile_.driver==navidog::DatabaseKind::YugabyteDb) &&
+    const bool postgres = (quesail::usesPostgresCatalogDdl(profile_.driver) || profile_.driver==quesail::DatabaseKind::YugabyteDb) &&
         definition_.creationContext.contains("pgCallOverloaded");
     for (int index = 0; index < definition_.parameters.size(); ++index) {
         const auto& p = definition_.parameters[index];
         if (p.name != "RETURN") {
-            const bool input = (jdbc || postgres) ? navidog::jdbcRoutineInput(p) : !oracle || navidog::oracleRoutineInput(p);
+            const bool input = (jdbc || postgres) ? quesail::jdbcRoutineInput(p) : !oracle || quesail::oracleRoutineInput(p);
             auto *value = new QStandardItem(input
                 ? ((oracle || jdbc) && p.tableProperties.value("defaulted").toBool() ? QString("DEFAULT") : QString("NULL"))
                 : QString("调用后返回"));
@@ -831,12 +831,12 @@ void DebugPane::start() {
     layout->addWidget(paramView);
     auto *invocation = new SqlEditor;
     invocation->setSqlToolsEnabled(false, false);
-    invocation->setHighlightDialect(navidog::compilerDialectFor(profile_.driver)
-        .value_or(navidog::sql::compiler::Dialect::PostgreSQL));
+    invocation->setHighlightDialect(quesail::compilerDialectFor(profile_.driver)
+        .value_or(quesail::sql::compiler::Dialect::PostgreSQL));
     invocation->setObjectName("debugInvocation");
     const auto postgresInvocation = [this, params] {
-        using Mode = navidog::JdbcRoutineArgumentMode;
-        QHash<int,navidog::JdbcRoutineArgument> args;
+        using Mode = quesail::JdbcRoutineArgumentMode;
+        QHash<int,quesail::JdbcRoutineArgument> args;
         for (int row = 0; row < params->rowCount(); ++row) {
             const auto* value = params->item(row,2);
             if (!value->isEditable()) continue;
@@ -845,13 +845,13 @@ void DebugPane::start() {
             args.insert(value->data(Qt::UserRole).toInt(),{
                 marker == "NULL" ? Mode::Null : marker == "DEFAULT" ? Mode::Default : Mode::Value, text});
         }
-        return navidog::postgresRoutineCallSql(definition_,args);
+        return quesail::postgresRoutineCallSql(definition_,args);
     };
     QString templateSql;
     try {
-        if (navidog::usesGaussJdbc(profile_.driver)) {
+        if (quesail::usesGaussJdbc(profile_.driver)) {
             const auto quote = [this](QString name) {
-                return navidog::quoteIdentifier(name, profile_.driver);
+                return quesail::quoteIdentifier(name, profile_.driver);
             };
             QStringList args;
             for (auto type :
@@ -868,13 +868,13 @@ void DebugPane::start() {
                 const auto* value = params->item(row, 2);
                 if (value->isEditable()) inputs.insert(value->data(Qt::UserRole).toInt(), value->text());
             }
-            templateSql = jdbc ? navidog::jdbcDebugCallSql(profile_.driver, definition_, inputs)
-                                  : navidog::oracleRoutineCallSql(profile_, definition_, inputs);
+            templateSql = jdbc ? quesail::jdbcDebugCallSql(profile_.driver, definition_, inputs)
+                                  : quesail::oracleRoutineCallSql(profile_, definition_, inputs);
         } else if (postgres) templateSql = postgresInvocation();
         else
-            templateSql = navidog::sourceCallSql(profile_, definition_);
+            templateSql = quesail::sourceCallSql(profile_, definition_);
     } catch (...) {
-        templateSql = navidog::usesGaussJdbc(profile_.driver)
+        templateSql = quesail::usesGaussJdbc(profile_.driver)
                           ? "CALL " + definition_.node.object + "();"
                           : "";
     }
@@ -908,8 +908,8 @@ void DebugPane::start() {
                         if (value->isEditable()) inputs.insert(value->data(Qt::UserRole).toInt(), value->text());
                     }
                     try {
-                        invocation->setPlainText(jdbc ? navidog::jdbcDebugCallSql(profile_.driver, definition_, inputs)
-                                                       : navidog::oracleRoutineCallSql(profile_, definition_, inputs));
+                        invocation->setPlainText(jdbc ? quesail::jdbcDebugCallSql(profile_.driver, definition_, inputs)
+                                                       : quesail::oracleRoutineCallSql(profile_, definition_, inputs));
                         invocationError->hide();
                     } catch (const std::exception& error) {
                         invocation->clear();
@@ -930,15 +930,15 @@ void DebugPane::start() {
                 }
                 invocation->setPlainText(sql);
             });
-    auto *attach = new navidog::ui::TextInput;
+    auto *attach = new quesail::ui::TextInput;
     attach->setObjectName("debugAttachId");
     attach->setPlaceholderText(
-        capabilities_.backend == navidog::DebugBackend::Oracle
+        capabilities_.backend == quesail::DebugBackend::Oracle
             ? "外部会话调试 ID（INITIALIZE 返回值）"
-        : capabilities_.backend == navidog::DebugBackend::OpenGauss
+        : capabilities_.backend == quesail::DebugBackend::OpenGauss
             ? "turn_on 返回的节点名"
             : "目标 backend PID（可空；空表示任意调用会话）");
-    auto *port = new navidog::ui::NumberInput;
+    auto *port = new quesail::ui::NumberInput;
     port->setRange(0, 65535);
     port->setPrefix("端口 ");
     port->setVisible(false);
@@ -960,11 +960,11 @@ void DebugPane::start() {
     contextHelp->setMaximumHeight(90);
     contextHelp->hide();
     contextHelp->setPlainText(
-        capabilities_.backend == navidog::DebugBackend::Oracle
+        capabilities_.backend == quesail::DebugBackend::Oracle
             ? "在目标会话：调用 DBMS_DEBUG.INITIALIZE 取得 ID；执行 "
               "DBMS_DEBUG.DEBUG_ON；再调用目标例程。将 ID "
               "填入此处附加；需要目标会话配合。"
-        : capabilities_.backend == navidog::DebugBackend::OpenGauss
+        : capabilities_.backend == quesail::DebugBackend::OpenGauss
             ? "在目标会话：SELECT * FROM "
               "dbe_pldebugger.turn_on(例程OID);"
               "\n填写返回的节点和端口，然后执行目标例程并在此附加。"
@@ -976,7 +976,7 @@ void DebugPane::start() {
                 attach->setVisible(index == 1);
                 port->setVisible(index == 1 &&
                                  capabilities_.backend ==
-                                     navidog::DebugBackend::OpenGauss);
+                                     quesail::DebugBackend::OpenGauss);
                 contextHelp->setVisible(index == 1);
                 paramView->setEnabled(index == 0);
                 invocation->setEnabled(index == 0);
@@ -998,15 +998,15 @@ void DebugPane::start() {
     start_.attachPort = port->value();
     start_.targetPid = attach->text().toInt();
     frame_ = 0;
-    snapshot_.state = start_.inContext ? navidog::DebugState::Waiting
-                                       : navidog::DebugState::Starting;
+    snapshot_.state = start_.inContext ? quesail::DebugState::Waiting
+                                       : quesail::DebugState::Starting;
     appendOutput(start_.inContext ? "等待目标会话…" : "启动独立目标会话…");
     controller_->start(start_, breakpoints_, watches_);
 }
 void DebugPane::startMySqlTestCopy() {
     if (!mysqlTestProfile_)
         return;
-    navidog::ui::Dialog dialog(this);
+    quesail::ui::Dialog dialog(this);
     dialog.setObjectName("mysqlTestCopyStart");
     dialog.setWindowTitle("启动测试副本");
     auto *layout = new QVBoxLayout(&dialog);
@@ -1069,14 +1069,14 @@ void DebugPane::startMySqlTestCopy() {
                              (isNull ? "NULL" : value.left(4096));
     }
     frame_ = 0;
-    snapshot_.state = navidog::DebugState::Starting;
+    snapshot_.state = quesail::DebugState::Starting;
     appendOutput("正在创建并启动测试副本…");
     controller_->start(start_, breakpoints_, {});
 }
-void DebugPane::applySnapshot(const navidog::DebugSnapshot &snapshot) {
+void DebugPane::applySnapshot(const quesail::DebugSnapshot &snapshot) {
     snapshot_ = snapshot;
     frame_ = snapshot.selectedFrame;
-    status_->setText(navidog::debugStateName(snapshot.state) +
+    status_->setText(quesail::debugStateName(snapshot.state) +
                      (snapshot.routine.isEmpty()
                           ? QString{}
                           : " · " + snapshot.routine + ":" +
@@ -1100,7 +1100,7 @@ void DebugPane::applySnapshot(const navidog::DebugSnapshot &snapshot) {
     }
     if (!snapshot.source.isEmpty() && snapshot.source != code_->toPlainText())
         code_->setPlainText(snapshot.source);
-    const bool paused = snapshot.state == navidog::DebugState::Paused;
+    const bool paused = snapshot.state == quesail::DebugState::Paused;
     int line = snapshot.line;
     for (const auto &frame : snapshot.frames)
         if (frame.index == snapshot.selectedFrame)
@@ -1178,8 +1178,8 @@ void DebugPane::renderBreakpoints() {
 }
 void DebugPane::toggleBreakpoint(int line, bool disable) {
     if (controller_->busy() ||
-        capabilities_.backend == navidog::DebugBackend::None ||
-        capabilities_.backend == navidog::DebugBackend::SqlServerExternal)
+        capabilities_.backend == quesail::DebugBackend::None ||
+        capabilities_.backend == quesail::DebugBackend::SqlServerExternal)
         return;
     auto key = sourceKey();
     for (int i = 0; i < breakpoints_.size(); ++i)
@@ -1194,13 +1194,13 @@ void DebugPane::toggleBreakpoint(int line, bool disable) {
             emit changed();
             return;
         }
-    if (capabilities_.backend == navidog::DebugBackend::MySqlTestCopy &&
+    if (capabilities_.backend == quesail::DebugBackend::MySqlTestCopy &&
         !snapshot_.executableLines.isEmpty() &&
         !snapshot_.executableLines.contains(line)) {
         appendOutput(QString("第 %1 行没有可暂停的语句。").arg(line));
         return;
     }
-    navidog::DebugBreakpoint b;
+    quesail::DebugBreakpoint b;
     b.key = key;
     b.routine = sourceRoutine();
     b.schema = sourceSchema();
@@ -1212,21 +1212,21 @@ void DebugPane::toggleBreakpoint(int line, bool disable) {
 }
 void DebugPane::editBreakpoint(int row) {
     if (controller_->busy() || row < 0 || row >= breakpoints_.size() ||
-        capabilities_.backend == navidog::DebugBackend::MySqlTestCopy ||
-        capabilities_.backend == navidog::DebugBackend::Dameng ||
-        capabilities_.backend == navidog::DebugBackend::YashanDb)
+        capabilities_.backend == quesail::DebugBackend::MySqlTestCopy ||
+        capabilities_.backend == quesail::DebugBackend::Dameng ||
+        capabilities_.backend == quesail::DebugBackend::YashanDb)
         return;
-    navidog::ui::Dialog dialog(this);
+    quesail::ui::Dialog dialog(this);
     dialog.setWindowTitle("断点条件");
     auto *layout = new QFormLayout(&dialog);
-    auto *condition = new navidog::ui::TextInput;
+    auto *condition = new quesail::ui::TextInput;
     condition->setText(breakpoints_[row].condition);
     condition->setMaxLength(4096);
-    auto *count = new navidog::ui::NumberInput;
+    auto *count = new quesail::ui::NumberInput;
     count->setRange(0, 1000000000);
     count->setSpecialValueText("每次");
     count->setValue(breakpoints_[row].hitCount);
-    layout->addRow(capabilities_.backend==navidog::DebugBackend::InterSystems ?
+    layout->addRow(capabilities_.backend==quesail::DebugBackend::InterSystems ?
         "ObjectScript 条件" : "布尔表达式（暂停快照求值）", condition);
     layout->addRow("仅第 N 次到达时暂停", count);
     auto *buttons =
@@ -1248,7 +1248,7 @@ void DebugPane::sync() {
 }
 void DebugPane::addWatch() {
     if (watches_.size() >= 128 ||
-        capabilities_.backend == navidog::DebugBackend::MySqlTestCopy)
+        capabilities_.backend == quesail::DebugBackend::MySqlTestCopy)
         return;
     bool ok = false;
     auto selection = code_->textCursor().selectedText();
@@ -1275,13 +1275,13 @@ void DebugPane::insertOutput(bool log) {
         appendOutput("请结束交互调试后修改例程定义。");
         return;
     }
-    if (navidog::supportsSplFileTrace(profile_.driver) &&
-        (log || !navidog::canTraceSplDefinition(definition_)))
+    if (quesail::supportsSplFileTrace(profile_.driver) &&
+        (log || !quesail::canTraceSplDefinition(definition_)))
         return;
-    auto candidates = navidog::discoverDebugVariables(
+    auto candidates = quesail::discoverDebugVariables(
         source_->toPlainText(), profile_.driver,
         source_->textCursor().blockNumber() + 1, definition_.parameters);
-    navidog::ui::Dialog dialog(this);
+    quesail::ui::Dialog dialog(this);
     dialog.setObjectName("debugVariablePicker");
     dialog.setWindowTitle(log ? "选择写入日志的变量" : "选择输出变量");
     dialog.resize(500, 440);
@@ -1298,7 +1298,7 @@ void DebugPane::insertOutput(bool log) {
         item->setCheckState(Qt::Unchecked);
     }
     layout->addWidget(list);
-    auto *manual = new navidog::ui::TextInput;
+    auto *manual = new quesail::ui::TextInput;
     manual->setPlaceholderText("可选：补充变量路径，逗号分隔");
     layout->addWidget(manual);
     auto *buttons =
@@ -1319,13 +1319,13 @@ void DebugPane::insertOutput(bool log) {
         return;
     try {
         auto sql =
-            log ? navidog::debugLogInsertSql(profile_.driver, runId_,
+            log ? quesail::debugLogInsertSql(profile_.driver, runId_,
                                              definition_.node.schema + "." +
                                                  definition_.node.object,
                                              names, traceSchema())
-                : navidog::debugOutputSql(profile_.driver, names,
+                : quesail::debugOutputSql(profile_.driver, names,
                                           definition_.node.kind == "function");
-        if (navidog::supportsSplFileTrace(profile_.driver))
+        if (quesail::supportsSplFileTrace(profile_.driver))
             insertSplTraceSql(sql);
         else {
             emit sourceInsertionRequested(sql);
@@ -1343,7 +1343,7 @@ void DebugPane::executePreview(const QString &sql, const QString &title) {
         appendOutput("只读连接不能执行调试辅助语句。");
         return;
     }
-    navidog::ui::Dialog dialog(this);
+    quesail::ui::Dialog dialog(this);
     dialog.setObjectName("debugSqlPreview");
     dialog.setWindowTitle(title);
     dialog.resize(720, 420);
@@ -1366,7 +1366,7 @@ void DebugPane::executePreview(const QString &sql, const QString &title) {
         controller_->execute(profile_, sql);
 }
 void DebugPane::createLogTable() {
-    executePreview(navidog::debugLogTableSql(profile_.driver, traceSchema()),
+    executePreview(quesail::debugLogTableSql(profile_.driver, traceSchema()),
                    "创建调试日志表");
 }
 void DebugPane::loadTrace() {
@@ -1375,28 +1375,28 @@ void DebugPane::loadTrace() {
     emit activated();
     panels_->setCurrentIndex(7);
     controller_->execute(profile_,
-                         navidog::debugTraceSql(profile_.driver, runId_,
+                         quesail::debugTraceSql(profile_.driver, runId_,
                                                 traceFilter_->text().trimmed(),
                                                 traceSchema()));
 }
 void DebugPane::insertSplTraceStart() {
-    if (!navidog::canTraceSplDefinition(definition_) || source_->isReadOnly())
+    if (!quesail::canTraceSplDefinition(definition_) || source_->isReadOnly())
         return;
     bool accepted = false;
     const auto path = QInputDialog::getText(this, "SPL 追踪文件",
         "输入数据库服务器上可写的新文件路径。运行追踪前请确认文件尚不存在。",
-        QLineEdit::Normal, "navidog-" + QUuid::createUuid().toString(QUuid::Id128) + ".trace",
+        QLineEdit::Normal, "quesail-" + QUuid::createUuid().toString(QUuid::Id128) + ".trace",
         &accepted);
     if (!accepted)
         return;
     try {
-        insertSplTraceSql(navidog::splTraceStartSql(path));
+        insertSplTraceSql(quesail::splTraceStartSql(path));
     } catch (const std::exception &error) {
         appendOutput(QString::fromUtf8(error.what()));
     }
 }
 void DebugPane::insertSplTraceSql(const QString &sql) {
-    if (active() || !navidog::canTraceSplDefinition(definition_) || source_->isReadOnly())
+    if (active() || !quesail::canTraceSplDefinition(definition_) || source_->isReadOnly())
         return;
     auto cursor = source_->textCursor();
     if (cursor.hasSelection() || !cursor.block().text().trimmed().isEmpty()) {
@@ -1414,7 +1414,7 @@ void DebugPane::openSplTrace() {
     if (path.isEmpty())
         return;
     try {
-        auto document = navidog::readScriptDocument(path);
+        auto document = quesail::readScriptDocument(path);
         splTraceOutput_->setPlainText(document.text);
         collapse_->setChecked(true);
         panels_->setCurrentWidget(splTraceOutput_);
@@ -1431,13 +1431,13 @@ void DebugPane::openSplTrace() {
 }
 void DebugPane::openCallQuery() {
     try {
-        emit queryRequested(navidog::sourceCallSql(profile_, definition_));
+        emit queryRequested(quesail::sourceCallSql(profile_, definition_));
     } catch (const std::exception &error) {
         appendOutput(QString::fromUtf8(error.what()));
     }
 }
 void DebugPane::showAssistance() {
-    capability_->setText(navidog::debugLevelName(capabilities_.level) + " · " +
+    capability_->setText(quesail::debugLevelName(capabilities_.level) + " · " +
                          capabilities_.summary);
     checks_->removeRows(0, checks_->rowCount());
     checks_->appendRow(
@@ -1447,7 +1447,7 @@ void DebugPane::showAssistance() {
         panels_->setCurrentIndex(7);
         return;
     }
-    auto *dialog = new navidog::ui::Dialog(this);
+    auto *dialog = new quesail::ui::Dialog(this);
     dialog->setObjectName("debugAssistanceDialog");
     dialog->setAttribute(Qt::WA_DeleteOnClose);
     dialog->setWindowTitle("数据库调试能力说明");
@@ -1457,7 +1457,7 @@ void DebugPane::showAssistance() {
     label->setWordWrap(true);
     layout->addWidget(label);
     if (supportsMySqlTestCopy()) {
-        auto *copy = new navidog::ui::Button("在测试库调试副本",
+        auto *copy = new quesail::ui::Button("在测试库调试副本",
                                              "mysqlTestCopyRequested");
         copy->setToolTip(
             "为存储过程的测试副本提供断点、继续、逐语句和变量查看");
@@ -1468,11 +1468,11 @@ void DebugPane::showAssistance() {
         });
     }
     for (int action = 0; action < 5; ++action) {
-        auto *button = new navidog::ui::Button(
+        auto *button = new quesail::ui::Button(
             QStringList{"插入调试输出", "创建调试日志表", "插入日志写入",
                         "查看调试轨迹",
                         capabilities_.backend ==
-                                navidog::DebugBackend::SqlServerExternal
+                                quesail::DebugBackend::SqlServerExternal
                             ? "生成调用 SQL / 外部调试"
                             : "生成调用 SQL"}[action],
             "debugAssistance" + QString::number(action));
@@ -1491,7 +1491,7 @@ void DebugPane::showAssistance() {
                 openCallQuery();
         });
     }
-    auto *suppress = new navidog::ui::CheckBox("不再提示此例程的能力说明");
+    auto *suppress = new quesail::ui::CheckBox("不再提示此例程的能力说明");
     suppress->setChecked(false);
     layout->addWidget(suppress);
     connect(suppress, &QCheckBox::toggled, this, [this](bool checked) {
@@ -1507,27 +1507,27 @@ void DebugPane::showAssistance() {
 void DebugPane::showGuide() {
     guideSeen_ = true;
     emit changed();
-    auto *dialog = new navidog::ui::Dialog(this);
+    auto *dialog = new quesail::ui::Dialog(this);
     dialog->setAttribute(Qt::WA_DeleteOnClose);
     dialog->setWindowTitle("数据库调试 · 三步引导");
     auto *layout = new QVBoxLayout(dialog);
-    auto *instructions = new QLabel(navidog::supportsSplFileTrace(profile_.driver) ?
+    auto *instructions = new QLabel(quesail::supportsSplFileTrace(profile_.driver) ?
         "① 在测试例程的可执行语句区插入追踪开始，可按需插入变量追踪和结束语句。\n\n"
         "② 核对并保存例程，生成调用 SQL，填入测试参数后执行。\n\n"
         "③ 从数据库服务器取回日志，在此打开、选择和复制。测试结束后移除追踪语句。"
-        : profile_.driver == navidog::DatabaseKind::Trino ?
+        : profile_.driver == quesail::DatabaseKind::Trino ?
         "① 在定义页修改 SQL 函数体并保留原参数类型。\n\n"
         "② 点击“试跑函数草稿”，填写参数后执行。\n\n"
         "③ 查看返回值、错误和耗时。试跑使用当前账号的权限。"
-        : profile_.driver == navidog::DatabaseKind::Redshift && definition_.node.kind == "function" ?
+        : profile_.driver == quesail::DatabaseKind::Redshift && definition_.node.kind == "function" ?
         "① 点击“跟踪例程调用”，并提供明确的参数值。\n\n"
         "② 执行后对照返回值或报错。\n\n"
         "③ 在调用结果的“会话跟踪”页查看 Redshift 返回的查询状态和耗时。"
-        : profile_.driver == navidog::DatabaseKind::Redshift ?
+        : profile_.driver == quesail::DatabaseKind::Redshift ?
         "① 在测试存储过程中插入 RAISE NOTICE 语句并保存。\n\n"
         "② 点击“跟踪例程调用”，填入参数后执行。\n\n"
         "③ 在调用结果的“会话跟踪”页查看状态、耗时和输出的变量。"
-        : navidog::supportsJdbcRoutineTrace(profile_.driver) ?
+        : quesail::supportsJdbcRoutineTrace(profile_.driver) ?
         "① 在测试例程中插入变量输出并保存。\n\n"
         "② 点击“跟踪例程调用”，填入参数后执行。\n\n"
         "③ 在调用结果的“会话跟踪”页查看这次执行记录的输出。"
@@ -1547,7 +1547,7 @@ void DebugPane::showGuide() {
 QJsonObject DebugPane::sessionState() const {
     QJsonArray bps, watches;
     for (const auto &b : breakpoints_)
-        bps << navidog::debugBreakpointJson(b);
+        bps << quesail::debugBreakpointJson(b);
     for (const auto &expression : watches_)
         watches << expression;
     return {
@@ -1565,7 +1565,7 @@ void DebugPane::restoreState(const QJsonObject &state) {
     for (const auto &value : state["breakpoints"].toArray()) {
         if (breakpoints_.size() >= 512)
             break;
-        breakpoints_ << navidog::debugBreakpointFromJson(value.toObject());
+        breakpoints_ << quesail::debugBreakpointFromJson(value.toObject());
     }
     for (const auto &value : state["watches"].toArray()) {
         if (watches_.size() >= 128)
@@ -1591,7 +1591,7 @@ void DebugPane::showEvent(QShowEvent *event) {
 }
 
 QString DebugPane::traceSchema() const {
-    return navidog::isMySqlFamily(profile_.driver)
+    return quesail::isMySqlFamily(profile_.driver)
                ? (definition_.node.database.isEmpty()
                       ? profile_.database
                       : definition_.node.database)

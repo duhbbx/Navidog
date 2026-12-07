@@ -1,13 +1,13 @@
-#include "navidog/iris_sources.hpp"
-#include "navidog/database_sql.hpp"
-#include "navidog/database_tools.hpp"
+#include "quesail/iris_sources.hpp"
+#include "quesail/database_sql.hpp"
+#include "quesail/database_tools.hpp"
 #include "intersystems_atelier.hpp"
 #include <QRegularExpression>
 #include <QJsonArray>
 #include <algorithm>
 #include <stdexcept>
 
-namespace navidog {
+namespace quesail {
 namespace {
 [[noreturn]] void fail(const QString& s){throw std::runtime_error(s.toStdString());}
 QString lit(QString s){if(s.contains(QChar(0)))fail("对象标识无效");return "'"+s.replace("'","''")+"'";}
@@ -299,4 +299,4 @@ QueryResult compileIrisSource(Database& db,const ConnectionProfile& p,const Cata
     const auto values=irisNativeResult(db,request(d,d.creationContext["sourceFormat"].toString()=="iris-query"?IrisSourceAction::CompileQuery:n.kind=="trigger"?IrisSourceAction::CompileTrigger:IrisSourceAction::CompileMethod),c);
     QueryResult r;if(values[3].toString()!="1")r.error=values[5].toString();return r;
 }
-} // namespace navidog
+} // namespace quesail

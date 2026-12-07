@@ -1,12 +1,12 @@
-#include "navidog/sql/compiler/conversion.hpp"
-#include "navidog/sql/compiler/formatter.hpp"
-#include "navidog/sql/compiler/outline.hpp"
-#include "navidog/sql/compiler/script_context.hpp"
+#include "quesail/sql/compiler/conversion.hpp"
+#include "quesail/sql/compiler/formatter.hpp"
+#include "quesail/sql/compiler/outline.hpp"
+#include "quesail/sql/compiler/script_context.hpp"
 #include <algorithm>
 #include <future>
 #include <iostream>
 #include <stdexcept>
-using namespace navidog::sql::compiler;
+using namespace quesail::sql::compiler;
 void require(bool b, const char *msg) {
   if (!b)
     throw std::runtime_error(msg);

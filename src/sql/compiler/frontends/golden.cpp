@@ -1,7 +1,7 @@
 #include "frontends.hpp"
 #include <set>
 
-namespace navidog::sql::compiler {
+namespace quesail::sql::compiler {
 
 bool GoldenDbParser::takeGlobalIndexPrefix(DdlSyntax &ddl) {
   if (!at("GLOBAL") || !(at("INDEX", 1) || (at("UNIQUE", 1) && at("INDEX", 2)))) return false;
@@ -114,4 +114,4 @@ void validateGoldenDistribution(Compilation &c) {
     }
   }
 }
-} // namespace navidog::sql::compiler
+} // namespace quesail::sql::compiler

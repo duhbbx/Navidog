@@ -1,10 +1,10 @@
-#include "navidog/db2_schema_export.hpp"
-#include "navidog/database_tools.hpp"
+#include "quesail/db2_schema_export.hpp"
+#include "quesail/database_tools.hpp"
 
 #include <QFileInfo>
 #include <QTemporaryFile>
 
-namespace navidog {
+namespace quesail {
 QString exportDb2SchemaSql(const ConnectionProfile& profile, const CatalogNode& node, const QString& destination,
                            const TaskContext& task) {
     try {
@@ -22,7 +22,7 @@ QString exportDb2SchemaSql(const ConnectionProfile& profile, const CatalogNode& 
         if (ddl.isEmpty() || ddl.contains(QChar(0))) return "Db2 返回了无效的结构 SQL。";
         if (task.cancel->load()) return "操作已停止。";
 
-        QTemporaryFile temporary(QFileInfo(destination).absolutePath() + "/.navidog-db2-schema-XXXXXX");
+        QTemporaryFile temporary(QFileInfo(destination).absolutePath() + "/.quesail-db2-schema-XXXXXX");
         if (!temporary.open()) return temporary.errorString();
         if (!temporary.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner)) return temporary.errorString();
         const auto script = QString("-- Db2 LUW structure export. Run in the target database using db2 -td@ -vf.\n"

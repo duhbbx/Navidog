@@ -3,7 +3,7 @@
 #include <iterator>
 #include <stdexcept>
 
-namespace navidog::sql::compiler {
+namespace quesail::sql::compiler {
 namespace {
 
 template<class Frontend>
@@ -263,4 +263,4 @@ std::optional<OpenGaussMode> parseOpenGaussMode(std::string_view name) {
   return {};
 }
 
-} // namespace navidog::sql::compiler
+} // namespace quesail::sql::compiler

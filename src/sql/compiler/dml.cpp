@@ -1,10 +1,10 @@
-#include "navidog/sql/compiler/dialect_features.hpp"
+#include "quesail/sql/compiler/dialect_features.hpp"
 #include "parser.hpp"
 #include <algorithm>
 #include <unordered_set>
 #include <utility>
 
-namespace navidog::sql::compiler {
+namespace quesail::sql::compiler {
 bool sqlServerImplicitStatementStart(const Token &token) {
   if (token.kind != TokenKind::Word) return false;
   static const std::unordered_set<std::string> boundaries = {
@@ -1538,4 +1538,4 @@ Statement Parser::deleteStatement() {
   dmlTail(s, s.deleteTargets.empty());
   return s;
 }
-} // namespace navidog::sql::compiler
+} // namespace quesail::sql::compiler

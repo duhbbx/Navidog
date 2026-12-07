@@ -1,4 +1,4 @@
-# Navidog 0.54.93
+# Quesail 0.54.93
 
 - Parse Oracle block-local functions and procedures, including nested bodies, forward declarations, overloads, default arguments, NOCOPY and recursive calls.
 - Complete visible local subprograms and named parameters in PL/SQL expressions and invocations. Keep table, column and function completion inside their SQL statements.

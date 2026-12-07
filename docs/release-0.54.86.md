@@ -1,4 +1,4 @@
-# Navidog 0.54.86
+# Quesail 0.54.86
 
 - PL/pgSQL supports native `RAISE` severities, percent-format arguments, named conditions, SQLSTATE values, and diagnostic fields, including `USING`-only statements. The procedural IR preserves their expressions and scope.
 - `ASSERT` supports a PostgreSQL conditional expression and an optional lazily evaluated message. Round-tripping preserves embedded queries in the condition and message.

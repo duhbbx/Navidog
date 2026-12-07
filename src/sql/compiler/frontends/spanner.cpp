@@ -9,7 +9,7 @@
 #include <map>
 #include <set>
 
-namespace navidog::sql::compiler {
+namespace quesail::sql::compiler {
 namespace {
 constexpr std::int64_t microsecondsPerDay = 86'400'000'000;
 
@@ -1507,4 +1507,4 @@ void validateSpannerDdl(Compilation &c, ModelStatement &query, const TableDefini
   }
 }
 
-} // namespace navidog::sql::compiler
+} // namespace quesail::sql::compiler

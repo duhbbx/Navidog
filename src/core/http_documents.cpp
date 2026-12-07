@@ -1,12 +1,12 @@
-#include "navidog/http_documents.hpp"
-#include "navidog/catalog.hpp"
+#include "quesail/http_documents.hpp"
+#include "quesail/catalog.hpp"
 
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QRegularExpression>
 #include <QUrl>
 
-namespace navidog {
+namespace quesail {
 namespace {
 using K=DatabaseKind;
 [[noreturn]] void fail(const QString& message) { throw std::runtime_error(message.toStdString()); }

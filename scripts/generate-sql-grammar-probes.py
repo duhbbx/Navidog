@@ -25,7 +25,7 @@ def sqlserver_cases():
         seen.add(sql)
         return [dict(dialect='sqlserver',family=family,sql=sql,
             sql_sha256=hashlib.sha256(sql.encode()).hexdigest(),
-            generator='navidog-independent-sqlserver-v1',native_profile=170,
+            generator='quesail-independent-sqlserver-v1',native_profile=170,
             upstream_parser_accepts=None,requires_harness=False)]
 
     values = ['17','NULL','-17','+23',"'audit'",'17+23','ABS(17)',
@@ -88,7 +88,7 @@ def sqlserver_identifier_cases():
                     f'SELECT 17 AS [{word}];',f'SELECT 17 FROM audit_items AS {word};']:
             yield dict(dialect='sqlserver',family='identifier-contexts',sql=sql,
                 sql_sha256=hashlib.sha256(sql.encode()).hexdigest(),
-                generator='navidog-independent-sqlserver-keyword-contexts-v1',
+                generator='quesail-independent-sqlserver-keyword-contexts-v1',
                 source_url=source['source_url'],source_snapshot_sha256=source['source_snapshot_sha256'],
                 upstream_parser_accepts=None,requires_harness=False,native_profile=160)
 
@@ -117,7 +117,7 @@ def postgresql_cases(cache):
             seen.add(sql)
             yield dict(dialect='postgresql',family=family,sql=sql,
                 sql_sha256=hashlib.sha256(sql.encode()).hexdigest(),
-                generator='navidog-independent-postgresql-keywords-v1',
+                generator='quesail-independent-postgresql-keywords-v1',
                 reference_url=source['url'],reference_sha256=source['sha256'],
                 keyword=word,keyword_category=category,keyword_label=label,
                 upstream_parser_accepts=None,requires_harness=False)
@@ -142,7 +142,7 @@ def postgresql_index_cases():
             sql=f'{head} ON audit_items({key});'
             yield dict(dialect='postgresql',family='ddl-indexes',sql=sql,
                 sql_sha256=hashlib.sha256(sql.encode()).hexdigest(),
-                generator='navidog-independent-pg-index-positions-v1',
+                generator='quesail-independent-pg-index-positions-v1',
                 upstream_parser_accepts=None,requires_harness=False)
 
 
@@ -162,7 +162,7 @@ def postgresql_pagination_cases():
             sql = f'SELECT 17 {clause};'
             yield dict(dialect='postgresql',family='pagination',sql=sql,
                 sql_sha256=hashlib.sha256(sql.encode()).hexdigest(),
-                generator='navidog-independent-postgresql-pagination-v1',
+                generator='quesail-independent-postgresql-pagination-v1',
                 upstream_parser_accepts=None,requires_harness=False)
 
 
@@ -180,7 +180,7 @@ def sqlite_pagination_cases():
             sql = f'SELECT 17 {clause};'
             yield dict(dialect='sqlite',family='pagination',sql=sql,
                 sql_sha256=hashlib.sha256(sql.encode()).hexdigest(),
-                generator='navidog-independent-sqlite-pagination-v1',
+                generator='quesail-independent-sqlite-pagination-v1',
                 upstream_parser_accepts=None,requires_harness=False)
 
 
@@ -192,7 +192,7 @@ def sqlite_operator_cases():
         seen.add(sql)
         return [dict(dialect='sqlite',family='operator-matrix',sql=sql,
             sql_sha256=hashlib.sha256(sql.encode()).hexdigest(),
-            generator='navidog-independent-sqlite-operators-v1',
+            generator='quesail-independent-sqlite-operators-v1',
             upstream_parser_accepts=None,requires_harness=False)]
     operators=['=','==','<>','<','<=','+','-','*','/','%','AND','OR',
                'LIKE','GLOB','||','IS','IS NOT','IS DISTINCT FROM']
@@ -221,7 +221,7 @@ def postgresql_operator_cases():
         seen.add(sql)
         return [dict(dialect='postgresql',family='operator-matrix',sql=sql,
             sql_sha256=hashlib.sha256(sql.encode()).hexdigest(),
-            generator='navidog-independent-postgresql-operators-v1',
+            generator='quesail-independent-postgresql-operators-v1',
             upstream_parser_accepts=None,requires_harness=False)]
     operators=['=','<>','<','+','-','*','/','%','AND','OR','LIKE','ILIKE','||']
     for a,b,c in [('17','23','29'),('TRUE','FALSE','TRUE'),('NULL','NULL','NULL'),("'a'","'b'","'c'")]:
@@ -259,7 +259,7 @@ def mysql_family_cases(dialect,families):
         return [dict(dialect=dialect,family=family,sql=sql,
             sql_sha256=hashlib.sha256(sql.encode()).hexdigest(),
             case_sha256=hashlib.sha256((sql+'\0'+mode).encode()).hexdigest(),
-            generator='navidog-independent-mysql-family-v1',mysql_sql_mode=mode,
+            generator='quesail-independent-mysql-family-v1',mysql_sql_mode=mode,
             round_trip_compare=True,upstream_parser_accepts=None,requires_harness=False)]
     if 'ddl-types' in families:
         for base in ['TINYINT','SMALLINT','MEDIUMINT','MIDDLEINT','INT','INT1','INT2','INT3','INT4','INT8','INTEGER','BIGINT',

@@ -1,6 +1,6 @@
 #pragma once
 
-#include "navidog/query_service.hpp"
+#include "quesail/query_service.hpp"
 #include "workspace_pane.hpp"
 
 #include <QColor>
@@ -14,12 +14,12 @@ class QLabel;
 class QPlainTextEdit;
 class ResultModel;
 class RedisConsoleInput;
-namespace navidog::ui { class Button; class NumberInput; class Select; class TextInput; }
+namespace quesail::ui { class Button; class NumberInput; class Select; class TextInput; }
 
 class RedisWorkspaceTools final : public QTabWidget {
 public:
-    using Resolve = std::function<std::optional<navidog::ConnectionProfile>()>;
-    RedisWorkspaceTools(QWidget *details, const navidog::ConnectionProfile &, navidog::QueryService &,
+    using Resolve = std::function<std::optional<quesail::ConnectionProfile>()>;
+    RedisWorkspaceTools(QWidget *details, const quesail::ConnectionProfile &, quesail::QueryService &,
                         Resolve, std::function<void(QVector<QByteArray>)> openConsole, QWidget *parent);
     ~RedisWorkspaceTools() override;
 
@@ -31,14 +31,14 @@ public:
     void disconnectSessions();
 
 private:
-    using Operation = navidog::RedisOperation;
-    using Request = navidog::RedisOperationRequest;
+    using Operation = quesail::RedisOperation;
+    using Request = quesail::RedisOperationRequest;
     enum Lane { Console, PubSub, SlowLog, LaneCount };
 
     bool submit(Lane, const QString & = {}, std::optional<Request> = {});
-    bool submitResolved(Lane, navidog::ConnectionProfile, const QString &, std::optional<Request>, bool confirmedFlush = false);
-    void completed(const navidog::QueryOutcome &);
-    void createConsole(const navidog::ConnectionProfile &, std::function<void(QVector<QByteArray>)>);
+    bool submitResolved(Lane, quesail::ConnectionProfile, const QString &, std::optional<Request>, bool confirmedFlush = false);
+    void completed(const quesail::QueryOutcome &);
+    void createConsole(const quesail::ConnectionProfile &, std::function<void(QVector<QByteArray>)>);
     void sendConsole();
     void executeCommands(const QString &);
     void appendConsole(const QString &, const QColor & = {});
@@ -48,7 +48,7 @@ private:
     void updatePubSubControls();
     void createSlowLog();
 
-    QPointer<navidog::QueryService> service_;
+    QPointer<quesail::QueryService> service_;
     const Resolve resolve_;
     const QString profileId_, database_;
     const bool readOnly_;
@@ -59,19 +59,19 @@ private:
     RedisConsoleInput *input_;
     QPlainTextEdit *console_;
     QTabWidget *outputTabs_;
-    navidog::ui::Select *consoleResults_;
+    quesail::ui::Select *consoleResults_;
     ResultModel *consoleResultModel_;
     QLabel *consoleResultStatus_;
-    navidog::ui::NumberInput *consoleLimit_;
-    navidog::ui::Button *consoleReplay_;
-    QVector<navidog::QueryResult> resultPages_;
+    quesail::ui::NumberInput *consoleLimit_;
+    quesail::ui::Button *consoleReplay_;
+    QVector<quesail::QueryResult> resultPages_;
     QString replayCommand_;
     QLabel *pubStatus_, *slowStatus_;
-    navidog::ui::Button *consoleRun_, *consoleStop_, *pubConnect_, *subscribe_, *subscribePattern_, *publish_, *slowRun_;
-    navidog::ui::TextInput *channel_, *pattern_, *publishChannel_, *message_;
-    navidog::ui::NumberInput *slowCount_;
+    quesail::ui::Button *consoleRun_, *consoleStop_, *pubConnect_, *subscribe_, *subscribePattern_, *publish_, *slowRun_;
+    quesail::ui::TextInput *channel_, *pattern_, *publishChannel_, *message_;
+    quesail::ui::NumberInput *slowCount_;
     ResultModel *messages_, *slowLog_;
-    navidog::QueryResult messageBuffer_;
+    quesail::QueryResult messageBuffer_;
     QTimer pubTimer_;
     std::optional<Request> queuedPubSub_;
     Operation currentPubOp_ = Operation::PubSubRead;
@@ -80,7 +80,7 @@ private:
 
 class RedisConsolePane final : public WorkspacePane {
 public:
-    RedisConsolePane(const navidog::ConnectionProfile &, navidog::QueryService &,
+    RedisConsolePane(const quesail::ConnectionProfile &, quesail::QueryService &,
                      RedisWorkspaceTools::Resolve, QWidget *parent);
     QJsonObject sessionState() const override;
     void focusCommand();

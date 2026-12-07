@@ -1,4 +1,4 @@
-# Navidog 0.57.46
+# Quesail 0.57.46
 
 - PolarDB-X Enterprise supports native database and table browsing, distributed transactional data editing, and cached result editing with physical topology verification.
 - Materialized views expose their defining queries and support creation, manual refresh, scheduled refresh controls, and deletion.

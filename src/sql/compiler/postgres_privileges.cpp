@@ -5,7 +5,7 @@
 #include <map>
 #include <set>
 
-namespace navidog::sql::compiler {
+namespace quesail::sql::compiler {
 namespace {
 using Privilege = PgPrivilege;
 using Object = PgPrivilegeObject;
@@ -409,4 +409,4 @@ void validatePostgresPrivilege(Compilation &compilation, const ModelStatement &s
             "unknown column in privilege target " + target.name.back() + ": " + column);
   }
 }
-} // namespace navidog::sql::compiler
+} // namespace quesail::sql::compiler

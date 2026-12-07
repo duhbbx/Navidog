@@ -4,7 +4,7 @@
 #include <unordered_map>
 #include <unordered_set>
 
-namespace navidog::sql::compiler {
+namespace quesail::sql::compiler {
 namespace {
 CqlIndexImplementation indexImplementation(std::string_view name) {
   if (name == "legacy_local_table") return CqlIndexImplementation::LocalTable;
@@ -209,4 +209,4 @@ void validateCqlIndex(Compilation &c, const ModelStatement &query, const TableDe
     }
   }
 }
-} // namespace navidog::sql::compiler
+} // namespace quesail::sql::compiler

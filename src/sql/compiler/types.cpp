@@ -8,7 +8,7 @@
 #include <set>
 #include <stdexcept>
 
-namespace navidog::sql::compiler {
+namespace quesail::sql::compiler {
 namespace {
 std::string upper(std::string value) {
   for(auto &c:value)if(c>='a' && c<='z')c-=32;
@@ -1587,4 +1587,4 @@ std::optional<SqlType> catalogTypeFromText(DialectProfile profile, std::string t
   }catch(const ParseFailure &){return {};}catch(const CompilationAborted &){return {};}
 
 }
-} // namespace navidog::sql::compiler
+} // namespace quesail::sql::compiler

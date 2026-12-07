@@ -1,12 +1,12 @@
-#include "navidog/informix.hpp"
-#include "navidog/bigquery.hpp"
-#include "navidog/vendor_routines.hpp"
-#include "navidog/query_context.hpp"
-#include "navidog/database_tools.hpp"
-#include "navidog/package_members.hpp"
-#include "navidog/database_sql.hpp"
-#include "navidog/snowflake_catalog.hpp"
-#include "navidog/spanner.hpp"
+#include "quesail/informix.hpp"
+#include "quesail/bigquery.hpp"
+#include "quesail/vendor_routines.hpp"
+#include "quesail/query_context.hpp"
+#include "quesail/database_tools.hpp"
+#include "quesail/package_members.hpp"
+#include "quesail/database_sql.hpp"
+#include "quesail/snowflake_catalog.hpp"
+#include "quesail/spanner.hpp"
 #include <QJsonArray>
 #include <QHash>
 #include <QMap>
@@ -14,7 +14,7 @@
 #include <QRegularExpression>
 #include <stdexcept>
 
-namespace navidog {
+namespace quesail {
 namespace {
 using K=DatabaseKind;
 [[noreturn]] void fail(const QString& s){throw std::runtime_error(s.toStdString());}
@@ -549,7 +549,7 @@ QString trinoInlineRoutineSql(const SourceDefinition& definition, bool validate)
         if (tokens.word(i,"LANGUAGE") && !tokens.word(i+1,"SQL"))
             fail("仅 SQL 函数支持内联试跑。");
     }
-    const QString testName="navidog_preview_function";
+    const QString testName="quesail_preview_function";
     if (!validate) {
         for (int i=0;i<tokens.values.size();++i) {
             const auto token=tokens.text(i);
@@ -788,4 +788,4 @@ SourceDesignResult applyVendorRoutine(const ConnectionProfile& p,const SourceDef
     }
     return out;
 }
-} // namespace navidog
+} // namespace quesail

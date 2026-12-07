@@ -17,7 +17,7 @@
 
 #include <algorithm>
 
-namespace navidog::ui {
+namespace quesail::ui {
 namespace {
 using Icon = QuickActionIcon;
 

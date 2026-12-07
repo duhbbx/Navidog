@@ -4,7 +4,7 @@
 #include <map>
 #include <set>
 
-namespace navidog::sql::compiler {
+namespace quesail::sql::compiler {
 bool TdSqlParser::customTableOption(DdlSyntax &ddl) {
   if (ddl.object != ObjectKind::Table || !eat("SHARDKEY")) return false;
   if (ddl.sharding) fail("duplicate TDSQL SHARDKEY clause");
@@ -418,4 +418,4 @@ void validateShardLayouts(Compilation &c) {
     }
   }
 }
-} // namespace navidog::sql::compiler
+} // namespace quesail::sql::compiler

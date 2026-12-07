@@ -5,7 +5,7 @@
 #include "report_export.hpp"
 #include "export_paths.hpp"
 #include "task_center.hpp"
-#include "navidog/local_store.hpp"
+#include "quesail/local_store.hpp"
 
 #include <QButtonGroup>
 #include <QFileDialog>
@@ -28,7 +28,7 @@
 #include <algorithm>
 #include <array>
 
-namespace navidog::ui {
+namespace quesail::ui {
 namespace {
 using K = DatabaseKind;
 using Resolve = std::function<std::optional<ConnectionProfile>(const QString&, const CatalogNode&)>;
@@ -1044,7 +1044,7 @@ private:
         exportPreview_->setOpenExternalLinks(false);
         layout->addWidget(exportPreview_,1);
         auto* buttons = new QHBoxLayout;
-        navidog::ui::compactToolbarRow(buttons, 0, 0, 0);
+        quesail::ui::compactToolbarRow(buttons, 0, 0, 0);
         buttons->addStretch();
         const auto add = [&](const QString& label,const QString& name,const QString& filter,
                              std::optional<ReportDocumentFormat> format) {
@@ -1209,7 +1209,7 @@ private:
             captureBeforeSave();
             LocalStore store(storePath_);
             auto saved = presets(store);
-            if (saved.contains(name) && navidog::ui::MessageDialog::question(this,"覆盖配置","已存在同名方案，是否覆盖？",
+            if (saved.contains(name) && quesail::ui::MessageDialog::question(this,"覆盖配置","已存在同名方案，是否覆盖？",
                 QMessageBox::Yes|QMessageBox::Cancel,QMessageBox::Cancel) != QMessageBox::Yes) return;
             auto config = dictionaryConfigurationJson(config_);
             store.transaction([&] {

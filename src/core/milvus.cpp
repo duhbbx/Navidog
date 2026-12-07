@@ -6,7 +6,7 @@
 #include <algorithm>
 #include <cmath>
 
-namespace navidog::vector_service {
+namespace quesail::vector_service {
 namespace {
 
 using native::fail;
@@ -419,7 +419,7 @@ QVector<VectorServiceTemplate> milvusTemplates(const CatalogNode& node) {
 }
 
 
-namespace navidog {
+namespace quesail {
 namespace {
 
 QJsonValue milvusPrimaryValue(const CatalogNode& node,const MilvusRecordSchema& schema) {
@@ -504,8 +504,8 @@ QJsonObject milvusRecordChange(const CatalogNode& node,const MilvusRecordSchema&
     command["confirm"]=vector_service::confirmation(command);
     const auto key=milvusPrimaryValue(node,schema);
     if (remove) {
-        command["filter"]=schema.primaryKey+" == {navidog_record_id}";
-        command["exprParams"]=QJsonObject{{"navidog_record_id",key}};
+        command["filter"]=schema.primaryKey+" == {quesail_record_id}";
+        command["exprParams"]=QJsonObject{{"quesail_record_id",key}};
     } else {
         if (schema.autoId) native::fail("当前 Milvus 结果编辑仅支持手动主键集合。");
         if (schema.partitionKey) native::fail("自动分区键集合仅支持从结果行删除。");

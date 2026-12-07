@@ -1,7 +1,7 @@
 #include "derby_objects.hpp"
-#include "navidog/database_tools.hpp"
-#include "navidog/data_edit.hpp"
-#include "navidog/source_design.hpp"
+#include "quesail/database_tools.hpp"
+#include "quesail/data_edit.hpp"
+#include "quesail/source_design.hpp"
 #include <QSaveFile>
 #include "jdbc_catalog.hpp"
 #include "table_design_internal.hpp"
@@ -11,7 +11,7 @@
 #include <QVersionNumber>
 #include <algorithm>
 
-namespace navidog {
+namespace quesail {
 namespace {
 using design::fail;
 constexpr auto kind=DatabaseKind::Derby;

@@ -1,9 +1,9 @@
-#include "navidog/redshift_routines.hpp"
-#include "navidog/redshift_catalog.hpp"
-#include "navidog/query_context.hpp"
-#include "navidog/database_tools.hpp"
-#include "navidog/jdbc_routine_call.hpp"
-#include "navidog/sql.hpp"
+#include "quesail/redshift_routines.hpp"
+#include "quesail/redshift_catalog.hpp"
+#include "quesail/query_context.hpp"
+#include "quesail/database_tools.hpp"
+#include "quesail/jdbc_routine_call.hpp"
+#include "quesail/sql.hpp"
 #include <QMap>
 #include <QRegularExpression>
 #include <QSet>
@@ -12,7 +12,7 @@
 #include <QUuid>
 #include <algorithm>
 #include <stdexcept>
-namespace navidog {
+namespace quesail {
 namespace {
 [[noreturn]] void fail(const QString& s){throw std::runtime_error(s.toStdString());}
 QString lit(QString s){if(s.contains(QChar(0)))fail("标识符无效");return "'"+s.replace("'","''")+"'";}
@@ -58,7 +58,7 @@ QString argumentPositions() {
            "UNION ALL SELECT 8 UNION ALL SELECT 9), positions(i) AS "
            "(SELECT a.n+10*b.n+1 FROM d a CROSS JOIN d b) ";
 }
-QString dollarBody(const QString& body){QString tag="$navidog$";for(int i=0;body.contains(tag);++i)tag="$navidog_"+QString::number(i)+"$";return tag+"\n"+body+"\n"+tag;}
+QString dollarBody(const QString& body){QString tag="$quesail$";for(int i=0;body.contains(tag);++i)tag="$quesail_"+QString::number(i)+"$";return tag+"\n"+body+"\n"+tag;}
 void addArg(SourceDefinition& d,QString name,QString mode,QString type){auto n=d.node;n.kind="parameter";n.name=name;n.detail=mode+" "+type;n.expandable=false;d.parameters<<n;}
 }
 QString redshiftRoutineTemplate(const ConnectionProfile&,const CatalogNode& n){

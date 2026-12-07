@@ -1,4 +1,4 @@
-# Navidog 0.54.63
+# Quesail 0.54.63
 
 ## PostgreSQL row-level security configuration
 

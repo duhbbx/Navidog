@@ -1,6 +1,6 @@
 #include <QSettings>
 #include "export_paths.hpp"
-#include "navidog/operation_timing.hpp"
+#include "quesail/operation_timing.hpp"
 #include "sql_formatting.hpp"
 #include "application_settings.hpp"
 #include "components.hpp"
@@ -28,22 +28,22 @@
 #include <QStackedWidget>
 #include <QTextCursor>
 #include <QTextDocument>
-#include "navidog/sql/compiler/worker_stack.hpp"
+#include "quesail/sql/compiler/worker_stack.hpp"
 #include <QThreadPool>
 #include <QTimer>
 #include <atomic>
 #include <chrono>
 #include <memory>
-Q_DECLARE_METATYPE(navidog::sql::compiler::FormatResult)
+Q_DECLARE_METATYPE(quesail::sql::compiler::FormatResult)
 namespace {
-namespace sc = navidog::sql::compiler;
-constexpr auto previewFormattingPath = "navidogSqlPreviewFormattingPath";
+namespace sc = quesail::sql::compiler;
+constexpr auto previewFormattingPath = "quesailSqlPreviewFormattingPath";
 QSemaphore formatSlots(4);
 QThreadPool &pool() {
   static QThreadPool p;
   static const bool init = [] {
     p.setMaxThreadCount(2);
-    p.setStackSize(navidog::sql::compiler::workerStackBytes);
+    p.setStackSize(quesail::sql::compiler::workerStackBytes);
     p.setExpiryTimeout(10000);
     return true;
   }();
@@ -81,7 +81,7 @@ public:
   std::shared_ptr<std::atomic_bool> cancel =
       std::make_shared<std::atomic_bool>(false);
   void run() override {
-    const navidog::OperationTimer timing(navidog::TimedOperation::SqlFormat);
+    const quesail::OperationTimer timing(quesail::TimedOperation::SqlFormat);
     sc::FormatResult result;
     try {
       auto options = sc::FormatOptions{};
@@ -219,19 +219,19 @@ bool SqlReadOnlyView::canFormat() const {
 }
 
 QWidget *SqlReadOnlyView::withActions(bool showCopy) {
-  using Icon = navidog::ui::QuickActionIcon;
+  using Icon = quesail::ui::QuickActionIcon;
   auto *panel = new QWidget(parentWidget());
   auto *layout = new QVBoxLayout(panel);
   layout->setContentsMargins(0, 0, 0, 0);
   layout->setSpacing(0);
   auto *toolbar = new QHBoxLayout;
-  navidog::ui::compactToolbarRow(toolbar);
-  auto *format = new navidog::ui::Button("格式化 SQL", "formatSqlPreview", Icon::Format);
+  quesail::ui::compactToolbarRow(toolbar);
+  auto *format = new quesail::ui::Button("格式化 SQL", "formatSqlPreview", Icon::Format);
   format->setToolTip("按当前方言和格式设置重新排版预览");
   toolbar->addWidget(format);
   connect(format, &QToolButton::clicked, this, &SqlReadOnlyView::formatSql);
   if (showCopy) {
-    auto *copy = new navidog::ui::Button("复制 SQL", "copySqlPreview", Icon::Copy);
+    auto *copy = new quesail::ui::Button("复制 SQL", "copySqlPreview", Icon::Copy);
     toolbar->addWidget(copy);
     connect(copy, &QToolButton::clicked, this, &SqlReadOnlyView::copySql);
     connect(this, &QPlainTextEdit::textChanged, copy,
@@ -261,11 +261,11 @@ void SqlReadOnlyView::copySql() {
 
 void SqlReadOnlyView::contextMenuEvent(QContextMenuEvent *event) {
   std::unique_ptr<QMenu> menu(createStandardContextMenu());
-  navidog::ui::setTextMenuIcons(*menu);
+  quesail::ui::setTextMenuIcons(*menu);
   addFoldActions(*menu, *event);
   menu->addSeparator();
-  auto *format = navidog::ui::addIconAction(*menu, navidog::ui::QuickActionIcon::Format, "格式化 SQL", this, &SqlReadOnlyView::formatSql);
-  auto *copy = navidog::ui::addIconAction(*menu, navidog::ui::QuickActionIcon::Copy, "复制全部 SQL", this, &SqlReadOnlyView::copySql);
+  auto *format = quesail::ui::addIconAction(*menu, quesail::ui::QuickActionIcon::Format, "格式化 SQL", this, &SqlReadOnlyView::formatSql);
+  auto *copy = quesail::ui::addIconAction(*menu, quesail::ui::QuickActionIcon::Copy, "复制全部 SQL", this, &SqlReadOnlyView::copySql);
   format->setEnabled(canFormat());
   copy->setEnabled(!document()->isEmpty());
   menu->exec(event->globalPos());
@@ -426,20 +426,20 @@ bool editApplicationSettings(QWidget *parent, const QString &globalConfig,
                              sc::Dialect dialect, const QString &sample,
                              int category) {
   registerResult();
-  navidog::ui::Dialog dialog(parent);
+  quesail::ui::Dialog dialog(parent);
   dialog.setWindowTitle("设置");
   dialog.setObjectName("applicationSettings");
-  navidog::ui::applyPreferencesTheme(dialog);
+  quesail::ui::applyPreferencesTheme(dialog);
   dialog.setMinimumSize(780, 525);
   dialog.resize(1080, 700);
-  using Icon = navidog::ui::QuickActionIcon;
-  using navidog::ui::PreferenceForm;
-  using navidog::ui::PreferenceSwitch;
+  using Icon = quesail::ui::QuickActionIcon;
+  using quesail::ui::PreferenceForm;
+  using quesail::ui::PreferenceSwitch;
   ApplicationSettings settings;
   try {
     settings = loadApplicationSettings(globalConfig);
   } catch (const std::exception &e) {
-    navidog::ui::MessageDialog::warning(parent, "无法读取设置", QString::fromUtf8(e.what()));
+    quesail::ui::MessageDialog::warning(parent, "无法读取设置", QString::fromUtf8(e.what()));
     return false;
   }
   auto *root = new QVBoxLayout(&dialog);
@@ -454,7 +454,7 @@ bool editApplicationSettings(QWidget *parent, const QString &globalConfig,
   sidebar->setFixedWidth(174);
   auto *side = new QVBoxLayout(sidebar);
   side->setContentsMargins(11, 16, 11, 12);
-  auto *categories = new navidog::ui::CategoryList;
+  auto *categories = new quesail::ui::CategoryList;
   categories->setObjectName("settingsCategories");
   categories->setStyleSheet({});
   categories->setAccessibleName("设置分类");
@@ -465,7 +465,7 @@ bool editApplicationSettings(QWidget *parent, const QString &globalConfig,
       {"SQL 执行安全", Icon::Protection}, {"SSH", Icon::Terminal}, {"数据库命令行", Icon::Terminal},
       {"对象导航", Icon::Folder}};
   for (const auto& [title, icon] : sections)
-    categories->addItem(new QListWidgetItem(navidog::ui::quickActionIcon(icon, false), title));
+    categories->addItem(new QListWidgetItem(quesail::ui::quickActionIcon(icon, false), title));
   side->addWidget(categories);
   body->addWidget(sidebar);
 
@@ -478,14 +478,14 @@ bool editApplicationSettings(QWidget *parent, const QString &globalConfig,
   auto *header = new QHBoxLayout;
   auto *pageTitle = new QLabel;
   pageTitle->setObjectName("settingsPageTitle");
-  auto *search = new navidog::ui::TextInput;
+  auto *search = new quesail::ui::TextInput;
   search->setObjectName("settingsSearch");
   search->setAccessibleName("搜索设置");
   search->setPlaceholderText("搜索设置");
   search->setClearButtonEnabled(true);
   search->setMinimumWidth(220);
   search->setMaximumWidth(330);
-  search->addAction(navidog::ui::quickActionIcon(Icon::Search, false), QLineEdit::LeadingPosition);
+  search->addAction(quesail::ui::quickActionIcon(Icon::Search, false), QLineEdit::LeadingPosition);
   header->addWidget(pageTitle);
   header->addStretch();
   header->addWidget(search);
@@ -510,7 +510,7 @@ bool editApplicationSettings(QWidget *parent, const QString &globalConfig,
     auto *page = new QWidget;
     page->setObjectName("settingsPage");
     auto *form = new PreferenceForm(page);
-    settingsPages->addWidget(navidog::ui::preferenceScroll(page));
+    settingsPages->addWidget(quesail::ui::preferenceScroll(page));
     return form;
   };
   auto *general = formPage();
@@ -538,14 +538,14 @@ bool editApplicationSettings(QWidget *parent, const QString &globalConfig,
   QObject::connect(foldTabs, &QAbstractButton::toggled, editedTabs, &QWidget::setEnabled);
   auto* hoverClose = tabSwitch("悬停时显示非当前标签页的关闭按钮", "settingsHoverCloseWorkspaceTabs", settings.workspaceTabs.hoverClose);
   using Insertion = WorkspaceTabSettings::Insertion;
-  auto* insertion = new navidog::ui::Select;
+  auto* insertion = new quesail::ui::Select;
   insertion->setObjectName("settingsWorkspaceTabInsertion");
   insertion->addItem("放在末尾", int(Insertion::End));
   insertion->addItem("放在当前标签页右侧", int(Insertion::AfterCurrent));
   insertion->addItem("放在首位（固定标签页之后）", int(Insertion::Start));
   insertion->setCurrentIndex(insertion->findData(int(settings.workspaceTabs.insertion)));
   general->addRow("新标签页位置", insertion);
-  auto* newButtonPosition = new navidog::ui::Select;
+  auto* newButtonPosition = new quesail::ui::Select;
   newButtonPosition->setObjectName("settingsWorkspaceNewTabButtonPosition");
   newButtonPosition->addItems({"右侧", "左侧"});
   newButtonPosition->setCurrentIndex(settings.workspaceTabs.newButtonOnLeft ? 1 : 0);
@@ -553,11 +553,11 @@ bool editApplicationSettings(QWidget *parent, const QString &globalConfig,
   auto *directoryRow = new QWidget;
   auto *directoryLayout = new QHBoxLayout(directoryRow);
   directoryLayout->setContentsMargins(0, 0, 0, 0);
-  auto *exportDirectory = new navidog::ui::TextInput(settings.exportDirectory);
+  auto *exportDirectory = new quesail::ui::TextInput(settings.exportDirectory);
   exportDirectory->setObjectName("settingsExportDirectory");
-  exportDirectory->setPlaceholderText(QDir::toNativeSeparators(navidog::ui::systemDownloadDirectory()));
-  auto *chooseDirectory = new navidog::ui::PushButton("选择");
-  auto *resetDirectory = new navidog::ui::PushButton("使用系统默认");
+  exportDirectory->setPlaceholderText(QDir::toNativeSeparators(quesail::ui::systemDownloadDirectory()));
+  auto *chooseDirectory = new quesail::ui::PushButton("选择");
+  auto *resetDirectory = new quesail::ui::PushButton("使用系统默认");
   resetDirectory->setObjectName("settingsResetExportDirectory");
   directoryLayout->addWidget(exportDirectory, 1);
   directoryLayout->addWidget(chooseDirectory);
@@ -568,14 +568,14 @@ bool editApplicationSettings(QWidget *parent, const QString &globalConfig,
   QObject::connect(chooseDirectory, &QPushButton::clicked, &dialog, [&, exportDirectory] {
     const auto current = exportDirectory->text().trimmed();
     const auto chosen = QFileDialog::getExistingDirectory(&dialog, "选择默认保存目录",
-        QFileInfo(current).isDir() ? current : navidog::ui::systemDownloadDirectory());
+        QFileInfo(current).isDir() ? current : quesail::ui::systemDownloadDirectory());
     if (!chosen.isEmpty())
       exportDirectory->setText(QDir::toNativeSeparators(chosen));
   });
   QObject::connect(resetDirectory, &QPushButton::clicked, exportDirectory, &QLineEdit::clear);
   auto *editor = formPage();
   editor->section("字体与排版");
-  auto *family = new navidog::ui::Select;
+  auto *family = new quesail::ui::Select;
   family->setObjectName("settingsEditorFontFamily");
   family->setAccessibleName("SQL 字体");
   family->addItem("使用默认等宽字体", QString{});
@@ -593,12 +593,12 @@ bool editApplicationSettings(QWidget *parent, const QString &globalConfig,
   }
   family->setCurrentIndex(selectedFamily);
   editor->addRow("SQL 字体", family);
-  auto *font = new navidog::ui::NumberInput;
+  auto *font = new quesail::ui::NumberInput;
   font->setObjectName("settingsEditorFontSize");
   font->setRange(8, 24);
   font->setValue(settings.editorFontSize);
   editor->addRow("SQL 字号（pt）", font);
-  auto *indent = new navidog::ui::NumberInput;
+  auto *indent = new quesail::ui::NumberInput;
   indent->setObjectName("settingsEditorIndentWidth");
   indent->setRange(1, 8);
   indent->setValue(settings.editorIndentWidth);
@@ -611,7 +611,7 @@ bool editApplicationSettings(QWidget *parent, const QString &globalConfig,
   completion->setObjectName("settingsEditorCompletion");
   completion->setChecked(settings.editorCompletion);
 
-  auto *prefix = new navidog::ui::NumberInput;
+  auto *prefix = new quesail::ui::NumberInput;
   prefix->setObjectName("settingsCompletionMinPrefix");
   prefix->setRange(1, 4);
   prefix->setValue(settings.completionMinPrefix);
@@ -635,25 +635,25 @@ bool editApplicationSettings(QWidget *parent, const QString &globalConfig,
   editor->addRow(completion, "按 Ctrl+Space 可手动触发。");
   editor->addRow("自动补全的最短前缀", prefix);
   editor->section("数据库调试");
-  auto *debugKeymap = new navidog::ui::Select;
+  auto *debugKeymap = new quesail::ui::Select;
   debugKeymap->setObjectName("settingsDebugKeymap");
   debugKeymap->addItems({"VS Code（F5 / F10 / F11）", "传统 IDE（F9 / F8 / F7）"});
   debugKeymap->setCurrentIndex(QSettings().value("debugger/keymap",0).toInt()==1?1:0);
   editor->addRow("数据库调试快捷键",debugKeymap);
-  auto *replayDebugGuide = new navidog::ui::PushButton("下次打开调试时重播三步引导");
+  auto *replayDebugGuide = new quesail::ui::PushButton("下次打开调试时重播三步引导");
   replayDebugGuide->setObjectName("settingsReplayDebugGuide");
   editor->addRow("调试引导", replayDebugGuide);
   bool replayGuide=false;
   QObject::connect(replayDebugGuide,&QPushButton::clicked,&dialog,[&]{replayGuide=true;replayDebugGuide->setText("将在下次打开调试时显示");});
   auto *query = formPage();
   query->section("新查询默认值");
-  auto *rowLimit = new navidog::ui::Select;
+  auto *rowLimit = new quesail::ui::Select;
   rowLimit->setObjectName("settingsQueryRowLimit");
   for (int n : {1000, 5000, 10000})
     rowLimit->addItem(QString::number(n) + " 行", n);
   rowLimit->setCurrentIndex(rowLimit->findData(settings.queryRowLimit));
   query->addRow("新查询默认缓存行数", rowLimit);
-  auto *resultLayout = new navidog::ui::Select;
+  auto *resultLayout = new quesail::ui::Select;
   resultLayout->setObjectName("settingsResultLayout");
   resultLayout->addItems({"结果在下方", "结果在右侧"});
   resultLayout->setCurrentIndex(settings.resultsBeside ? 1 : 0);
@@ -674,7 +674,7 @@ bool editApplicationSettings(QWidget *parent, const QString &globalConfig,
   cost->section("规划预算");
   auto numberSetting = [&](const QString &label, const QString &key, int min,
                            int max, int value) {
-    auto *input = new navidog::ui::NumberInput;
+    auto *input = new quesail::ui::NumberInput;
     input->setObjectName(key);
     input->setRange(min, max);
     input->setValue(value);
@@ -698,7 +698,7 @@ bool editApplicationSettings(QWidget *parent, const QString &globalConfig,
   cost->section("成本权重");
   auto weightSetting = [&](const QString &label, const QString &key,
                            double value) {
-    auto *input = new navidog::ui::DecimalInput;
+    auto *input = new quesail::ui::DecimalInput;
     input->setObjectName(key);
     input->setRange(0, 1000000);
     input->setDecimals(6);
@@ -748,7 +748,7 @@ bool editApplicationSettings(QWidget *parent, const QString &globalConfig,
   };
   const auto safetyNumber = [&](const QString &label, const char* name, int value,
                                 int minimum, int maximum, const QString &suffix) {
-    auto *input = new navidog::ui::NumberInput;
+    auto *input = new quesail::ui::NumberInput;
     input->setObjectName(name);
     input->setRange(minimum, maximum);
     input->setValue(value);
@@ -787,7 +787,7 @@ bool editApplicationSettings(QWidget *parent, const QString &globalConfig,
   auto *ssh = formPage();
   ssh->section("SSH 会话默认值");
   const auto sshNumber = [&](const QString &label, const char *name, int value, int minimum, int maximum) {
-    auto *input = new navidog::ui::NumberInput;
+    auto *input = new quesail::ui::NumberInput;
     input->setObjectName(name);
     input->setRange(minimum, maximum);
     input->setValue(value);
@@ -808,7 +808,7 @@ bool editApplicationSettings(QWidget *parent, const QString &globalConfig,
   sshNote->setWordWrap(true);
   ssh->addNote(sshNote);
   ssh->section("终端光标");
-  auto *sshCursor = new navidog::ui::Select;
+  auto *sshCursor = new quesail::ui::Select;
   sshCursor->setObjectName("settingsSshCursorStyle");
   sshCursor->addItem("跟随远端", int(SshCursorStyle::Remote));
   sshCursor->addItem("方块 (Block)", int(SshCursorStyle::Block));
@@ -825,7 +825,7 @@ bool editApplicationSettings(QWidget *parent, const QString &globalConfig,
   using Console = DatabaseConsoleSettings;
   const auto consoleNumber = [&](const QString &label, const char *name, int value,
                                  int minimum, int maximum, const QString &suffix) {
-    auto *input = new navidog::ui::NumberInput;
+    auto *input = new quesail::ui::NumberInput;
     input->setObjectName(name);
     input->setRange(minimum, maximum);
     input->setValue(value);
@@ -873,13 +873,13 @@ bool editApplicationSettings(QWidget *parent, const QString &globalConfig,
   auto *showComments = navigationSwitch("显示对象注释", "settingsNavigationShowComments",
                                           navigationSettings.showComments);
 
-  auto *split = new navidog::ui::PreferencePreviewSplit;
+  auto *split = new quesail::ui::PreferencePreviewSplit;
   auto *formatOptions = new QWidget;
   auto *optionsLayout = new QVBoxLayout(formatOptions);
   optionsLayout->setContentsMargins(0, 0, 0, 0);
   optionsLayout->setSpacing(9);
   auto *top = new QHBoxLayout;
-  auto *preset = new navidog::ui::Select;
+  auto *preset = new quesail::ui::Select;
   preset->addItem("易读", "Readable");
   preset->addItem("紧凑", "Compact");
   preset->addItem("展开", "Expanded");
@@ -887,7 +887,7 @@ bool editApplicationSettings(QWidget *parent, const QString &globalConfig,
   preset->setAccessibleName("格式预设");
   top->addWidget(new QLabel("格式预设"));
   top->addWidget(preset);
-  auto *reset = new navidog::ui::Button("应用预设", "applyFormatPreset", Icon::Check);
+  auto *reset = new quesail::ui::Button("应用预设", "applyFormatPreset", Icon::Check);
   top->addWidget(reset);
   top->addStretch();
   optionsLayout->addLayout(top);
@@ -902,7 +902,7 @@ bool editApplicationSettings(QWidget *parent, const QString &globalConfig,
     auto *page = new QWidget;
     page->setObjectName("settingsPage");
     forms.append(new PreferenceForm(page));
-    pages->addTab(navidog::ui::preferenceScroll(page), title);
+    pages->addTab(quesail::ui::preferenceScroll(page), title);
   }
   auto *previewCard = new QFrame;
   previewCard->setObjectName("settingsPreviewCard");
@@ -912,7 +912,7 @@ bool editApplicationSettings(QWidget *parent, const QString &globalConfig,
   auto *previewHeader = new QHBoxLayout;
   auto *previewTitle = new QLabel("SQL 预览");
   previewTitle->setObjectName("preferenceSection");
-  auto *previewSource = new navidog::ui::Select;
+  auto *previewSource = new quesail::ui::Select;
   previewSource->setObjectName("formatPreviewSource");
   previewSource->setAccessibleName("预览内容");
   previewSource->addItems(
@@ -944,7 +944,7 @@ bool editApplicationSettings(QWidget *parent, const QString &globalConfig,
   footer->setObjectName("settingsFooter");
   auto *footerLayout = new QHBoxLayout(footer);
   footerLayout->setContentsMargins(16, 9, 19, 9);
-  auto *buttons = new navidog::ui::FormButtons;
+  auto *buttons = new quesail::ui::FormButtons;
   for (auto *button : buttons->buttons()) {
     if (auto *push = qobject_cast<QPushButton*>(button)) {
       push->setAutoDefault(false);
@@ -967,7 +967,7 @@ bool editApplicationSettings(QWidget *parent, const QString &globalConfig,
     if (value == "true" || value == "false")
       control = new PreferenceSwitch;
     else if (!value.isEmpty() && value.front().isDigit()) {
-      auto *spin = new navidog::ui::NumberInput;
+      auto *spin = new quesail::ui::NumberInput;
       spin->setRange(key == "IndentWidth" || key == "TabWidth" ? 1 : 0,
                      key == "ColumnLimit"               ? 240
                      : key == "ContinuationIndentWidth" ? 16
@@ -975,7 +975,7 @@ bool editApplicationSettings(QWidget *parent, const QString &globalConfig,
                                                         : 8);
       control = spin;
     } else {
-      auto *combo = new navidog::ui::Select;
+      auto *combo = new quesail::ui::Select;
       if (key == "KeywordCase") {
         combo->addItem("保留原样", "Preserve");
         combo->addItem("大写", "Upper");
@@ -1266,7 +1266,7 @@ bool editApplicationSettings(QWidget *parent, const QString &globalConfig,
       saveApplicationSettings(globalConfig, settings);
       dialog.accept();
     } catch (const std::exception &e) {
-      navidog::ui::MessageDialog::warning(&dialog, "设置未保存", QString::fromUtf8(e.what()));
+      quesail::ui::MessageDialog::warning(&dialog, "设置未保存", QString::fromUtf8(e.what()));
     }
   });
   QObject::connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);

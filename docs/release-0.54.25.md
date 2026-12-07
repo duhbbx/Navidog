@@ -1,4 +1,4 @@
-# Navidog 0.54.25
+# Quesail 0.54.25
 
 - Added DuckDB, ClickHouse, MongoDB, openGauss, Apache Doris, StarRocks, CockroachDB and YugabyteDB YSQL connection types, version families and connection tests.
 - Added database-specific object browsing and context actions for queries, data previews, compatible object definitions and refresh. MongoDB exposes databases, collections and indexes through its native commands.

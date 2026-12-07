@@ -9,7 +9,7 @@
 | PostgreSQL、PolarDB PostgreSQL | L2 | L1 交互执行控制、标量变量、数组 / JSON 展开、调用栈；存在下述插件限制 | `pldbgapi`、预加载 `plugin_debugger`、上游全局监听 API 所需的 superuser 权限、至少两个可用连接。按精确 OID 区分重载。 |
 | Oracle | L2 | L1 DBMS_DEBUG 执行控制、变量读取、调用栈 | Oracle 12c 及以上、DEBUG CONNECT SESSION、目标 DEBUG / EXECUTE 权限、对象已 COMPILE DEBUG。不会自动编译 / 授权。 |
 | openGauss、兼容 DBE_PLDEBUGGER 的 GaussDB | L2 | 专用协议的断点、单步、变量、调用栈、附加 | 检测实际 API、调试角色和精确 OID；单机 / 版本约束以服务器返回为准。不会把 PostgreSQL 协议用于 openGauss。 |
-| SQL Server | L2（外部调试） | 调用 SQL 导出和 L3 辅助操作 | Navidog 的跨平台 ODBC 连接没有 Windows/DCOM T-SQL 调试协议。可把调用 SQL 放入 Visual Studio；不显示假单步功能。 |
+| SQL Server | L2（外部调试） | 调用 SQL 导出和 L3 辅助操作 | Quesail 的跨平台 ODBC 连接没有 Windows/DCOM T-SQL 调试协议。可把调用 SQL 放入 Visual Studio；不显示假单步功能。 |
 | Azure SQL Database / Managed Instance 等托管 SQL | L3 | 输出、日志和选区执行 | 服务端不支持 T-SQL 交互调试。已知 Azure 版本直接降级；SQL Server 环境检查也识别 EngineEdition。 |
 | MySQL 8.0 及以上 | L3 原生 / L2 测试副本 | 存储过程副本支持断点、继续、逐语句、变量和停止。输出、日志和选区执行可用于原定义。 | 必须明确选择有权创建和删除过程及表的可写测试库。函数选择日志追踪。 |
 | MariaDB、TiDB、OceanBase MySQL 等 | L3 | 输出、日志和选区执行 | 无可用的原生交互调试 API。MySQL 系函数不能返回 SELECT 结果集。 |
@@ -56,7 +56,7 @@ PolarDB 某些版本限制最多三个调试连接。通用 API 不能准确查�
 
 ## 线程、清理与资源约束
 
-- `include/navidog/debugger.hpp` / `src/core/debugger.cpp`：分级、检查、SQL 生成和不依赖 Widgets 的同步协议引擎；可注入驱动工厂验证协议。
+- `include/quesail/debugger.hpp` / `src/core/debugger.cpp`：分级、检查、SQL 生成和不依赖 Widgets 的同步协议引擎；可注入驱动工厂验证协议。
 - JDBC 调试控制与目标各有独立辅助进程，取消超时不会断开普通查询所用的共享 JDBC 进程。
 - `DebugController`：单独 Qt 工作线程持有控制连接，直接调用目标在另一线程创建 / 销毁驱动。取消标志可从 GUI 即时设置。停止 / 退出先释放目标，再关闭页面。
 - PostgreSQL 直接调试的全局入口只绑定自己创建的目标 PID，不拦截其他用户调用。上下文监听才允许外部目标。监听断开会清理全局断点。
@@ -67,13 +67,13 @@ PolarDB 某些版本限制最多三个调试连接。通用 API 不能准确查�
 
 默认 `ctest` 包含分级、L3 无连接、SQL 转义、批次隔离、变量发现与作用域、协议句柄、命中规则、错误失效、Oracle / openGauss 独立协议以及 UI 草稿 / 源码 / 非模态降级测试。
 
-真实 MySQL：设置 `NAVIDOG_TEST_MYSQLD` 为本地服务端二进制，并运行 `build/navidog-mysql-schema-tests mysqlProcedureTestCopyDebugging`。测试创建临时实例和独立测试库，验证断点、单步、变量、跨库执行、停止、事务回滚和调试对象清理。
+真实 MySQL：设置 `QUESAIL_TEST_MYSQLD` 为本地服务端二进制，并运行 `build/quesail-mysql-schema-tests mysqlProcedureTestCopyDebugging`。测试创建临时实例和独立测试库，验证断点、单步、变量、跨库执行、停止、事务回滚和调试对象清理。
 
 真实 PostgreSQL：先为隔离 PostgreSQL 服务端安装官方 `pldebugger`，再运行 `scripts/test-debugger-postgres.sh`。脚本新建随机端口临时集群，结束删除；覆盖直接与上下文启动、父 / 子调用、帧切换、Step Out、条件 / 次数断点、正常结束、运行时错误和 Stop。
 
-真实 openGauss：配置官方 JDBC JAR 后运行 `scripts/test-debugger-opengauss.py`。脚本只启动标记为 Navidog 测试用途的新容器，生成内存凭据，结束删除。
+真实 openGauss：配置官方 JDBC JAR 后运行 `scripts/test-debugger-opengauss.py`。脚本只启动标记为 Quesail 测试用途的新容器，生成内存凭据，结束删除。
 
-真实 Oracle：设置 `NAVIDOG_TEST_ORACLE_IMAGE` 与 `NAVIDOG_TEST_ORACLE_CLIENT_DIR`，运行 `build/navidog-oracle-tests debuggerInteractiveRoutine`。使用现有项目测试夹具创建全新的临时 Oracle 容器与测试用户，凭据只在内存 / 子进程 stdin 中传递。
+真实 Oracle：设置 `QUESAIL_TEST_ORACLE_IMAGE` 与 `QUESAIL_TEST_ORACLE_CLIENT_DIR`，运行 `build/quesail-oracle-tests debuggerInteractiveRoutine`。使用现有项目测试夹具创建全新的临时 Oracle 容器与测试用户，凭据只在内存 / 子进程 stdin 中传递。
 
 ## 官方接口依据
 

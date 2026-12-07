@@ -1,4 +1,4 @@
-# Navidog 0.53.12
+# Quesail 0.53.12
 
 - MySQL 与 MariaDB 的 `CREATE VIEW` 支持 `ALGORITHM`、`DEFINER`、`SQL SECURITY` 的解析和补全。原方言生成保留三个选项，其他方言需要显式映射算法与权限。
 - 在临时 MySQL 9.5 实例验证了视图创建、格式化、`SHOW CREATE VIEW` 重新解析和读出结果，同时回归了例程及触发器的 DEFINER。

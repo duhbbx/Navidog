@@ -1,6 +1,6 @@
 #pragma once
 
-#include "navidog/background_tasks.hpp"
+#include "quesail/background_tasks.hpp"
 #include <QPointer>
 #include <QWidget>
 
@@ -12,7 +12,7 @@ class QTableView;
 class QLabel;
 class MainWindow;
 
-namespace navidog::ui {
+namespace quesail::ui {
 class PushButton;
 class Select;
 class TaskListModel;

@@ -3,9 +3,9 @@
 #include "components.hpp"
 #include "connection_form.hpp"
 #include "java_launch_dialog.hpp"
-#include "navidog/database.hpp"
-#include "navidog/http_services.hpp"
-#include "navidog/driver_packages.hpp"
+#include "quesail/database.hpp"
+#include "quesail/http_services.hpp"
+#include "quesail/driver_packages.hpp"
 #include <QCryptographicHash>
 #include <QDesktopServices>
 #include <QDir>
@@ -36,14 +36,14 @@
 #include <utility>
 
 namespace {
-using navidog::DriverDownload;
-using navidog::DriverPackage;
-using navidog::DatabaseKind;
-using navidog::JavaRuntimePreference;
-using navidog::JavaRuntimeSource;
+using quesail::DriverDownload;
+using quesail::DriverPackage;
+using quesail::DatabaseKind;
+using quesail::JavaRuntimePreference;
+using quesail::JavaRuntimeSource;
 
 
-using namespace navidog::ui;
+using namespace quesail::ui;
 
 enum class Page { Catalog, Jdbc, Storage };
 enum class Family { All, Relational, Domestic, Embedded, Analytics, Document, Messaging };
@@ -147,7 +147,7 @@ QString stateLabel(State state) {
 }
 
 struct DriverEntry {
-    navidog::DriverInfo info;
+    quesail::DriverInfo info;
     QString transport;
     QString version;
     QString artifact;
@@ -167,16 +167,16 @@ QLabel* label(QWidget* parent, const QString& text = {}, const QString& role = {
 
 QVector<DriverEntry> driverEntries() {
     QVector<DriverEntry> entries;
-    for (const auto& info : navidog::driverRegistry()) {
+    for (const auto& info : quesail::driverRegistry()) {
         DriverEntry entry;
         entry.info = info;
         entry.state = info.ready ? State::Available : State::Unavailable;
-        const bool jdbc = navidog::usesJdbcDriver(info.id);
+        const bool jdbc = quesail::usesJdbcDriver(info.id);
         entry.transport = jdbc ? "JDBC" : "原生";
         if (jdbc) {
-            entry.localJar = navidog::managedJdbcJar(info.id);
+            entry.localJar = quesail::managedJdbcJar(info.id);
             entry.installed = !entry.localJar.isEmpty();
-            if (navidog::jdbcBridgeSupported()) {
+            if (quesail::jdbcBridgeSupported()) {
                 entry.state = info.ready && entry.installed ? State::Available : State::Setup;
                 for (const auto& [kind, package] : jdbcPackages)
                     if (kind == info.id) entry.package = package;
@@ -186,7 +186,7 @@ QVector<DriverEntry> driverEntries() {
                         : "可安装托管 JAR，也可以在连接的高级设置中选择厂商 JAR。";
             }
         }
-        if (const auto service=navidog::httpServiceInfo(info.id)) {
+        if (const auto service=quesail::httpServiceInfo(info.id)) {
             entry.transport = "HTTP(S)";
             entry.vendorUrl = QUrl(QString::fromLatin1(service->documentation));
         }
@@ -260,7 +260,7 @@ QVector<DriverEntry> driverEntries() {
         case DatabaseKind::CouchDb:
         case DatabaseKind::Meilisearch:
             entry.transport = "HTTP(S)";
-            entry.vendorUrl = QUrl(QString::fromLatin1(navidog::httpServiceInfo(info.id)->documentation));
+            entry.vendorUrl = QUrl(QString::fromLatin1(quesail::httpServiceInfo(info.id)->documentation));
             break;
         case DatabaseKind::NebulaGraph:
             entry.transport = "nGQL";
@@ -286,11 +286,11 @@ QVector<DriverEntry> driverEntries() {
             break;
         case DatabaseKind::Valkey:
         case DatabaseKind::Redis:
-            if (navidog::managedRedisSupported()) {
+            if (quesail::managedRedisSupported()) {
                 entry.package = DriverPackage::Redis;
-                const auto dir = navidog::driverPackageDirectory(DriverPackage::Redis);
+                const auto dir = quesail::driverPackageDirectory(DriverPackage::Redis);
                 entry.installed = !dir.isEmpty() &&
-                    QFileInfo(QDir(dir).filePath(navidog::redisPackageLibraryName())).isFile();
+                    QFileInfo(QDir(dir).filePath(quesail::redisPackageLibraryName())).isFile();
                 if (!info.ready) entry.state = State::Setup;
             }
             break;
@@ -298,7 +298,7 @@ QVector<DriverEntry> driverEntries() {
             break;
         }
         if (entry.package) {
-            const auto spec = navidog::driverDownload(*entry.package);
+            const auto spec = quesail::driverDownload(*entry.package);
             entry.artifact = spec.asset;
             if (spec.asset.isEmpty()) entry.package.reset();
             // Managed JDBC asset names end in the actual artifact version.
@@ -392,7 +392,7 @@ class DriverManagerPane final : public WorkspacePane {
 
     QNetworkReply* request(const QUrl& url) {
         QNetworkRequest request(url);
-        request.setRawHeader("User-Agent", "Navidog-DriverManager");
+        request.setRawHeader("User-Agent", "Quesail-DriverManager");
         request.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
         request.setTransferTimeout(30000);
         reply_ = network_.get(request);
@@ -401,7 +401,7 @@ class DriverManagerPane final : public WorkspacePane {
     }
 
     void readRelease() {
-        const QUrl url(QStringLiteral("https://api.github.com/repos/duhbbx/Navidog/releases/tags/v" NAVIDOG_VERSION));
+        const QUrl url(QStringLiteral("https://api.github.com/repos/duhbbx/Quesail/releases/tags/v" QUESAIL_VERSION));
         auto* reply = request(url);
         auto metadata = std::make_shared<QByteArray>();
         connect(reply, &QIODevice::readyRead, this, [reply, metadata] {
@@ -418,7 +418,7 @@ class DriverManagerPane final : public WorkspacePane {
                     : "无法读取此版本的 GitHub Release。请检查网络或稍后重试。");
                 return;
             }
-            auto asset = navidog::githubDriverAsset(download_, *metadata);
+            auto asset = quesail::githubDriverAsset(download_, *metadata);
             if (asset.url.isEmpty()) {
                 reset("此版本尚未发布与当前平台匹配的组件。");
                 return;
@@ -429,7 +429,7 @@ class DriverManagerPane final : public WorkspacePane {
     }
 
     void startDownload() {
-        const auto target = navidog::driverPackageDirectory(package_);
+        const auto target = quesail::driverPackageDirectory(package_);
         if (target.isEmpty()) { reset("无法定位组件目录"); return; }
         if (!QDir().mkpath(QFileInfo(target).absolutePath())) { reset("无法创建组件目录"); return; }
         if (download_.archive) {
@@ -491,16 +491,16 @@ class DriverManagerPane final : public WorkspacePane {
     void install(DriverPackage package) {
         if (installing_) return;
         const bool jdbcPackage = package != DriverPackage::Java && package != DriverPackage::Redis;
-        const auto java = navidog::javaRuntimePreference().value_or(JavaRuntimePreference{});
+        const auto java = quesail::javaRuntimePreference().value_or(JavaRuntimePreference{});
         if (jdbcPackage && java.source == JavaRuntimeSource::Managed &&
             std::none_of(entries_.cbegin(), entries_.cend(), [](const auto& entry) {
-                return navidog::usesJdbcDriver(entry.info.id) && entry.info.ready;
-            }) && !navidog::driverDownload(DriverPackage::Java).asset.isEmpty()) {
+                return quesail::usesJdbcDriver(entry.info.id) && entry.info.ready;
+            }) && !quesail::driverDownload(DriverPackage::Java).asset.isEmpty()) {
             jdbcAfterJava_ = package;
             package = DriverPackage::Java;
         }
         package_ = package;
-        download_ = navidog::driverDownload(package);
+        download_ = quesail::driverDownload(package);
         if (download_.asset.isEmpty()) return;
         installing_ = true;
         returnToConnection_->setEnabled(false);
@@ -547,8 +547,8 @@ class DriverManagerPane final : public WorkspacePane {
         if (installable) action_->setText("下载安装");
         else if (vendor) action_->setText("打开厂商下载页");
         action_->setEnabled(!installing_);
-        const bool canChoose = selected_ == entry->info.id && navidog::usesJdbcDriver(selected_) &&
-                               navidog::jdbcBridgeSupported();
+        const bool canChoose = selected_ == entry->info.id && quesail::usesJdbcDriver(selected_) &&
+                               quesail::jdbcBridgeSupported();
         localJar_->setVisible(canChoose);
         localJar_->setEnabled(!installing_);
     }
@@ -561,10 +561,10 @@ class DriverManagerPane final : public WorkspacePane {
         model_->removeRows(0, model_->rowCount());
         int selectedRow = -1;
         for (const auto& entry : entries_) {
-            if (jdbcOnly && !navidog::usesJdbcDriver(entry.info.id)) continue;
+            if (jdbcOnly && !quesail::usesJdbcDriver(entry.info.id)) continue;
             if (!jdbcOnly && family != Family::All && driverFamily(entry.info.id) != family) continue;
             if (filter != State::All && entry.state != filter) continue;
-            const QStringList terms{entry.info.name, navidog::databaseKindKey(entry.info.id),
+            const QStringList terms{entry.info.name, quesail::databaseKindKey(entry.info.id),
                                     entry.transport, entry.info.provider, entry.version, entry.artifact,
                                     entry.localJar};
             if (!terms.join(' ').contains(query, Qt::CaseInsensitive)) continue;
@@ -598,10 +598,10 @@ class DriverManagerPane final : public WorkspacePane {
 
     void updateJava() {
         const auto preference = pendingJava();
-        const auto executable = navidog::javaRuntimeExecutable(preference);
+        const auto executable = quesail::javaRuntimeExecutable(preference);
         const bool managed = preference.source == JavaRuntimeSource::Managed;
-        const bool jdbc = navidog::jdbcBridgeSupported();
-        const bool downloadable = !navidog::driverDownload(DriverPackage::Java).asset.isEmpty();
+        const bool jdbc = quesail::jdbcBridgeSupported();
+        const bool downloadable = !quesail::driverDownload(DriverPackage::Java).asset.isEmpty();
         QString statusText;
         if (!jdbc)
             statusText = "此构建未包含 JDBC 连接组件。";
@@ -612,7 +612,7 @@ class DriverManagerPane final : public WorkspacePane {
                 : "JRE 25 已安装";
         else if (!executable.isEmpty())
             statusText = QString("Java %1  ·  %2")
-                             .arg(navidog::javaRuntimeVersion(executable), executable);
+                             .arg(quesail::javaRuntimeVersion(executable), executable);
         else
             statusText = preference.source == JavaRuntimeSource::System
                 ? "未找到系统 Java 17 或更新版本。"
@@ -624,8 +624,8 @@ class DriverManagerPane final : public WorkspacePane {
         javaPathRow_->setEnabled(jdbc && !installing_);
         javaSave_->setEnabled(jdbc && !installing_);
         javaLaunch_->setEnabled(jdbc && !installing_);
-        const auto launch = navidog::javaLaunchSettings();
-        const auto launchError = navidog::javaLaunchSettingsError(launch);
+        const auto launch = quesail::javaLaunchSettings();
+        const auto launchError = quesail::javaLaunchSettingsError(launch);
         javaLaunchStatus_->setText(launchError.isEmpty()
             ? QString("每个 Java 进程最大堆 %1 MiB，初始堆%2；%3 项额外参数，%4 项环境变量配置。")
                   .arg(launch.maximumHeapMiB)
@@ -649,7 +649,7 @@ class DriverManagerPane final : public WorkspacePane {
     }
 
     void scanStorage() {
-        const auto root = navidog::driverPackagesDirectory();
+        const auto root = quesail::driverPackagesDirectory();
         if (scanning_ || root.isEmpty()) return;
         scanning_ = true;
         refresh_->setEnabled(false);
@@ -707,7 +707,7 @@ class DriverManagerPane final : public WorkspacePane {
         javaSource_ = new Select(javaPanel_);
         javaSource_->setObjectName("javaRuntimeSource");
         javaSource_->setAccessibleName("Java 运行时来源");
-        javaSource_->addItem("Navidog 托管 JRE", int(JavaRuntimeSource::Managed));
+        javaSource_->addItem("Quesail 托管 JRE", int(JavaRuntimeSource::Managed));
         javaSource_->addItem("系统 Java", int(JavaRuntimeSource::System));
         javaSource_->addItem("自定义路径", int(JavaRuntimeSource::Custom));
         javaHeader->addWidget(javaSource_);
@@ -735,7 +735,7 @@ class DriverManagerPane final : public WorkspacePane {
         browse->setAutoDefault(false);
         location->addWidget(browse);
         java->addWidget(javaPathRow_);
-        const auto saved = navidog::javaRuntimePreference().value_or(JavaRuntimePreference{});
+        const auto saved = quesail::javaRuntimePreference().value_or(JavaRuntimePreference{});
         javaSource_->setCurrentIndex(javaSource_->findData(int(saved.source)));
         javaPath_->setText(saved.path);
 
@@ -771,11 +771,11 @@ class DriverManagerPane final : public WorkspacePane {
         connect(javaSave_, &QPushButton::clicked, this, [this] {
             const auto preference = pendingJava();
             if (preference.source != JavaRuntimeSource::Managed &&
-                navidog::javaRuntimeExecutable(preference).isEmpty()) {
+                quesail::javaRuntimeExecutable(preference).isEmpty()) {
                 status_->setText("请选择可用的 Java 17 或更新版本后再保存。");
                 return;
             }
-            if (!navidog::saveJavaRuntimePreference(preference)) {
+            if (!quesail::saveJavaRuntimePreference(preference)) {
                 status_->setText("无法保存 Java 运行时设置。");
                 return;
             }
@@ -954,11 +954,11 @@ class DriverManagerPane final : public WorkspacePane {
         auto* directory = new QVBoxLayout(location);
         directory->setContentsMargins(14, 12, 14, 12);
         directory->setSpacing(8);
-        directory->addWidget(label(location, "Navidog 组件目录", "driverSection"));
-        const auto root = navidog::driverPackagesDirectory();
+        directory->addWidget(label(location, "Quesail 组件目录", "driverSection"));
+        const auto root = quesail::driverPackagesDirectory();
         auto* path = new TextInput(QDir::toNativeSeparators(root), location);
         path->setObjectName("driverStoragePath");
-        path->setAccessibleName("Navidog 组件目录");
+        path->setAccessibleName("Quesail 组件目录");
         path->setReadOnly(true);
         auto* row = new QHBoxLayout;
         row->addWidget(path, 1);
@@ -969,7 +969,7 @@ class DriverManagerPane final : public WorkspacePane {
         open->setEnabled(!root.isEmpty());
         row->addWidget(open);
         directory->addLayout(row);
-        auto* explanation = label(location, "空间统计仅包含 Navidog 托管目录中的可见文件。", "driverMuted");
+        auto* explanation = label(location, "空间统计仅包含 Quesail 托管目录中的可见文件。", "driverMuted");
         explanation->setWordWrap(true);
         directory->addWidget(explanation);
         connect(open, &QPushButton::clicked, this, [this, root] {
@@ -983,7 +983,7 @@ class DriverManagerPane final : public WorkspacePane {
 
 public:
     explicit DriverManagerPane(QWidget* parent) : WorkspacePane(parent) {
-        kind = navidog::WorkspaceTabKind::DriverManager;
+        kind = quesail::WorkspaceTabKind::DriverManager;
         setObjectName("driverManagerPane");
         auto* shell = new QVBoxLayout(this);
         shell->setContentsMargins(16, 16, 16, 12);
@@ -1074,10 +1074,10 @@ public:
                 [this](int code, QProcess::ExitStatus exit) {
             if (!stage_) return;
             const QDir root(stage_->filePath("payload"));
-            const auto target = navidog::driverPackageDirectory(package_);
+            const auto target = quesail::driverPackageDirectory(package_);
             const bool java = package_ == DriverPackage::Java;
-            const QString installedFile = java ? QDir(target).relativeFilePath(navidog::javaPackageExecutable())
-                                               : navidog::redisPackageLibraryName();
+            const QString installedFile = java ? QDir(target).relativeFilePath(quesail::javaPackageExecutable())
+                                               : quesail::redisPackageLibraryName();
             const QFileInfo file(root.filePath(installedFile));
             if (code || exit != QProcess::NormalExit || !file.isFile() ||
                 !file.canonicalFilePath().startsWith(root.canonicalPath() + '/') ||
@@ -1102,7 +1102,7 @@ public:
         search_->clear();
         family_->setCurrentIndex(0);
         filter_->setCurrentIndex(0);
-        navigation_->setCurrentRow(navidog::usesJdbcDriver(driver) ? int(Page::Jdbc) : int(Page::Catalog));
+        navigation_->setCurrentRow(quesail::usesJdbcDriver(driver) ? int(Page::Jdbc) : int(Page::Catalog));
         filterCatalog(driver);
     }
 
@@ -1137,7 +1137,7 @@ public:
 };
 }
 
-void MainWindow::openDriverManager(navidog::DatabaseKind selected, std::function<void(QString)> resume,
+void MainWindow::openDriverManager(quesail::DatabaseKind selected, std::function<void(QString)> resume,
                                    int savedSection) {
     DriverManagerPane* pane = nullptr;
     for (int i = 0; i < tabs_->count() && !pane; ++i)

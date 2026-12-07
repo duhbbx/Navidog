@@ -1,59 +1,59 @@
-#include "navidog/intersystems.hpp"
-#include "navidog/materialize.hpp"
+#include "quesail/intersystems.hpp"
+#include "quesail/materialize.hpp"
 #include "h2_objects.hpp"
 #include "ignite3_objects.hpp"
 #include "dremio.hpp"
-#include "navidog/informix.hpp"
+#include "quesail/informix.hpp"
 #include "teradata_source.hpp"
-#include "navidog/analytical_jdbc.hpp"
-#include "navidog/bigquery.hpp"
-#include "navidog/neo4j.hpp"
-#include "navidog/transwarp_catalog.hpp"
-#include "navidog/kylin_catalog.hpp"
-#include "navidog/kyuubi_backend.hpp"
+#include "quesail/analytical_jdbc.hpp"
+#include "quesail/bigquery.hpp"
+#include "quesail/neo4j.hpp"
+#include "quesail/transwarp_catalog.hpp"
+#include "quesail/kylin_catalog.hpp"
+#include "quesail/kyuubi_backend.hpp"
 #include <QUrl>
-#include "navidog/cql_indexes.hpp"
-#include "navidog/consul_commands.hpp"
-#include "navidog/nacos_commands.hpp"
-#include "navidog/pulsar_commands.hpp"
-#include "navidog/consul_acl.hpp"
-#include "navidog/cql_views.hpp"
-#include "navidog/ivorysql_identifiers.hpp"
-#include "navidog/package_members.hpp"
-#include "navidog/package_design.hpp"
-#include "navidog/routine_design.hpp"
-#include "navidog/sequence_design.hpp"
-#include "navidog/trigger_design.hpp"
-#include "navidog/snowflake_catalog.hpp"
-#include "navidog/databricks_catalog.hpp"
-#include "navidog/hive_catalog.hpp"
-#include "navidog/spark_catalog.hpp"
-#include "navidog/impala_catalog.hpp"
-#include "navidog/catalog.hpp"
-#include "navidog/salesforce_commands.hpp"
-#include "navidog/vector_service.hpp"
-#include "navidog/questdb.hpp"
-#include "navidog/risingwave.hpp"
-#include "navidog/tdengine.hpp"
-#include "navidog/iotdb.hpp"
-#include "navidog/cnosdb.hpp"
-#include "navidog/kwdb.hpp"
+#include "quesail/cql_indexes.hpp"
+#include "quesail/consul_commands.hpp"
+#include "quesail/nacos_commands.hpp"
+#include "quesail/pulsar_commands.hpp"
+#include "quesail/consul_acl.hpp"
+#include "quesail/cql_views.hpp"
+#include "quesail/ivorysql_identifiers.hpp"
+#include "quesail/package_members.hpp"
+#include "quesail/package_design.hpp"
+#include "quesail/routine_design.hpp"
+#include "quesail/sequence_design.hpp"
+#include "quesail/trigger_design.hpp"
+#include "quesail/snowflake_catalog.hpp"
+#include "quesail/databricks_catalog.hpp"
+#include "quesail/hive_catalog.hpp"
+#include "quesail/spark_catalog.hpp"
+#include "quesail/impala_catalog.hpp"
+#include "quesail/catalog.hpp"
+#include "quesail/salesforce_commands.hpp"
+#include "quesail/vector_service.hpp"
+#include "quesail/questdb.hpp"
+#include "quesail/risingwave.hpp"
+#include "quesail/tdengine.hpp"
+#include "quesail/iotdb.hpp"
+#include "quesail/cnosdb.hpp"
+#include "quesail/kwdb.hpp"
 #include "databend_table.hpp"
-#include "navidog/tablespaces.hpp"
-#include "navidog/server_accounts.hpp"
-#include "navidog/goldendb.hpp"
-#include "navidog/native_wire_profiles.hpp"
-#include "navidog/manticore.hpp"
+#include "quesail/tablespaces.hpp"
+#include "quesail/server_accounts.hpp"
+#include "quesail/goldendb.hpp"
+#include "quesail/native_wire_profiles.hpp"
+#include "quesail/manticore.hpp"
 #include "jdbc_catalog.hpp"
-#include "navidog/postgres_routine.hpp"
+#include "quesail/postgres_routine.hpp"
 #include "postgres_catalog_names.hpp"
 #include "extended_catalog.hpp"
-#include "navidog/redis_commands.hpp"
-#include "navidog/search_index.hpp"
-#include "navidog/table_design.hpp"
-#include "navidog/source_design.hpp"
-#include "navidog/view_design.hpp"
-#include "navidog/timescale_design.hpp"
+#include "quesail/redis_commands.hpp"
+#include "quesail/search_index.hpp"
+#include "quesail/table_design.hpp"
+#include "quesail/source_design.hpp"
+#include "quesail/view_design.hpp"
+#include "quesail/timescale_design.hpp"
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -63,7 +63,7 @@
 #include <algorithm>
 #include <limits>
 #include <stdexcept>
-namespace navidog {
+namespace quesail {
 QString catalogNodeLabel(const CatalogNode& n) {
     if(n.kind=="builtin" && n.tableProperties.contains("argumentCount")) {
         const auto count=n.tableProperties.value("argumentCount").toInt();return n.name+"("+(count<0?QString("..."):QString::number(count))+")";
@@ -118,7 +118,7 @@ CatalogResult Database::nativeCatalog(const CatalogNode&,const Cancellation&) {
 }
 namespace {
 QString sqlLiteral(QString s, const ConnectionProfile &p) {
-  if (navidog::isMySqlFamily(p.driver))
+  if (quesail::isMySqlFamily(p.driver))
     return s.isEmpty()
                ? QString("''")
                : "CONVERT(0x" + QString::fromLatin1(s.toUtf8().toHex()) +
@@ -127,13 +127,13 @@ QString sqlLiteral(QString s, const ConnectionProfile &p) {
   if (pgLiteral)
     s.replace("\\", "\\\\");
   s.replace('\'', "''");
-  return (p.driver == navidog::DatabaseKind::SQLServer    ? "N'"
+  return (p.driver == quesail::DatabaseKind::SQLServer    ? "N'"
           : pgLiteral ? "E'"
                                                          : "'") +
          s + "'";
 }
 bool mysql(const ConnectionProfile &p) {
-  return navidog::isMySqlFamily(p.driver);
+  return quesail::isMySqlFamily(p.driver);
 }
 CatalogNode child(const CatalogNode &parent, QString kind, QString name,
                   bool expandable = true, QString detail = {}) {
@@ -815,7 +815,7 @@ CatalogResult loadRabbitMqCatalog(Database &db, const CatalogNode &parent, const
   return out;
 }
 } // namespace
-QString quoteIdentifier(QString name, navidog::DatabaseKind driver) {
+QString quoteIdentifier(QString name, quesail::DatabaseKind driver) {
   if (driver==DatabaseKind::BigQuery) return bigQueryIdentifier(std::move(name));
   if (driver == DatabaseKind::IvorySql) {
     // The Oracle parser applies its session case rules only to ordinary quoted identifiers.
@@ -826,11 +826,11 @@ QString quoteIdentifier(QString name, navidog::DatabaseKind driver) {
     name.replace("\\", "\\\\").replace("`", "\\`");
     return "`" + name + "`";
   }
-  if (driver == navidog::DatabaseKind::SQLServer || driver == navidog::DatabaseKind::Access) {
+  if (driver == quesail::DatabaseKind::SQLServer || driver == quesail::DatabaseKind::Access) {
     name.replace("]", "]]");
     return "[" + name + "]";
   }
-  auto q = (driver==DatabaseKind::GBase8a || navidog::isMySqlFamily(driver) || driver == DatabaseKind::ManticoreSearch || isAnalyticalMySql(driver) || driver == DatabaseKind::Databend || driver == DatabaseKind::Tdengine || navidog::isGraphDatabase(driver) || driver == DatabaseKind::Spanner || driver == DatabaseKind::BigQuery || isHiveThrift(driver) || usesTranswarpWarehouse(driver) || usesSparkObjectDialect(driver) || driver==DatabaseKind::DatabricksSql || driver==DatabaseKind::Impala) ? QString("`") : QString("\"");
+  auto q = (driver==DatabaseKind::GBase8a || quesail::isMySqlFamily(driver) || driver == DatabaseKind::ManticoreSearch || isAnalyticalMySql(driver) || driver == DatabaseKind::Databend || driver == DatabaseKind::Tdengine || quesail::isGraphDatabase(driver) || driver == DatabaseKind::Spanner || driver == DatabaseKind::BigQuery || isHiveThrift(driver) || usesTranswarpWarehouse(driver) || usesSparkObjectDialect(driver) || driver==DatabaseKind::DatabricksSql || driver==DatabaseKind::Impala) ? QString("`") : QString("\"");
   name.replace(q, q + q);
   return q + name + q;
 }
@@ -1072,9 +1072,9 @@ QString previewSql(const ConnectionProfile &p, const CatalogNode &node) {
   if (isSpanner(p.driver)) return "SELECT * FROM " + name + " LIMIT 100";
   if (p.driver == DatabaseKind::Access || isInterSystems(p.driver))
     return "SELECT TOP 100 * FROM " + name;
-  if (p.driver == navidog::DatabaseKind::SQLServer)
+  if (p.driver == quesail::DatabaseKind::SQLServer)
     return "SELECT TOP (100) * FROM " + name + ";";
-  if (navidog::usesSchemaAtConnection(p.driver) && !usesPostgresCompatibleSql(p.driver))
+  if (quesail::usesSchemaAtConnection(p.driver) && !usesPostgresCompatibleSql(p.driver))
     return "SELECT * FROM " + name + " FETCH FIRST 100 ROWS ONLY";
   return "SELECT * FROM " + name + " LIMIT 100;";
 }
@@ -1340,12 +1340,12 @@ QString definitionSql(const ConnectionProfile &p, const CatalogNode &n) {
       return "SELECT s.NAME AS schema_name,u.USERNAME AS owner,s.CRTDATE AS created "
              "FROM SYS.VSYSOBJECTS s LEFT JOIN SYS.ALL_USERS u ON u.USER_ID=s.PID "
              "WHERE s.TYPE$='SCH' AND s.NAME=" + name;
-    if (navidog::usesSchemaAtConnection(p.driver))
+    if (quesail::usesSchemaAtConnection(p.driver))
       return "SELECT username, user_id, created FROM all_users WHERE username "
              "= " +
              name + ";";
   }
-  if (p.driver == navidog::DatabaseKind::SQLite)
+  if (p.driver == quesail::DatabaseKind::SQLite)
     return "SELECT sql FROM sqlite_schema WHERE name = " + literal(n.name) +
            ";";
   if (mysql(p))
@@ -1356,7 +1356,7 @@ QString definitionSql(const ConnectionProfile &p, const CatalogNode &n) {
                    : n.kind == "trigger"   ? "TRIGGER "
                                            : "TABLE ") +
            qualified(p, n) + ";";
-  if (p.driver == navidog::DatabaseKind::SQLServer) {
+  if (p.driver == quesail::DatabaseKind::SQLServer) {
     if (n.kind == "table")
       return "SELECT c.name AS column_name, TYPE_NAME(c.user_type_id) AS "
              "data_type, c.max_length, c.is_nullable, d.definition AS "
@@ -1385,7 +1385,7 @@ QString definitionSql(const ConnectionProfile &p, const CatalogNode &n) {
   if (p.driver == DatabaseKind::YashanDb && (isSourceRelation(n.kind) || isRoutineObject(n.kind) || n.kind == "table" || n.kind == "index"))
     return "SELECT SYS.DBMS_METADATA.GET_DDL(" + literal(n.kind == "materializedView" ? "MATERIALIZED VIEW" : n.kind.toUpper()) +
         ", " + literal(n.kind == "index" ? n.name : n.object) + ", " + literal(n.schema) + ") AS definition FROM dual";
-  if (navidog::usesOracleSql(p.driver))
+  if (quesail::usesOracleSql(p.driver))
     return "SELECT DBMS_METADATA.GET_DDL(" + literal(n.kind == "materializedView" ? "MATERIALIZED_VIEW" : n.kind.toUpper()) + ", " +
            literal(n.object) + ", " + literal(n.schema) +
            ") AS definition FROM dual";
@@ -1604,7 +1604,7 @@ static CatalogResult loadBaseCatalog(Database &db, const ConnectionProfile &p,
     if (!r.error.isEmpty())
       throw std::runtime_error(r.error.toStdString());
     const auto commentColumn = std::find_if(r.columns.cbegin(), r.columns.cend(), [](const auto &column) {
-      return column.compare("navidog_comment", Qt::CaseInsensitive) == 0;
+      return column.compare("quesail_comment", Qt::CaseInsensitive) == 0;
     });
     const auto commentIndex = int(commentColumn - r.columns.cbegin());
     for (const auto &row : r.rows) {
@@ -1657,7 +1657,7 @@ static CatalogResult loadBaseCatalog(Database &db, const ConnectionProfile &p,
 
   }
   if (n.kind == "connection") {
-    if (p.driver == navidog::DatabaseKind::SQLite) {
+    if (p.driver == quesail::DatabaseKind::SQLite) {
       auto node = child(n, "database", "main");
       node.schema = "main";
       out.nodes << node;
@@ -1673,7 +1673,7 @@ static CatalogResult loadBaseCatalog(Database &db, const ConnectionProfile &p,
       query("SELECT datname FROM pg_database WHERE datallowconn AND "
             "has_database_privilege(datname, 'CONNECT') ORDER BY datname",
             "database");
-    else if (p.driver == navidog::DatabaseKind::SQLServer)
+    else if (p.driver == quesail::DatabaseKind::SQLServer)
       query("SELECT name FROM sys.databases WHERE HAS_DBACCESS(name)=1 ORDER "
             "BY name",
             "database");
@@ -1683,10 +1683,10 @@ static CatalogResult loadBaseCatalog(Database &db, const ConnectionProfile &p,
     } else if (p.driver == DatabaseKind::YashanDb) {
       query("SELECT username FROM SYS.ALL_USERS ORDER BY username", "schema");
       for (auto& schema : out.nodes) schema.database.clear();
-    } else if (navidog::usesSchemaAtConnection(p.driver))
+    } else if (quesail::usesSchemaAtConnection(p.driver))
       query("SELECT username FROM all_users ORDER BY username", "schema");
   } else if (n.kind == "database") {
-    if (mysql(p) || p.driver == navidog::DatabaseKind::SQLite) {
+    if (mysql(p) || p.driver == quesail::DatabaseKind::SQLite) {
       folder("tables", "表");
       folder("views", "视图");
       if(p.driver==DatabaseKind::SQLite || supportsRoutineDesign(p.driver,"function"))folder("functions", "函数");
@@ -1714,7 +1714,7 @@ static CatalogResult loadBaseCatalog(Database &db, const ConnectionProfile &p,
       query("SELECT schema_name FROM information_schema.schemata ORDER BY "
             "schema_name",
             "schema");
-    else if (p.driver == navidog::DatabaseKind::SQLServer)
+    else if (p.driver == quesail::DatabaseKind::SQLServer)
       query("SELECT name FROM sys.schemas ORDER BY name", "schema");
   } else if (n.kind == "schema") {
     if (p.driver == DatabaseKind::TimescaleDb && !isSystemCatalogNode(p.driver,n) &&
@@ -1779,7 +1779,7 @@ static CatalogResult loadBaseCatalog(Database &db, const ConnectionProfile &p,
     auto note = child(n, "note", "局部变量需查看例程定义", false);
     note.detail = "数据库目录通常不记录例程内部局部变量。右键查看定义。";
     out.nodes << note;
-  } else if (p.driver == navidog::DatabaseKind::SQLite) {
+  } else if (p.driver == quesail::DatabaseKind::SQLite) {
     if (n.kind == "tables")
       query("SELECT name FROM main.sqlite_schema WHERE type='table' "
             "AND name NOT LIKE 'sqlite_%' AND name <> 'harbor_meta' ORDER BY name", "table");
@@ -1952,17 +1952,17 @@ static CatalogResult loadBaseCatalog(Database &db, const ConnectionProfile &p,
                 filter + " AND table_type = 'VIEW' ORDER BY table_name", "view");
     else if (n.kind == "columns")
       query("SELECT column_name, CONCAT(column_type, ' ', is_nullable, ' ', "
-            "column_key), NULL, column_comment AS navidog_comment FROM information_schema.columns" +
+            "column_key), NULL, column_comment AS quesail_comment FROM information_schema.columns" +
                 filter + " AND table_name = " + obj +
                 " ORDER BY ordinal_position",
             "column", false);
     else if (n.kind == "indexes")
       query("SELECT DISTINCT index_name, CASE WHEN non_unique=0 THEN 'UNIQUE' "
-            "ELSE '' END, NULL, index_comment AS navidog_comment FROM information_schema.statistics" +
+            "ELSE '' END, NULL, index_comment AS quesail_comment FROM information_schema.statistics" +
                 filter + " AND table_name = " + obj + " ORDER BY index_name",
             "index", false);
     else if (n.kind == "functions" || n.kind == "procedures")
-      query("SELECT routine_name, data_type, NULL, routine_comment AS navidog_comment FROM information_schema.routines "
+      query("SELECT routine_name, data_type, NULL, routine_comment AS quesail_comment FROM information_schema.routines "
             "WHERE routine_schema = " +
                 database + " AND routine_type = " +
                 (n.kind == "functions" && p.driver == DatabaseKind::YashanDb ? QString("'UDF'")
@@ -1993,21 +1993,21 @@ static CatalogResult loadBaseCatalog(Database &db, const ConnectionProfile &p,
   } else if (usesNativePostgres(p.driver)) {
     if (usesGaussWireCatalog(p.driver) && n.kind=="materializedViews") {
       query("SELECT c.relname,CASE WHEN m.ivm THEN '增量刷新' ELSE '全量刷新' END,c.oid::text,"
-            "obj_description(c.oid,'pg_class') AS navidog_comment FROM pg_catalog.gs_matview m "
+            "obj_description(c.oid,'pg_class') AS quesail_comment FROM pg_catalog.gs_matview m "
             "JOIN pg_catalog.pg_class c ON c.oid=m.matviewid JOIN pg_catalog.pg_namespace s ON s.oid=c.relnamespace "
             "WHERE s.nspname="+sch+" AND c.relkind='m' ORDER BY c.relname", "materializedView");
       for (auto& view:out.nodes) view.tableProperties["incremental"]=view.detail=="增量刷新";
     } else if (p.driver==DatabaseKind::Cloudberry && n.kind=="materializedViews") {
       query("SELECT c.relname,CASE WHEN COALESCE((pg_catalog.to_jsonb(c)->>'relisivm')::bool,false) "
             "THEN '增量刷新' WHEN c.relispopulated THEN '已填充' ELSE '未填充' END,c.oid::text,"
-            "pg_catalog.obj_description(c.oid,'pg_class') AS navidog_comment "
+            "pg_catalog.obj_description(c.oid,'pg_class') AS quesail_comment "
             "FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace "
             "WHERE n.nspname="+sch+" AND c.relkind='m' "
             "AND NOT COALESCE((pg_catalog.to_jsonb(c)->>'relisdynamic')::bool,false) ORDER BY c.relname",
             "materializedView");
     } else if (n.kind == "materializedViews")
       query("SELECT matviewname, CASE WHEN ispopulated THEN '已填充' ELSE '未填充' END, c.oid::text, "
-            "obj_description(c.oid, 'pg_class') AS navidog_comment FROM pg_matviews v "
+            "obj_description(c.oid, 'pg_class') AS quesail_comment FROM pg_matviews v "
             "JOIN pg_namespace s ON s.nspname=v.schemaname "
             "JOIN pg_class c ON c.relnamespace=s.oid AND c.relname=v.matviewname "
             "WHERE v.schemaname=" + sch + " ORDER BY matviewname", "materializedView");
@@ -2020,7 +2020,7 @@ static CatalogResult loadBaseCatalog(Database &db, const ConnectionProfile &p,
       const auto excludeAggregates = extension && n.kind=="views"
             ? " AND NOT EXISTS (SELECT 1 FROM timescaledb_information.continuous_aggregates a "
               "WHERE a.view_schema=t.table_schema AND a.view_name=t.table_name)" : "";
-      query(QString("SELECT t.table_name, t.table_type, ")+hypertable+", obj_description(c.oid, 'pg_class') AS navidog_comment "
+      query(QString("SELECT t.table_name, t.table_type, ")+hypertable+", obj_description(c.oid, 'pg_class') AS quesail_comment "
             "FROM information_schema.tables t "
             "JOIN pg_namespace s ON s.nspname=t.table_schema "
             "JOIN pg_class c ON c.relnamespace=s.oid AND c.relname=t.table_name "
@@ -2036,7 +2036,7 @@ static CatalogResult loadBaseCatalog(Database &db, const ConnectionProfile &p,
     } else if (n.kind == "columns")
       query("SELECT a.attname, format_type(a.atttypid,a.atttypmod) || "
             "CASE WHEN a.attnotnull THEN ' · NOT NULL' ELSE '' END, NULL, "
-            "col_description(c.oid,a.attnum) AS navidog_comment FROM pg_attribute a JOIN pg_class c ON c.oid=a.attrelid "
+            "col_description(c.oid,a.attnum) AS quesail_comment FROM pg_attribute a JOIN pg_class c ON c.oid=a.attrelid "
             "JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname=" +
                 sch + " AND c.relname=" + obj +
                 " AND a.attnum>0 AND NOT a.attisdropped ORDER BY a.attnum", "column", false);
@@ -2046,7 +2046,7 @@ static CatalogResult loadBaseCatalog(Database &db, const ConnectionProfile &p,
             "index", false);
     else if (n.kind == "functions" || n.kind == "procedures")
       query("SELECT p.proname, pg_get_function_identity_arguments(p.oid), "
-            "p.oid::text, obj_description(p.oid, 'pg_proc') AS navidog_comment FROM pg_proc p JOIN pg_namespace s ON "
+            "p.oid::text, obj_description(p.oid, 'pg_proc') AS quesail_comment FROM pg_proc p JOIN pg_namespace s ON "
             "s.oid=p.pronamespace WHERE s.nspname=" +
                 sch + QString(n.kind == "functions" ? " AND p.prokind IN ('f','w')" : " AND p.prokind='p'") +
                 " ORDER BY p.proname,p.oid",
@@ -2065,16 +2065,16 @@ static CatalogResult loadBaseCatalog(Database &db, const ConnectionProfile &p,
               n.key + " ORDER BY a.ordinality",
           "parameter", false);
     }
-  } else if (p.driver == navidog::DatabaseKind::SQLServer) {
+  } else if (p.driver == quesail::DatabaseKind::SQLServer) {
     const QString objectComment =
-        "SELECT o.name, o.type_desc, NULL, CONVERT(nvarchar(4000), ep.value) AS navidog_comment "
+        "SELECT o.name, o.type_desc, NULL, CONVERT(nvarchar(4000), ep.value) AS quesail_comment "
         "FROM sys.objects o LEFT JOIN sys.extended_properties ep ON "
         "ep.class=1 AND ep.major_id=o.object_id AND ep.minor_id=0 AND ep.name=N'MS_Description' "
         "WHERE o.schema_id=SCHEMA_ID(";
     if (n.kind == "views" || n.kind=="materializedViews") {
       query("SELECT v.name, CASE WHEN i.index_id IS NOT NULL THEN N'索引视图' "
             "WHEN m.is_schema_bound=1 THEN N'架构绑定视图' ELSE v.type_desc END, "
-            "v.object_id, CONVERT(nvarchar(4000),ep.value) AS navidog_comment "
+            "v.object_id, CONVERT(nvarchar(4000),ep.value) AS quesail_comment "
             "FROM sys.views v LEFT JOIN sys.sql_modules m ON m.object_id=v.object_id "
             "LEFT JOIN sys.indexes i ON i.object_id=v.object_id AND i.index_id=1 "
             "LEFT JOIN sys.extended_properties ep ON ep.class=1 AND ep.major_id=v.object_id "
@@ -2090,7 +2090,7 @@ static CatalogResult loadBaseCatalog(Database &db, const ConnectionProfile &p,
           objectComment +
               sch + ") AND o.type='U' ORDER BY o.name", "table");
     else if (n.kind == "columns")
-      query("SELECT c.name, TYPE_NAME(c.user_type_id), NULL, CONVERT(nvarchar(4000), ep.value) AS navidog_comment "
+      query("SELECT c.name, TYPE_NAME(c.user_type_id), NULL, CONVERT(nvarchar(4000), ep.value) AS quesail_comment "
             "FROM sys.columns c LEFT JOIN sys.extended_properties ep ON "
             "ep.class=1 AND ep.major_id=c.object_id AND ep.minor_id=c.column_id AND ep.name=N'MS_Description' "
             "WHERE c.object_id=OBJECT_ID(" +
@@ -2115,7 +2115,7 @@ static CatalogResult loadBaseCatalog(Database &db, const ConnectionProfile &p,
                 literal(qualified(p, n)) +
                 ") AND parameter_id>0 ORDER BY parameter_id",
             "parameter", false);
-  } else if (navidog::usesSchemaAtConnection(p.driver)) {
+  } else if (quesail::usesSchemaAtConnection(p.driver)) {
     if (p.driver == DatabaseKind::Dameng && n.kind == "sequences")
       query("SELECT sequence_name FROM all_sequences WHERE sequence_owner=" + sch + " ORDER BY sequence_name",
             "sequence", false);
@@ -2127,19 +2127,19 @@ static CatalogResult loadBaseCatalog(Database &db, const ConnectionProfile &p,
             " AND object_type='MATERIALIZED VIEW' AND subobject_name IS NULL ORDER BY object_name",
             "materializedView");
     else if (n.kind == "materializedViews" && p.driver == DatabaseKind::Oracle)
-      query("SELECT m.mview_name,m.staleness,o.object_id,cm.comments AS navidog_comment FROM all_mviews m "
+      query("SELECT m.mview_name,m.staleness,o.object_id,cm.comments AS quesail_comment FROM all_mviews m "
             "LEFT JOIN all_objects o ON o.owner=m.owner AND o.object_name=m.mview_name "
             "AND o.object_type='MATERIALIZED VIEW' AND o.subobject_name IS NULL "
             "LEFT JOIN all_mview_comments cm ON cm.owner=m.owner AND cm.mview_name=m.mview_name "
             "WHERE m.owner=" + sch + " ORDER BY m.mview_name", "materializedView");
     else if (n.kind == "materializedViews")
-      query("SELECT m.mview_name, m.staleness, NULL, cm.comments AS navidog_comment FROM all_mviews m "
+      query("SELECT m.mview_name, m.staleness, NULL, cm.comments AS quesail_comment FROM all_mviews m "
             "LEFT JOIN all_mview_comments cm ON cm.owner=m.owner AND cm.mview_name=m.mview_name "
             "WHERE m.owner=" + sch + " ORDER BY m.mview_name", "materializedView");
     else if (n.kind == "tables" || n.kind == "views")
       query("SELECT o.object_name, o.object_type, " +
             QString(p.driver == DatabaseKind::OceanBaseOracle && n.kind == "views" ? "o.object_id" : "NULL") +
-            ", cm.comments AS navidog_comment FROM all_objects o "
+            ", cm.comments AS quesail_comment FROM all_objects o "
             "LEFT JOIN all_tab_comments cm ON cm.owner=o.owner AND cm.table_name=o.object_name "
             "WHERE o.owner=" + sch + " AND o.object_type=" +
                 literal(n.kind == "tables" ? "TABLE" : "VIEW") +
@@ -2153,12 +2153,12 @@ static CatalogResult loadBaseCatalog(Database &db, const ConnectionProfile &p,
                 " ORDER BY object_name",
             n.kind == "tables" ? "table" : "view");
     else if (n.kind == "columns" && p.driver == DatabaseKind::Dameng)
-      query("SELECT c.column_name,c.data_type,NULL,cm.COMMENT$ AS navidog_comment FROM SYS.ALL_TAB_COLUMNS c "
+      query("SELECT c.column_name,c.data_type,NULL,cm.COMMENT$ AS quesail_comment FROM SYS.ALL_TAB_COLUMNS c "
             "LEFT JOIN SYS.VSYSCOLUMNCOMMENTS cm ON cm.SCHNAME=c.owner AND cm.TVNAME=c.table_name "
             "AND cm.COLNAME=c.column_name WHERE c.owner=" + sch +
             " AND c.table_name=" + obj + " ORDER BY c.column_id", "column", false);
     else if (n.kind == "columns")
-      query("SELECT c.column_name, c.data_type, NULL, cm.comments AS navidog_comment FROM all_tab_columns c "
+      query("SELECT c.column_name, c.data_type, NULL, cm.comments AS quesail_comment FROM all_tab_columns c "
             "LEFT JOIN all_col_comments cm ON cm.owner=c.owner AND cm.table_name=c.table_name "
             "AND cm.column_name=c.column_name WHERE c.owner=" +
                 sch + " AND c.table_name=" + obj + " ORDER BY c.column_id",
@@ -2375,4 +2375,4 @@ QVector<CatalogChildCount> countCatalogChildren(Database &db, const ConnectionPr
   }
   return counts;
 }
-} // namespace navidog
+} // namespace quesail

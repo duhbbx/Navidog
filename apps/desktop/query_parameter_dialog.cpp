@@ -6,7 +6,7 @@
 #include <QLabel>
 #include <QScrollArea>
 
-namespace navidog::ui {
+namespace quesail::ui {
 namespace {
 using Type = QueryParameterType;
 

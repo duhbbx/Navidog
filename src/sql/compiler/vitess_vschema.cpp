@@ -5,7 +5,7 @@
 #include <unordered_set>
 #include <utility>
 
-namespace navidog::sql::compiler {
+namespace quesail::sql::compiler {
 
 QualifiedName VitessParser::vSchemaObject() {
   QualifiedName name{namePart()};
@@ -311,4 +311,4 @@ std::optional<Diagnostic> VitessScriptVSchema::observe(const ModelStatement &que
   return {};
 }
 
-} // namespace navidog::sql::compiler
+} // namespace quesail::sql::compiler

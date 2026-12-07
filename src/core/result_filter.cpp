@@ -1,14 +1,14 @@
-#include "navidog/informix.hpp"
+#include "quesail/informix.hpp"
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <limits>
-#include "navidog/result_filter.hpp"
-#include "navidog/http_services.hpp"
-#include "navidog/vector_service.hpp"
-#include "navidog/data_edit.hpp"
-#include "navidog/json_integer.hpp"
-#include "navidog/sql.hpp"
-#include "navidog/sql/optimizer/interpreter.hpp"
+#include "quesail/result_filter.hpp"
+#include "quesail/http_services.hpp"
+#include "quesail/vector_service.hpp"
+#include "quesail/data_edit.hpp"
+#include "quesail/json_integer.hpp"
+#include "quesail/sql.hpp"
+#include "quesail/sql/optimizer/interpreter.hpp"
 #include <QElapsedTimer>
 #include <QHash>
 #include <QSet>
@@ -16,12 +16,12 @@
 #include <stdexcept>
 #include <sqlite3.h>
 
-namespace navidog {
+namespace quesail {
 namespace {
 namespace Compiler = sql::compiler;
 namespace Local = sql::optimizer;
 constexpr auto localDialect = Compiler::Dialect::PostgreSQL;
-constexpr auto relation = "NAVIDOG_RESULT_CACHE";
+constexpr auto relation = "QUESAIL_RESULT_CACHE";
 constexpr auto cacheDatabase = "cache";
 constexpr auto cacheSchema = "result";
 
@@ -60,7 +60,7 @@ QString sqliteAffinity(const QString& declaration) {
 QVector<int> filterSQLiteRows(const QueryResult& result, const QString& condition, const Cancellation& cancel) {
     if (result.columns.size() > 512) fail("离线 WHERE 最多支持 512 个结果列。");
     if (cancel->load()) fail("筛选已停止。");
-    auto rowId = QString("__navidog_cached_row");
+    auto rowId = QString("__quesail_cached_row");
     while (result.columns.contains(rowId, Qt::CaseInsensitive)) rowId += '_';
     const auto quote = [](const QString& name) { return quoteIdentifier(name, DatabaseKind::SQLite); };
     QStringList fields{quote(rowId) + " INTEGER PRIMARY KEY"};
@@ -424,7 +424,7 @@ QVector<int> filterCachedResult(const QueryResult& result, DatabaseKind driver, 
     const auto text = dialectType(localDialect, "TEXT");
     const auto integer = dialectType(localDialect, "BIGINT");
     const auto boolean = dialectType(localDialect, "BOOLEAN");
-    QString rowId = "NAVIDOG_FILTER_ROW_ID";
+    QString rowId = "QUESAIL_FILTER_ROW_ID";
     while (result.columns.contains(rowId, Qt::CaseInsensitive)) rowId += '_';
     Compiler::TableDefinition table;
     table.database = cacheDatabase;

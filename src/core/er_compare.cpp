@@ -1,11 +1,11 @@
-#include "navidog/er_model.hpp"
+#include "quesail/er_model.hpp"
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QMap>
 #include <algorithm>
 #include <stdexcept>
 
-namespace navidog::er {
+namespace quesail::er {
 QVector<StructureDifference> compare(const Project& model,const Project& target,const Cancellation& cancel) {
     if (model.driver!=target.driver && !(isMySqlFamily(model.driver) && isMySqlFamily(target.driver)))
         throw std::runtime_error("模型与目标数据库方言不兼容");

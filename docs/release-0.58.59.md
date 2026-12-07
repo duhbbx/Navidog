@@ -1,4 +1,4 @@
-# Navidog 0.58.59
+# Quesail 0.58.59
 
 - Added Apache Ignite 2 table structure and SQL data exports. Exports verify the source definition again before saving the file.
 - Added copies of SQL-created table structures with independent caches and indexes. Data copying requires the Calcite engine and SQL transaction support in both source and destination caches. A failed data copy preserves the new table for inspection.

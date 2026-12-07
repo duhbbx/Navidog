@@ -1,8 +1,8 @@
 #include "connection_controller.hpp"
 #include "components.hpp"
 #include "export_paths.hpp"
-#include "navidog/connection_archive.hpp"
-#include "navidog/profile_store.hpp"
+#include "quesail/connection_archive.hpp"
+#include "quesail/profile_store.hpp"
 
 #include <QEventLoop>
 #include <QFormLayout>
@@ -24,8 +24,8 @@
 #include <utility>
 
 namespace {
-using namespace navidog;
-using namespace navidog::ui;
+using namespace quesail;
+using namespace quesail::ui;
 
 class ExportConnectionsDialog final : public Dialog {
 public:
@@ -181,14 +181,14 @@ void ConnectionController::exportConnections(const QString& preferredId) {
     const auto password = dialog.password();
     const auto context = backup.connections.size() == 1 ? exportContext(backup.connections.front()) : ExportContext{};
     const auto path = chooseExportFile(owner_, "保存连接备份", context, "连接备份",
-                                       password.isEmpty() ? "Navidog 连接 (*.json)"
-                                                          : "Navidog 加密连接 (*.ndconn)");
+                                       password.isEmpty() ? "Quesail 连接 (*.json)"
+                                                          : "Quesail 加密连接 (*.ndconn)");
     if (path.isEmpty()) return;
     try {
         archiveOperation(owner_, "正在导出连接…", [&] { exportConnectionArchive(path, backup, password); });
         emit statusChanged(QString("已导出 %1 个连接").arg(backup.connections.size()));
     } catch (const std::exception& error) {
-        navidog::ui::MessageDialog::warning(owner_, "导出连接失败", QString::fromUtf8(error.what()));
+        quesail::ui::MessageDialog::warning(owner_, "导出连接失败", QString::fromUtf8(error.what()));
     }
 }
 
@@ -359,19 +359,19 @@ void ConnectionController::importOpenSshConfig() {
     if (path.isEmpty()) return;
     QFile file(path);
     if (!file.open(QIODevice::ReadOnly) || file.size() > 256 * 1024) {
-        navidog::ui::MessageDialog::warning(owner_, "无法导入 SSH 配置", "请选择可读取且小于 256 KiB 的配置文件。");
+        quesail::ui::MessageDialog::warning(owner_, "无法导入 SSH 配置", "请选择可读取且小于 256 KiB 的配置文件。");
         return;
     }
     QStringList issues;
     auto imported = readOpenSshProfiles(file.readAll(), issues);
     if (imported.connections.isEmpty()) {
-        navidog::ui::MessageDialog::information(owner_, "导入 SSH 配置", issues.isEmpty() ? "没有可导入的 Host 条目。" : issues.join('\n'));
+        quesail::ui::MessageDialog::information(owner_, "导入 SSH 配置", issues.isEmpty() ? "没有可导入的 Host 条目。" : issues.join('\n'));
         return;
     }
     const auto groups = workspace_.groups();
     auto updated = mergeConnectionArchive({profiles_, groups}, std::move(imported), storePath_);
     const auto count = updated.connections.size() - profiles_.size();
-    navidog::ui::Dialog preview(owner_);
+    quesail::ui::Dialog preview(owner_);
     preview.setObjectName("openSshImportPreview");
     preview.setWindowTitle("预览 OpenSSH 导入");
     preview.resize(580, 480);
@@ -398,13 +398,13 @@ void ConnectionController::importOpenSshConfig() {
         emit connectionsImported(std::move(updated.groups));
         emit statusChanged(QString("已导入 %1 个 SSH 连接").arg(count));
     } catch (const std::exception &error) {
-        navidog::ui::MessageDialog::warning(owner_, "导入 SSH 配置失败", QString::fromUtf8(error.what()));
+        quesail::ui::MessageDialog::warning(owner_, "导入 SSH 配置失败", QString::fromUtf8(error.what()));
     }
 }
 
 void ConnectionController::importConnections() {
     const auto path = QFileDialog::getOpenFileName(owner_, "导入连接", exportDirectory(owner_),
-                                                   "Navidog 连接 (*.json *.ndconn)");
+                                                   "Quesail 连接 (*.json *.ndconn)");
     if (path.isEmpty()) return;
     try {
         const auto bytes = readConnectionArchiveFile(path);
@@ -428,6 +428,6 @@ void ConnectionController::importConnections() {
         emit connectionsImported(std::move(updated.groups));
         emit statusChanged(QString("已导入 %1 个连接").arg(count));
     } catch (const std::exception& error) {
-        navidog::ui::MessageDialog::warning(owner_, "导入连接失败", QString::fromUtf8(error.what()));
+        quesail::ui::MessageDialog::warning(owner_, "导入连接失败", QString::fromUtf8(error.what()));
     }
 }

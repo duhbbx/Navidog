@@ -1,14 +1,14 @@
-#include "navidog/impala_catalog.hpp"
-#include "navidog/hive_catalog.hpp"
-#include "navidog/metadata_cache.hpp"
-#include "navidog/source_design.hpp"
-#include "navidog/sql.hpp"
+#include "quesail/impala_catalog.hpp"
+#include "quesail/hive_catalog.hpp"
+#include "quesail/metadata_cache.hpp"
+#include "quesail/source_design.hpp"
+#include "quesail/sql.hpp"
 #include <QRegularExpression>
 #include <QSaveFile>
 #include <QSet>
 #include <algorithm>
 
-namespace navidog {
+namespace quesail {
 namespace {
 constexpr auto kind=DatabaseKind::Impala;
 

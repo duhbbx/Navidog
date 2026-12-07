@@ -1,5 +1,5 @@
 #include "metadata_controller.hpp"
-#include "navidog/query_service.hpp"
+#include "quesail/query_service.hpp"
 #include "query_pane.hpp"
 #include "query_snippet_controller.hpp"
 #include "source_pane.hpp"
@@ -9,13 +9,13 @@
 #include <algorithm>
 
 namespace {
-bool supportsRelatedDatabaseMetadata(navidog::DatabaseKind kind) {
-  using navidog::DatabaseKind;
-  return navidog::isMySqlFamily(kind) || kind == DatabaseKind::SQLServer ||
+bool supportsRelatedDatabaseMetadata(quesail::DatabaseKind kind) {
+  using quesail::DatabaseKind;
+  return quesail::isMySqlFamily(kind) || kind == DatabaseKind::SQLServer ||
          kind == DatabaseKind::Informix || kind == DatabaseKind::GBase8s;
 }
 
-qint64 snapshotBytes(const navidog::MetadataSnapshot &s) {
+qint64 snapshotBytes(const quesail::MetadataSnapshot &s) {
   qint64 bytes = sizeof(s);
   for (const auto &o : s.objects) {
     bytes += sizeof(o) + 2 * (o.key.size() + o.kind.size() + o.database.size() +
@@ -43,8 +43,8 @@ qint64 snapshotBytes(const navidog::MetadataSnapshot &s) {
 } // namespace
 
 MetadataController::MetadataController(
-    navidog::QueryService &service, QTabWidget &tabs,
-    const QVector<navidog::ConnectionProfile> &profiles,
+    quesail::QueryService &service, QTabWidget &tabs,
+    const QVector<quesail::ConnectionProfile> &profiles,
     const QString &cachePath, bool autoRefresh)
     : service_(service), tabs_(tabs), profiles_(profiles), autoRefresh_(autoRefresh) {
   service_.setMetadataCachePath(cachePath);
@@ -57,13 +57,13 @@ MetadataController::MetadataController(
   refreshTimer_.start();
 
   connect(&tabs_, &QTabWidget::currentChanged, this, &MetadataController::scheduleRefresh);
-  connect(&service_, &navidog::QueryService::connectionStatesChanged,
+  connect(&service_, &quesail::QueryService::connectionStatesChanged,
           this, &MetadataController::scheduleRefresh);
-  connect(&service_, &navidog::QueryService::metadataInvalidated,
+  connect(&service_, &quesail::QueryService::metadataInvalidated,
           this, &MetadataController::invalidate);
-  connect(&service_, &navidog::QueryService::metadataCompleted,
+  connect(&service_, &quesail::QueryService::metadataCompleted,
           this, &MetadataController::complete);
-  connect(&service_, &navidog::QueryService::completed, this, [this] {
+  connect(&service_, &quesail::QueryService::completed, this, [this] {
     // The window updates each query's session and transaction state on completion.
     QTimer::singleShot(0, this, [this] {
       for (int i = 0; i < tabs_.count(); ++i)
@@ -72,10 +72,10 @@ MetadataController::MetadataController(
       refreshCurrent();
     });
   });
-  connect(&service_, &navidog::QueryService::catalogCompleted, this, [this] {
+  connect(&service_, &quesail::QueryService::catalogCompleted, this, [this] {
     QTimer::singleShot(0, this, &MetadataController::refreshCurrent);
   });
-  connect(&service_, &navidog::QueryService::tableDesignCompleted,
+  connect(&service_, &quesail::QueryService::tableDesignCompleted,
           this, &MetadataController::scheduleRefresh);
 }
 
@@ -88,7 +88,7 @@ MetadataController::Context MetadataController::contextFor(const WorkspacePane &
   Context context;
   auto database = pane.database;
   if (auto *query = dynamic_cast<const QueryPane *>(&pane);
-      query && query->kind == navidog::WorkspaceTabKind::Query) {
+      query && query->kind == quesail::WorkspaceTabKind::Query) {
     context.editor = query->editor;
     context.schema = query->schema;
     context.sessionLocal = query->sessionContextChanged;
@@ -112,23 +112,23 @@ MetadataController::Context MetadataController::contextFor(const WorkspacePane &
 
   const auto profile = std::find_if(profiles_.cbegin(), profiles_.cend(),
                                     [&](const auto &p) { return p.id == pane.profileId; });
-  if (profile != profiles_.cend() && !navidog::isCommandDatabase(profile->driver)) {
+  if (profile != profiles_.cend() && !quesail::isCommandDatabase(profile->driver)) {
     context.profile = &*profile;
-    context.database = navidog::metadataDatabase(*profile, database);
-    context.key = navidog::metadataKey(*profile, context.database, context.schema);
+    context.database = quesail::metadataDatabase(*profile, database);
+    context.key = quesail::metadataKey(*profile, context.database, context.schema);
   }
   return context;
 }
 
-navidog::MetadataSnapshotPtr MetadataController::snapshot(
-    const navidog::ConnectionProfile &profile, const QString &database,
+quesail::MetadataSnapshotPtr MetadataController::snapshot(
+    const quesail::ConnectionProfile &profile, const QString &database,
     const QString &schema) const {
-  return snapshot(navidog::metadataKey(profile, navidog::metadataDatabase(profile, database), schema));
+  return snapshot(quesail::metadataKey(profile, quesail::metadataDatabase(profile, database), schema));
 }
 
-navidog::MetadataSnapshotPtr MetadataController::snapshot(const QString &key) const {
+quesail::MetadataSnapshotPtr MetadataController::snapshot(const QString &key) const {
   const auto entry = cache_.constFind(key);
-  return entry == cache_.cend() ? navidog::MetadataSnapshotPtr{} : entry->snapshot;
+  return entry == cache_.cend() ? quesail::MetadataSnapshotPtr{} : entry->snapshot;
 }
 
 void MetadataController::removeProfile(const QString &id) {
@@ -169,8 +169,8 @@ bool MetadataController::transactionOpen(const QString &id, const QString &datab
         pane && pane->profileId == id &&
         (pane->database == database || pane->sessionDatabase == database) &&
         (pane->executing ||
-         pane->transactionState == navidog::TransactionState::Active ||
-         pane->transactionState == navidog::TransactionState::Failed))
+         pane->transactionState == quesail::TransactionState::Active ||
+         pane->transactionState == quesail::TransactionState::Failed))
       return true;
   return false;
 }
@@ -200,12 +200,12 @@ void MetadataController::updateEditorSnapshots(const Context &context) {
   context.editor->setMetadataSnapshot(snapshot(context.key), relatedSnapshots(context));
 }
 
-QVector<navidog::MetadataSnapshotPtr> MetadataController::relatedSnapshots(const Context &context) const {
-  QVector<navidog::MetadataSnapshotPtr> related;
+QVector<quesail::MetadataSnapshotPtr> MetadataController::relatedSnapshots(const Context &context) const {
+  QVector<quesail::MetadataSnapshotPtr> related;
   const auto &profile = *context.profile;
   if (!supportsRelatedDatabaseMetadata(profile.driver))
     return related;
-  const auto identity = navidog::metadataIdentity(profile);
+  const auto identity = quesail::metadataIdentity(profile);
   for (auto entry = snapshotOrder_.crbegin(); entry != snapshotOrder_.crend(); ++entry) {
     const auto candidate = snapshot(*entry);
     if (!candidate || candidate->profileId != profile.id || candidate->identity != identity ||
@@ -232,7 +232,7 @@ bool MetadataController::request(const Context &context, bool refresh) {
   return true;
 }
 
-void MetadataController::complete(const QString &requestId, const navidog::MetadataResult &result) {
+void MetadataController::complete(const QString &requestId, const quesail::MetadataResult &result) {
   const auto it = requests_.find(requestId);
   if (it == requests_.end())
     return;
@@ -276,7 +276,7 @@ void MetadataController::invalidate(const QString &id, const QString &database) 
     if (!snapshot || snapshot->profileId != id || snapshot->invalidated ||
         (!database.isEmpty() && snapshot->database != database))
       continue;
-    auto invalidated = std::make_shared<navidog::MetadataSnapshot>(*snapshot);
+    auto invalidated = std::make_shared<quesail::MetadataSnapshot>(*snapshot);
     invalidated->invalidated = true;
     it->snapshot = std::move(invalidated);
     publish(it.key(), id);
@@ -297,7 +297,7 @@ void MetadataController::evictSnapshots() {
 }
 
 void MetadataController::publish(const QString &key, const QString &profileId,
-                                 const navidog::MetadataResult *refreshResult) {
+                                 const quesail::MetadataResult *refreshResult) {
   for (int i = 0; i < tabs_.count(); ++i) {
     auto *pane = dynamic_cast<WorkspacePane *>(tabs_.widget(i));
     if (!pane || pane->profileId != profileId || pane->property("closingWorkspace").toBool())

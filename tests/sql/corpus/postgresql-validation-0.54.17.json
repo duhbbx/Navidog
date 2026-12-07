@@ -149,27 +149,27 @@
   ],
   "installation": {
     "version": "0.54.17",
-    "installed_path": "/Applications/Navidog.app",
+    "installed_path": "/Applications/Quesail.app",
     "processes": 1,
     "workspace_tabs": 4,
     "workspace_verified": true,
     "binary_sha256": "d99081ac2a5799e3aabe89f04ca5498326b8634634a7989c749e92c456e08359",
     "removed_obsolete_artifacts": [
-      "Navidog-0.54.16-macOS-Arm-Portable.zip",
-      "Navidog-0.54.16-macOS-Arm-Setup.pkg",
-      "Navidog-0.54.16-macOS-Arm-Portable.zip.sha256",
-      "Navidog-0.54.16-macOS-Arm-Setup.pkg.sha256",
-      "Navidog.app",
-      "Navidog-before-0.54.17.app"
+      "Quesail-0.54.16-macOS-Arm-Portable.zip",
+      "Quesail-0.54.16-macOS-Arm-Setup.pkg",
+      "Quesail-0.54.16-macOS-Arm-Portable.zip.sha256",
+      "Quesail-0.54.16-macOS-Arm-Setup.pkg.sha256",
+      "Quesail.app",
+      "Quesail-before-0.54.17.app"
     ]
   },
   "artifacts": [
     {
-      "path": "dist/Navidog-0.54.17-macOS-Arm-Portable.zip",
+      "path": "dist/Quesail-0.54.17-macOS-Arm-Portable.zip",
       "sha256": "73a7a6b99e064b39a5fbba811a6c3ed3f797bcd75eb09cdbfd07a5bd9dc4d9b9"
     },
     {
-      "path": "dist/Navidog-0.54.17-macOS-Arm-Setup.pkg",
+      "path": "dist/Quesail-0.54.17-macOS-Arm-Setup.pkg",
       "sha256": "4bf9dfb1d7a92a67bb3711043dc9eb7f3c2193b70e40883f4071ec3f99a6c6c9"
     }
   ]

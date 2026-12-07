@@ -1,15 +1,15 @@
-#include "navidog/materialize.hpp"
-#include "navidog/questdb.hpp"
-#include "navidog/risingwave.hpp"
-#include "navidog/tdengine.hpp"
-#include "navidog/analytical_jdbc.hpp"
-#include "navidog/olap_workbench.hpp"
+#include "quesail/materialize.hpp"
+#include "quesail/questdb.hpp"
+#include "quesail/risingwave.hpp"
+#include "quesail/tdengine.hpp"
+#include "quesail/analytical_jdbc.hpp"
+#include "quesail/olap_workbench.hpp"
 #include "data_pane.hpp"
 #include "components.hpp"
-#include "navidog/node_actions.hpp"
-#include "navidog/database_tools.hpp"
-#include "navidog/operation_timing.hpp"
-#include "navidog/query_service.hpp"
+#include "quesail/node_actions.hpp"
+#include "quesail/database_tools.hpp"
+#include "quesail/operation_timing.hpp"
+#include "quesail/query_service.hpp"
 #include "result_grid.hpp"
 #include <QActionGroup>
 #include <QTableView>
@@ -41,13 +41,13 @@
 namespace {
 bool nullValue(const QVariant& v){return !v.isValid() || v.isNull();}
 bool sameValue(const QVariant& a,const QVariant& b){return nullValue(a)||nullValue(b)?nullValue(a)&&nullValue(b):a.userType()==b.userType() && a==b;}
-bool binary(const navidog::TableColumn& column) {
+bool binary(const quesail::TableColumn& column) {
     const auto type = column.type.section('(', 0, 0).trimmed().toUpper();
     const bool blob = type.contains("BLOB") && type != "BLOB SUB_TYPE 1" && type != "BLOB SUB_TYPE TEXT";
     return blob || type == "BYTEA" || type == "BINARY" || type == "VARBINARY" || type == "IMAGE" ||
         column.type.endsWith("FOR BIT DATA", Qt::CaseInsensitive);
 }
-using Filter = navidog::DataFilter;
+using Filter = quesail::DataFilter;
 const QVector<QPair<QString, Filter>>& filterOperations() {
     static const QVector<QPair<QString, Filter>> operations{
         {"等于", Filter::Equal}, {"不等于", Filter::NotEqual}, {"包含", Filter::Contains},
@@ -62,8 +62,8 @@ bool filterNeedsValue(Filter operation) {
     return operation != Filter::None && operation != Filter::IsNull && operation != Filter::IsNotNull;
 }
 
-QVector<navidog::DataSortTerm> selectedOrder(const navidog::DataPageRequest& request,
-                                             const navidog::TableDefinition& schema) {
+QVector<quesail::DataSortTerm> selectedOrder(const quesail::DataPageRequest& request,
+                                             const quesail::TableDefinition& schema) {
     if (!request.order.isEmpty())
         return request.order;
     if (request.sortColumn >= 0 && request.sortColumn < schema.columns.size())
@@ -71,17 +71,17 @@ QVector<navidog::DataSortTerm> selectedOrder(const navidog::DataPageRequest& req
     return {};
 }
 
-class DataCriteriaDialog final : public navidog::ui::Dialog {
+class DataCriteriaDialog final : public quesail::ui::Dialog {
 public:
-    DataCriteriaDialog(const navidog::TableDefinition& schema, navidog::DataPageRequest request,
-                       navidog::DatabaseKind driver, QWidget* parent)
+    DataCriteriaDialog(const quesail::TableDefinition& schema, quesail::DataPageRequest request,
+                       quesail::DatabaseKind driver, QWidget* parent)
         : Dialog(parent), request_(std::move(request)), driver_(driver),
-          iotdbTable_(schema.node.tableProperties.value("iotdbTable",true).toBool()), cql_(navidog::isCqlFamily(driver)) {
-        namespace ui = navidog::ui;
+          iotdbTable_(schema.node.tableProperties.value("iotdbTable",true).toBool()), cql_(quesail::isCqlFamily(driver)) {
+        namespace ui = quesail::ui;
         using Icon = ui::QuickActionIcon;
         for (const auto& field : schema.columns) {
-            if (!cql_ || navidog::cqlDataFilterColumn(schema, field.name)) filterFields_ << field.name;
-            if (!cql_ || navidog::cqlDataSortColumn(schema, field.name)) sortFields_ << field.name;
+            if (!cql_ || quesail::cqlDataFilterColumn(schema, field.name)) filterFields_ << field.name;
+            if (!cql_ || quesail::cqlDataSortColumn(schema, field.name)) sortFields_ << field.name;
         }
         cqlPartition_ = schema.node.tableProperties.value("cqlPartitionFields").toStringList();
         setObjectName("dataCriteriaDialog");
@@ -155,7 +155,7 @@ public:
         auto filters = initial.filters;
         if (filters.isEmpty() && initial.filter != Filter::None &&
             initial.filterColumn >= 0 && initial.filterColumn < schema.columns.size())
-            filters << navidog::DataFilterTerm{schema.columns.at(initial.filterColumn).name, initial.filter, initial.filterValue};
+            filters << quesail::DataFilterTerm{schema.columns.at(initial.filterColumn).name, initial.filter, initial.filterValue};
         for (const auto& filter : filters)
             addFilter(filter);
         for (const auto& sort : selectedOrder(initial, schema))
@@ -189,23 +189,23 @@ public:
         updateButtons();
     }
 
-    navidog::DataPageRequest request() const { return request_; }
+    quesail::DataPageRequest request() const { return request_; }
 
 private:
     struct Rule {
         QWidget* widget;
-        navidog::ui::Select* field;
-        navidog::ui::Select* op;
+        quesail::ui::Select* field;
+        quesail::ui::Select* op;
         QLineEdit* value;
     };
-    navidog::DataPageRequest request_;
-    navidog::DatabaseKind driver_;
+    quesail::DataPageRequest request_;
+    quesail::DatabaseKind driver_;
     const bool iotdbTable_;
     bool cql_;
     QStringList filterFields_, sortFields_, cqlPartition_;
     QVBoxLayout *filterRows_, *sortRows_;
     QToolButton *addFilter_, *addSort_;
-    navidog::ui::Select* mode_;
+    quesail::ui::Select* mode_;
     QCheckBox* whereMode_;
     QPlainTextEdit* where_;
     QLabel* feedback_;
@@ -217,7 +217,7 @@ private:
         auto* controls = new QHBoxLayout(widget);
         controls->setContentsMargins(0, 0, 0, 0);
         controls->setSpacing(5);
-        auto* column = new navidog::ui::Select;
+        auto* column = new quesail::ui::Select;
         column->setObjectName("dataCriteriaField");
         column->setAccessibleName(fieldLabel);
         column->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
@@ -229,14 +229,14 @@ private:
         if (!field.isEmpty())
             column->setCurrentIndex(column->findData(field));
         controls->addWidget(column, 1);
-        auto* op = new navidog::ui::Select;
+        auto* op = new quesail::ui::Select;
         op->setObjectName("dataCriteriaOperation");
         controls->addWidget(op);
         return {widget, column, op, nullptr};
     }
 
-    void addFilter(const navidog::DataFilterTerm& initial) {
-        if (filterFields_.isEmpty() || filters_.size() >= navidog::maxDataFilterTerms)
+    void addFilter(const quesail::DataFilterTerm& initial) {
+        if (filterFields_.isEmpty() || filters_.size() >= quesail::maxDataFilterTerms)
             return;
         auto filter = row(initial.column, filterFields_, "dataConditionRow", "筛选字段");
         const auto operations = [this, filter](Filter preferred) {
@@ -255,7 +255,7 @@ private:
         });
         filter.op->setAccessibleName("筛选运算符");
         auto* controls = static_cast<QHBoxLayout*>(filter.widget->layout());
-        filter.value = new navidog::ui::TextInput;
+        filter.value = new quesail::ui::TextInput;
         filter.value->setObjectName("dataCriteriaValue");
         filter.value->setPlaceholderText("筛选值");
         filter.value->setAccessibleName("筛选值");
@@ -272,17 +272,17 @@ private:
         updateButtons();
     }
 
-    void addSort(const navidog::DataSortTerm& initial) {
-        if (sortFields_.isEmpty() || sorts_.size() >= navidog::maxDataSortTerms)
+    void addSort(const quesail::DataSortTerm& initial) {
+        if (sortFields_.isEmpty() || sorts_.size() >= quesail::maxDataSortTerms)
             return;
         auto sort = row(initial.column, sortFields_, "dataOrderingRow", "排序字段");
         sort.op->setAccessibleName("排序方向");
         sort.op->addItems({"升序", "降序"});
         sort.op->setCurrentIndex(initial.descending ? 1 : 0);
         auto* controls = static_cast<QHBoxLayout*>(sort.widget->layout());
-        using Icon = navidog::ui::QuickActionIcon;
+        using Icon = quesail::ui::QuickActionIcon;
         for (const int delta : {-1, 1}) {
-            auto* move = new navidog::ui::Button(delta < 0 ? "上移" : "下移",
+            auto* move = new quesail::ui::Button(delta < 0 ? "上移" : "下移",
                 delta < 0 ? "moveDataOrderUp" : "moveDataOrderDown", delta < 0 ? Icon::Up : Icon::Down);
             controls->addWidget(move);
             connect(move, &QToolButton::clicked, this, [this, widget = sort.widget, delta] {
@@ -302,7 +302,7 @@ private:
     }
 
     void addRemoveButton(const Rule& rule, QVector<Rule>& rules, QVBoxLayout* layout) {
-        auto* remove = new navidog::ui::Button("移除", "removeDataCriterion", navidog::ui::QuickActionIcon::Remove);
+        auto* remove = new quesail::ui::Button("移除", "removeDataCriterion", quesail::ui::QuickActionIcon::Remove);
         rule.widget->layout()->addWidget(remove);
         connect(remove, &QToolButton::clicked, this, [this, &rules, layout, widget = rule.widget] {
             const auto it = std::find_if(rules.begin(), rules.end(), [widget](const auto& row) { return row.widget == widget; });
@@ -315,8 +315,8 @@ private:
     }
 
     void updateButtons() {
-        addFilter_->setEnabled(!filterFields_.isEmpty() && filters_.size() < navidog::maxDataFilterTerms);
-        addSort_->setEnabled(!sortFields_.isEmpty() && sorts_.size() < navidog::maxDataSortTerms);
+        addFilter_->setEnabled(!filterFields_.isEmpty() && filters_.size() < quesail::maxDataFilterTerms);
+        addSort_->setEnabled(!sortFields_.isEmpty() && sorts_.size() < quesail::maxDataSortTerms);
         for (int i = 0; i < sorts_.size(); ++i) {
             sorts_[i].widget->findChild<QToolButton*>("moveDataOrderUp")->setEnabled(i > 0);
             sorts_[i].widget->findChild<QToolButton*>("moveDataOrderDown")->setEnabled(i + 1 < sorts_.size());
@@ -324,14 +324,14 @@ private:
     }
 
     void applyCriteria() {
-        QVector<navidog::DataFilterTerm> filters;
-        QVector<navidog::DataSortTerm> order;
+        QVector<quesail::DataFilterTerm> filters;
+        QVector<quesail::DataSortTerm> order;
         QSet<QString> sorted;
         const auto notify = [this](const QString& message) { feedback_->setText(message); feedback_->show(); };
         QString expression;
         if (whereMode_->isChecked()) {
             try {
-                expression = navidog::dataWhereExpression(driver_, where_->toPlainText(),iotdbTable_);
+                expression = quesail::dataWhereExpression(driver_, where_->toPlainText(),iotdbTable_);
             } catch (const std::exception& error) {
                 notify(QString::fromUtf8(error.what()));
                 where_->setFocus();
@@ -344,7 +344,7 @@ private:
                 notify("筛选条件中有字段已不存在，请重新选择。");
                 return;
             }
-            filters << navidog::DataFilterTerm{name, static_cast<Filter>(filter.op->currentData().toInt()),
+            filters << quesail::DataFilterTerm{name, static_cast<Filter>(filter.op->currentData().toInt()),
                                               filter.value->text()};
         }
         for (const auto& sort : sorts_) {
@@ -354,7 +354,7 @@ private:
                 return;
             }
             sorted.insert(name);
-            order << navidog::DataSortTerm{name, sort.op->currentIndex() == 1};
+            order << quesail::DataSortTerm{name, sort.op->currentIndex() == 1};
         }
         request_.filters = std::move(filters);
         request_.filterExpression = std::move(expression);
@@ -374,17 +374,17 @@ private:
 class CellDelegate final : public QStyledItemDelegate {
 public:
     using QStyledItemDelegate::QStyledItemDelegate;
-    QWidget* createEditor(QWidget* parent,const QStyleOptionViewItem&,const QModelIndex&)const override{return new navidog::ui::TextInput(parent);}
+    QWidget* createEditor(QWidget* parent,const QStyleOptionViewItem&,const QModelIndex&)const override{return new quesail::ui::TextInput(parent);}
     void setEditorData(QWidget* editor,const QModelIndex& index)const override{static_cast<QLineEdit*>(editor)->setText(index.data(Qt::EditRole).toString());}
     void setModelData(QWidget* editor,QAbstractItemModel* model,const QModelIndex& index)const override{model->setData(index,static_cast<QLineEdit*>(editor)->text());}
 };
 
-class CachedQueryRowsDialog final : public navidog::ui::Dialog {
-    navidog::QueryService& service_;
-    const navidog::ConnectionProfile& target_;
+class CachedQueryRowsDialog final : public quesail::ui::Dialog {
+    quesail::QueryService& service_;
+    const quesail::ConnectionProfile& target_;
     DataGridModel* model_ = nullptr;
-    navidog::ui::ObjectGrid* grid_ = nullptr;
-    navidog::ui::Button *insert_ = nullptr, *remove_ = nullptr, *commit_ = nullptr, *close_ = nullptr;
+    quesail::ui::ObjectGrid* grid_ = nullptr;
+    quesail::ui::Button *insert_ = nullptr, *remove_ = nullptr, *commit_ = nullptr, *close_ = nullptr;
     QLabel* status_ = nullptr;
     QString requestId_;
     bool stale_ = false;
@@ -392,20 +392,20 @@ class CachedQueryRowsDialog final : public navidog::ui::Dialog {
     void updateActions() {
         const bool idle = requestId_.isEmpty();
         grid_->setEnabled(idle);
-        const bool quest = target_.driver==navidog::DatabaseKind::QuestDb;
-        const bool trino = target_.driver==navidog::DatabaseKind::Dremio || navidog::isTrinoFamily(target_.driver);
-        const bool streaming=navidog::isStreamingSql(target_.driver);
+        const bool quest = target_.driver==quesail::DatabaseKind::QuestDb;
+        const bool trino = target_.driver==quesail::DatabaseKind::Dremio || quesail::isTrinoFamily(target_.driver);
+        const bool streaming=quesail::isStreamingSql(target_.driver);
         insert_->setEnabled(idle && (!(quest || trino || streaming) || (model_->canInsertSingleRow && !model_->pendingCount())));
         auto removable = !grid_->selectionModel()->selectedIndexes().isEmpty();
         if ((quest || trino || streaming) && removable) {
             QSet<int> rows;
             for (const auto& index:grid_->selectionModel()->selectedIndexes()) rows.insert(index.row());
             removable = (trino || streaming) ? model_->canDeleteStagedRows(rows.values()) :
-                rows.size()==1 && model_->rows[*rows.cbegin()].state==navidog::DataRowState::Inserted;
+                rows.size()==1 && model_->rows[*rows.cbegin()].state==quesail::DataRowState::Inserted;
         }
-        if (target_.driver==navidog::DatabaseKind::Tdengine && !navidog::tdengineCanDelete(model_->schema)) {
+        if (target_.driver==quesail::DatabaseKind::Tdengine && !quesail::tdengineCanDelete(model_->schema)) {
             for (const auto& index : grid_->selectionModel()->selectedIndexes())
-                if (model_->rows[index.row()].state!=navidog::DataRowState::Inserted) { removable=false; break; }
+                if (model_->rows[index.row()].state!=quesail::DataRowState::Inserted) { removable=false; break; }
         }
         remove_->setEnabled(idle && removable);
         commit_->setEnabled(idle && model_->pendingCount() > 0);
@@ -426,13 +426,13 @@ class CachedQueryRowsDialog final : public navidog::ui::Dialog {
         updateActions();
     }
 
-    void finish(const QString& id, const navidog::DataCommitResult& result) {
+    void finish(const QString& id, const quesail::DataCommitResult& result) {
         if (requestId_ != id) return;
         requestId_.clear();
         if (result.commitUnknown || (result.error.isEmpty() && !result.cancelled)) {
             stale_ = true;
             if (result.commitUnknown)
-                navidog::ui::MessageDialog::information(this, "提交结果待核对",
+                quesail::ui::MessageDialog::information(this, "提交结果待核对",
                     result.error + "\n请重新运行查询确认提交结果。");
             QDialog::accept();
             return;
@@ -442,11 +442,11 @@ class CachedQueryRowsDialog final : public navidog::ui::Dialog {
     }
 
 public:
-    CachedQueryRowsDialog(QWidget* parent, navidog::QueryService& service,
-                          const navidog::ConnectionProfile& target, const navidog::TableDefinition& table,
-                          const navidog::QueryResult& original,const QVector<QString>& versions)
+    CachedQueryRowsDialog(QWidget* parent, quesail::QueryService& service,
+                          const quesail::ConnectionProfile& target, const quesail::TableDefinition& table,
+                          const quesail::QueryResult& original,const QVector<QString>& versions)
         : Dialog(parent), service_(service), target_(target) {
-        namespace ui = navidog::ui;
+        namespace ui = quesail::ui;
         using Icon = ui::QuickActionIcon;
         setObjectName("editCachedQueryRows");
         const auto relation=table.node.schema.isEmpty() ? table.node.object : table.node.schema + '.' + table.node.object;
@@ -455,7 +455,7 @@ public:
         auto* layout = new QVBoxLayout(this);
         auto* tools = new QHBoxLayout;
         insert_ = new ui::Button("新增行", "insertCachedQueryRow", Icon::Add);
-        const bool quest = target.driver==navidog::DatabaseKind::QuestDb;
+        const bool quest = target.driver==quesail::DatabaseKind::QuestDb;
         remove_ = new ui::Button(quest ? "移除新增草稿" : "删除所选行", "deleteCachedQueryRows", Icon::Remove);
         tools->addWidget(insert_);
         tools->addWidget(remove_);
@@ -463,30 +463,30 @@ public:
         layout->addLayout(tools);
         grid_ = new ui::ObjectGrid(this);
         model_ = new DataGridModel(grid_);
-        navidog::DataPageResult page;
+        quesail::DataPageResult page;
         page.schema = table;
         page.result = original;
         page.versions=versions;
-        const bool trino = target.driver==navidog::DatabaseKind::Dremio || navidog::isTrinoFamily(target.driver);
-        const bool streaming=navidog::isStreamingSql(target.driver);
+        const bool trino = target.driver==quesail::DatabaseKind::Dremio || quesail::isTrinoFamily(target.driver);
+        const bool streaming=quesail::isStreamingSql(target.driver);
         page.editable = !(quest || trino || streaming);
-        if (target.driver==navidog::DatabaseKind::RisingWave) {
-            page.canInsertSingleRow=navidog::canInsertRisingWaveRows(target,table);
-            page.canUpdateSingleRow=navidog::canChangeRisingWaveRows(target,table);
-        } else if (target.driver==navidog::DatabaseKind::Materialize) {
-            page.canInsertSingleRow=page.canUpdateSingleRow=navidog::canEditMaterializeRows(target,table);
+        if (target.driver==quesail::DatabaseKind::RisingWave) {
+            page.canInsertSingleRow=quesail::canInsertRisingWaveRows(target,table);
+            page.canUpdateSingleRow=quesail::canChangeRisingWaveRows(target,table);
+        } else if (target.driver==quesail::DatabaseKind::Materialize) {
+            page.canInsertSingleRow=page.canUpdateSingleRow=quesail::canEditMaterializeRows(target,table);
         }
         if (trino) {
             page.canInsertSingleRow=table.node.tableProperties.contains("trinoIcebergVersion") ||
                 table.node.tableProperties.contains("prestoDataDdl") ||
                 table.node.tableProperties.value("dremioIceberg").toBool();
             page.canUpdateSingleRow=table.node.tableProperties.contains("dremioSnapshot") ||
-                (target.driver==navidog::DatabaseKind::Trino &&
+                (target.driver==quesail::DatabaseKind::Trino &&
                  page.canInsertSingleRow && versions.size()==original.rows.size());
         }
         if (quest) {
-            page.canInsertSingleRow = navidog::canInsertQuestDbRows(target,table);
-            page.canUpdateSingleRow = navidog::canUpdateQuestDbRow(target,table);
+            page.canInsertSingleRow = quesail::canInsertQuestDbRows(target,table);
+            page.canUpdateSingleRow = quesail::canUpdateQuestDbRow(target,table);
         }
         model_->setPage(page);
         grid_->setModel(model_);
@@ -498,8 +498,8 @@ public:
         layout->addWidget(grid_, 1);
         status_ = new QLabel(QString("当前结果有 %1 行。双击可编辑的单元格，提交时会核对原始值。")
                                  .arg(original.rows.size()));
-        if (target.driver==navidog::DatabaseKind::Trino) status_->setText("Iceberg 每次提交一行，提交时核对原记录与文件。");
-        if (target.driver==navidog::DatabaseKind::PrestoSql) status_->setText(
+        if (target.driver==quesail::DatabaseKind::Trino) status_->setText("Iceberg 每次提交一行，提交时核对原记录与文件。");
+        if (target.driver==quesail::DatabaseKind::PrestoSql) status_->setText(
             table.node.tableProperties.value("prestoAcidDelete").toBool() ?
                 "可新增一行，或删除最多 10 条 Hive ACID 记录。" : "可新增一行。");
         if (quest)
@@ -528,7 +528,7 @@ public:
             const auto index = grid_->indexAt(pos);
             if (!index.isValid() || !(model_->flags(index) & Qt::ItemIsEditable)) return;
             ui::ContextMenu menu(this);
-            if (target_.driver!=navidog::DatabaseKind::ManticoreSearch)
+            if (target_.driver!=quesail::DatabaseKind::ManticoreSearch)
                 menu.addAction("设为 NULL", this, [this, index] { model_->setData(index, QVariant{}); });
             menu.addAction("使用默认值", this, [this, index] { model_->useDefault(index); })
                 ->setEnabled(model_->canUseDefault(index));
@@ -540,7 +540,7 @@ public:
         connect(model_, &DataGridModel::pendingChanged, this, &CachedQueryRowsDialog::updateActions);
         connect(grid_->selectionModel(), &QItemSelectionModel::selectionChanged,
                 this, &CachedQueryRowsDialog::updateActions);
-        connect(&service_, &navidog::QueryService::dataCommitCompleted, this, &CachedQueryRowsDialog::finish);
+        connect(&service_, &quesail::QueryService::dataCommitCompleted, this, &CachedQueryRowsDialog::finish);
         updateActions();
     }
 
@@ -549,7 +549,7 @@ public:
         if (!requestId_.isEmpty()) return;
         close_->setFocus();
         if (model_->pendingCount() &&
-            navidog::ui::MessageDialog::question(this, "关闭结果编辑", "放弃尚未提交的数据修改？",
+            quesail::ui::MessageDialog::question(this, "关闭结果编辑", "放弃尚未提交的数据修改？",
                 QMessageBox::Discard | QMessageBox::Cancel, QMessageBox::Cancel) != QMessageBox::Discard)
             return;
         QDialog::reject();
@@ -557,22 +557,22 @@ public:
 };
 }
 
-bool editCachedQueryRows(QWidget* parent, navidog::QueryService& service,
-                         const navidog::ConnectionProfile& profile, const navidog::TableDefinition& table,
-                         const navidog::QueryResult& original,const QVector<QString>& versions) {
+bool editCachedQueryRows(QWidget* parent, quesail::QueryService& service,
+                         const quesail::ConnectionProfile& profile, const quesail::TableDefinition& table,
+                         const quesail::QueryResult& original,const QVector<QString>& versions) {
     CachedQueryRowsDialog editor(parent, service, profile, table, original,versions);
     editor.exec();
     return editor.stale();
 }
 
 QVariant DataGridModel::data(const QModelIndex& i,int role)const {
-    if(!i.isValid() || i.row()>=rows.size() || i.column()>=schema.columns.size())return {};const auto& row=rows[i.row()];const auto& value=row.values[i.column()];bool defaultValue=row.defaulted.contains(i.column()) || (row.state==navidog::DataRowState::Inserted && !row.touched.contains(i.column()));
+    if(!i.isValid() || i.row()>=rows.size() || i.column()>=schema.columns.size())return {};const auto& row=rows[i.row()];const auto& value=row.values[i.column()];bool defaultValue=row.defaulted.contains(i.column()) || (row.state==quesail::DataRowState::Inserted && !row.touched.contains(i.column()));
     if(role==Qt::EditRole)return value.userType()==QMetaType::QByteArray?QString::fromLatin1(value.toByteArray().toHex()):value;
     if(role==Qt::DisplayRole || role==Qt::ToolTipRole) {
         if(defaultValue)return QString("DEFAULT");if(nullValue(value))return QString("NULL");if(value.userType()==QMetaType::QByteArray)return QString("[BLOB: %1 bytes]").arg(value.toByteArray().size());auto text=value.toString();auto max=role==Qt::ToolTipRole?1024:150;return text.size()>max?text.left(max)+"…":text;
     }
-    if(role==Qt::BackgroundRole){if(row.state==navidog::DataRowState::Deleted)return QColor("#fbe8e6");if(row.state==navidog::DataRowState::Inserted)return QColor("#e7f4ec");if(row.touched.contains(i.column()))return QColor("#fff2ce");}
-    if(role==Qt::FontRole && row.state==navidog::DataRowState::Deleted){QFont f;f.setStrikeOut(true);return f;}
+    if(role==Qt::BackgroundRole){if(row.state==quesail::DataRowState::Deleted)return QColor("#fbe8e6");if(row.state==quesail::DataRowState::Inserted)return QColor("#e7f4ec");if(row.touched.contains(i.column()))return QColor("#fff2ce");}
+    if(role==Qt::FontRole && row.state==quesail::DataRowState::Deleted){QFont f;f.setStrikeOut(true);return f;}
     if(role==Qt::ForegroundRole && (defaultValue || nullValue(value)))return QColor("#8291a1");
     return {};
 }
@@ -580,19 +580,19 @@ QVariant DataGridModel::headerData(int index,Qt::Orientation o,int role)const {
     if(o==Qt::Horizontal && role==Qt::UserRole)return index>=0 && index<schema.columns.size()?QVariant(schema.columns[index].name):QVariant{};
     if(role!=Qt::DisplayRole)return {};
     if(o==Qt::Horizontal){if(index<0 || index>=schema.columns.size())return {};auto c=schema.columns[index];return c.name+"\n"+c.type;}
-    if(index<0 || index>=rows.size())return {};auto state=rows[index].state;return QString(state==navidog::DataRowState::Inserted?"+ ":state==navidog::DataRowState::Deleted?"− ":state==navidog::DataRowState::Modified?"● ":"")+QString::number(index+1);
+    if(index<0 || index>=rows.size())return {};auto state=rows[index].state;return QString(state==quesail::DataRowState::Inserted?"+ ":state==quesail::DataRowState::Deleted?"− ":state==quesail::DataRowState::Modified?"● ":"")+QString::number(index+1);
 }
 Qt::ItemFlags DataGridModel::flags(const QModelIndex& i)const {
     auto flags = QAbstractTableModel::flags(i);
     if (!i.isValid()) return flags;
-    using State = navidog::DataRowState;
+    using State = quesail::DataRowState;
     const auto& row = rows[i.row()];
     const auto state = row.state;
     const auto& column = schema.columns[i.column()];
     const bool modifyCql = canModifyCqlRow && !column.primaryKey &&
         (state == State::Modified || (state == State::Clean && !pendingCount())) &&
-        navidog::canModifyCqlDataRow(schema, row.original);
-    const bool updateSingle = canUpdateSingleRow && !navidog::questDbDesignated(column) &&
+        quesail::canModifyCqlDataRow(schema, row.original);
+    const bool updateSingle = canUpdateSingleRow && !quesail::questDbDesignated(column) &&
         (state == State::Modified || (state == State::Clean && !pendingCount()));
     const bool canEdit = (editable && state != State::Deleted) ||
         (canInsertSingleRow && state == State::Inserted) || modifyCql || updateSingle;
@@ -604,7 +604,7 @@ Qt::ItemFlags DataGridModel::flags(const QModelIndex& i)const {
          schema.node.tableProperties.value("ignite2Transactional").toBool() ||
          schema.node.tableProperties.value("phoenixWritable").toBool());
     const bool fixedTdengine = schema.node.tableProperties.value("tdengineDataGrid").toBool() &&
-        (navidog::tdengineTag(column) || (state!=State::Inserted && column.primaryKey));
+        (quesail::tdengineTag(column) || (state!=State::Inserted && column.primaryKey));
     const bool fixedSeriesKey=(schema.node.tableProperties.value("iotdbDataGrid").toBool() ||
         schema.node.tableProperties.value("cnosDataGrid").toBool()) &&
         state!=State::Inserted && column.primaryKey;
@@ -617,24 +617,24 @@ bool DataGridModel::setData(const QModelIndex& i,const QVariant& input,int role)
     if(binary(schema.columns[i.column()]) && value.userType()==QMetaType::QString){auto hex=value.toString();hex.remove(' ');if(!QRegularExpression("^(?:[0-9a-fA-F]{2})*$").match(hex).hasMatch())return false;value=QByteArray::fromHex(hex.toLatin1());}
     if(value.userType()==QMetaType::QByteArray?value.toByteArray().size()>65536:value.toString().size()>32768)return false;
     auto& row=rows[i.row()];row.values[i.column()]=value;row.defaulted.remove(i.column());row.touched.insert(i.column());
-    if(row.state!=navidog::DataRowState::Inserted){if(sameValue(value,row.original[i.column()]))row.touched.remove(i.column());row.state=row.touched.isEmpty()?navidog::DataRowState::Clean:navidog::DataRowState::Modified;}
+    if(row.state!=quesail::DataRowState::Inserted){if(sameValue(value,row.original[i.column()]))row.touched.remove(i.column());row.state=row.touched.isEmpty()?quesail::DataRowState::Clean:quesail::DataRowState::Modified;}
     emit dataChanged(i,i);emit headerDataChanged(Qt::Vertical,i.row(),i.row());emit pendingChanged();return true;
 }
-void DataGridModel::setPage(const navidog::DataPageResult& page){beginResetModel();schema=page.schema;editable=page.editable;canInsertSingleRow=page.canInsertSingleRow;canModifyCqlRow=page.canModifyCqlRow;canUpdateSingleRow=page.canUpdateSingleRow;rows.clear();for(int i=0;i<page.result.rows.size();++i){navidog::DataRowChange row;row.original=row.values=page.result.rows[i];row.version=page.versions.value(i);rows<<row;}endResetModel();emit pendingChanged();}
-void DataGridModel::addRow(){if((!editable && (!canInsertSingleRow || pendingCount())) || rows.size()>=1000)return;int index=rows.size();beginInsertRows({},index,index);navidog::DataRowChange row;row.state=navidog::DataRowState::Inserted;row.values.resize(schema.columns.size());rows<<row;endInsertRows();emit pendingChanged();}
+void DataGridModel::setPage(const quesail::DataPageResult& page){beginResetModel();schema=page.schema;editable=page.editable;canInsertSingleRow=page.canInsertSingleRow;canModifyCqlRow=page.canModifyCqlRow;canUpdateSingleRow=page.canUpdateSingleRow;rows.clear();for(int i=0;i<page.result.rows.size();++i){quesail::DataRowChange row;row.original=row.values=page.result.rows[i];row.version=page.versions.value(i);rows<<row;}endResetModel();emit pendingChanged();}
+void DataGridModel::addRow(){if((!editable && (!canInsertSingleRow || pendingCount())) || rows.size()>=1000)return;int index=rows.size();beginInsertRows({},index,index);quesail::DataRowChange row;row.state=quesail::DataRowState::Inserted;row.values.resize(schema.columns.size());rows<<row;endInsertRows();emit pendingChanged();}
 bool DataGridModel::canDeleteStagedRows(const QVector<int>& selection) const {
     if (schema.node.tableProperties.contains("risingWaveAppendOnly")) {
         if (selection.isEmpty() || selection.size()>25) return false;
-        if (selection.size()==1 && rows.value(selection.front()).state==navidog::DataRowState::Inserted)
+        if (selection.size()==1 && rows.value(selection.front()).state==quesail::DataRowState::Inserted)
             return true;
         if (!canUpdateSingleRow) return false;
         const QSet<int> selected(selection.cbegin(),selection.cend());
         int count=0;
         for (int i=0;i<rows.size();++i) {
             const auto state=rows[i].state;
-            if (state==navidog::DataRowState::Inserted || (state==navidog::DataRowState::Modified && !selected.contains(i)))
+            if (state==quesail::DataRowState::Inserted || (state==quesail::DataRowState::Modified && !selected.contains(i)))
                 return false;
-            if (state==navidog::DataRowState::Deleted || selected.contains(i)) ++count;
+            if (state==quesail::DataRowState::Deleted || selected.contains(i)) ++count;
         }
         return count<=25;
     }
@@ -642,10 +642,10 @@ bool DataGridModel::canDeleteStagedRows(const QVector<int>& selection) const {
     if (dremio || (canInsertSingleRow && schema.node.tableProperties.value("prestoAcidDelete").toBool())) {
         if (selection.isEmpty() || selection.size()>10) return false;
         const QSet<int> selected(selection.cbegin(),selection.cend());
-        if (selected.size()==1 && rows.value(selection.front()).state==navidog::DataRowState::Inserted)
+        if (selected.size()==1 && rows.value(selection.front()).state==quesail::DataRowState::Inserted)
             return true;
         int deletes=0;
-        using State=navidog::DataRowState;
+        using State=quesail::DataRowState;
         for (const auto index : selected)
             if (index<0 || index>=rows.size() || (!dremio && rows[index].version.isEmpty())) return false;
         for (int index=0;index<rows.size();++index) {
@@ -660,10 +660,10 @@ bool DataGridModel::canDeleteStagedRows(const QVector<int>& selection) const {
         const auto index=selection.front();
         if (index<0 || index>=rows.size()) return false;
         const auto& row=rows[index];
-        return !row.version.isEmpty() && (row.state!=navidog::DataRowState::Clean || !pendingCount());
+        return !row.version.isEmpty() && (row.state!=quesail::DataRowState::Clean || !pendingCount());
     }
-    if (selection.isEmpty() || selection.size() > navidog::maxCqlDeleteRows) return false;
-    using State = navidog::DataRowState;
+    if (selection.isEmpty() || selection.size() > quesail::maxCqlDeleteRows) return false;
+    using State = quesail::DataRowState;
     const QSet<int> selected(selection.cbegin(),selection.cend());
     for (const auto index : selected)
         if (index < 0 || index >= rows.size()) return false;
@@ -680,13 +680,13 @@ bool DataGridModel::canDeleteStagedRows(const QVector<int>& selection) const {
         if (row.state == State::Inserted || (row.state == State::Modified && !selected.contains(index)))
             return false;
         if (row.state != State::Deleted && !selected.contains(index)) continue;
-        if (!navidog::canModifyCqlDataRow(schema, row.original)) return false;
+        if (!quesail::canModifyCqlDataRow(schema, row.original)) return false;
         originals << row.original;
         withEdits |= !row.touched.isEmpty();
     }
     if (originals.size() == 1) return true;
-    return !withEdits && originals.size() <= navidog::maxCqlDeleteRows &&
-        navidog::cqlDataRowsSharePartition(schema, originals);
+    return !withEdits && originals.size() <= quesail::maxCqlDeleteRows &&
+        quesail::cqlDataRowsSharePartition(schema, originals);
 }
 void DataGridModel::deleteRows(QVector<int> selection) {
     if ((!editable && !canInsertSingleRow && !canModifyCqlRow && !canUpdateSingleRow) || selection.isEmpty())
@@ -695,16 +695,16 @@ void DataGridModel::deleteRows(QVector<int> selection) {
     selection.erase(std::unique(selection.begin(), selection.end()), selection.end());
     const bool toggle = selection.size() == 1;
     if (!editable && !canDeleteStagedRows(selection)) return;
-    if (schema.node.tableProperties.value("tdengineDataGrid").toBool() && !navidog::tdengineCanDelete(schema) &&
+    if (schema.node.tableProperties.value("tdengineDataGrid").toBool() && !quesail::tdengineCanDelete(schema) &&
         std::any_of(selection.cbegin(),selection.cend(),[&](int index) {
-            return index>=0 && index<rows.size() && rows[index].state!=navidog::DataRowState::Inserted;
+            return index>=0 && index<rows.size() && rows[index].state!=quesail::DataRowState::Inserted;
         })) return;
     bool changed = false;
     for (int index : selection) {
         if (index < 0 || index >= rows.size())
             continue;
         auto& row = rows[index];
-        using State = navidog::DataRowState;
+        using State = quesail::DataRowState;
         if (row.state == State::Inserted) {
             beginRemoveRows({}, index, index);
             rows.removeAt(index);
@@ -722,10 +722,10 @@ void DataGridModel::deleteRows(QVector<int> selection) {
     if (changed)
         emit pendingChanged();
 }
-void DataGridModel::restoreCell(const QModelIndex& i){if(!i.isValid() || i.row()>=rows.size())return;auto& row=rows[i.row()];if(row.state==navidog::DataRowState::Inserted){useDefault(i);return;}setData(i,row.original[i.column()]);}
+void DataGridModel::restoreCell(const QModelIndex& i){if(!i.isValid() || i.row()>=rows.size())return;auto& row=rows[i.row()];if(row.state==quesail::DataRowState::Inserted){useDefault(i);return;}setData(i,row.original[i.column()]);}
 bool DataGridModel::canUseDefault(const QModelIndex& index) const {
     if (!index.isValid() || index.row()>=rows.size() || !(flags(index)&Qt::ItemIsEditable)) return false;
-    return rows[index.row()].state==navidog::DataRowState::Inserted ||
+    return rows[index.row()].state==quesail::DataRowState::Inserted ||
         ((schema.node.tableProperties.value("h2Transactional").toBool() ||
           schema.node.tableProperties.value("hsqlTransactional").toBool() ||
           schema.node.tableProperties.value("interSystemsWritable").toBool() ||
@@ -751,44 +751,44 @@ bool DataGridModel::canUseDefault(const QModelIndex& index) const {
 void DataGridModel::useDefault(const QModelIndex& index) {
     if (!canUseDefault(index)) return;
     auto& row=rows[index.row()];
-    if (row.state==navidog::DataRowState::Inserted) row.touched.remove(index.column());
+    if (row.state==quesail::DataRowState::Inserted) row.touched.remove(index.column());
     else {
         row.defaulted.insert(index.column());
         row.touched.insert(index.column());
-        row.state=navidog::DataRowState::Modified;
+        row.state=quesail::DataRowState::Modified;
     }
     row.values[index.column()]={};
     emit dataChanged(index,index);
     emit headerDataChanged(Qt::Vertical,index.row(),index.row());
     emit pendingChanged();
 }
-void DataGridModel::discard(){beginResetModel();for(int i=rows.size()-1;i>=0;--i){if(rows[i].state==navidog::DataRowState::Inserted)rows.removeAt(i);else{rows[i].values=rows[i].original;rows[i].state=navidog::DataRowState::Clean;rows[i].touched.clear();rows[i].defaulted.clear();}}endResetModel();emit pendingChanged();}
-int DataGridModel::pendingCount()const{int n=0;for(const auto& row:rows)if(row.state!=navidog::DataRowState::Clean)++n;return n;}
-QVector<navidog::DataRowChange> DataGridModel::changes()const{QVector<navidog::DataRowChange> out;for(auto row:rows)if(row.state!=navidog::DataRowState::Clean)out<<row;return out;}
-navidog::QueryResult DataGridModel::exportResult()const{navidog::QueryResult result;for(auto c:schema.columns){result.columns<<c.name;result.columnTypes<<c.type;}for(auto row:rows)if(row.state!=navidog::DataRowState::Deleted)result.rows<<row.values;return result;}
-DataPane::DataPane(const navidog::ConnectionProfile &p, const navidog::CatalogNode &n,
-                   navidog::QueryService &service, ResolveProfile resolveProfile,
+void DataGridModel::discard(){beginResetModel();for(int i=rows.size()-1;i>=0;--i){if(rows[i].state==quesail::DataRowState::Inserted)rows.removeAt(i);else{rows[i].values=rows[i].original;rows[i].state=quesail::DataRowState::Clean;rows[i].touched.clear();rows[i].defaulted.clear();}}endResetModel();emit pendingChanged();}
+int DataGridModel::pendingCount()const{int n=0;for(const auto& row:rows)if(row.state!=quesail::DataRowState::Clean)++n;return n;}
+QVector<quesail::DataRowChange> DataGridModel::changes()const{QVector<quesail::DataRowChange> out;for(auto row:rows)if(row.state!=quesail::DataRowState::Clean)out<<row;return out;}
+quesail::QueryResult DataGridModel::exportResult()const{quesail::QueryResult result;for(auto c:schema.columns){result.columns<<c.name;result.columnTypes<<c.type;}for(auto row:rows)if(row.state!=quesail::DataRowState::Deleted)result.rows<<row.values;return result;}
+DataPane::DataPane(const quesail::ConnectionProfile &p, const quesail::CatalogNode &n,
+                   quesail::QueryService &service, ResolveProfile resolveProfile,
                    QWidget *parent)
     : WorkspacePane(parent), service_(service), resolveProfile_(std::move(resolveProfile)),
-      exportContext_(navidog::ui::exportContext(p, n.database, n.schema)),
+      exportContext_(quesail::ui::exportContext(p, n.database, n.schema)),
       driver_(p.driver), node(n) {
-    kind=navidog::WorkspaceTabKind::TableData;profileId=p.id;database=n.database;page.request.node=n;pending.node=n;setObjectName("tableDataPane");
+    kind=quesail::WorkspaceTabKind::TableData;profileId=p.id;database=n.database;page.request.node=n;pending.node=n;setObjectName("tableDataPane");
     auto* layout=new QVBoxLayout(this);layout->setContentsMargins(0,0,0,0);layout->setSpacing(0);
-    auto* toolbar = new navidog::ui::OverflowStrip;
+    auto* toolbar = new quesail::ui::OverflowStrip;
     toolbar->setObjectName("dataToolbar");
     auto* tools = toolbar->row();
     QList<QToolButton*> toolbarButtons;
-    auto button = [&](const char* text, const char* name, navidog::ui::QuickActionIcon icon) {
-        auto* tool = new navidog::ui::Button(text, name, icon);
+    auto button = [&](const char* text, const char* name, quesail::ui::QuickActionIcon icon) {
+        auto* tool = new quesail::ui::Button(text, name, icon);
         tools->addWidget(tool);
         toolbarButtons << tool;
         return tool;
     };
-    using Icon = navidog::ui::QuickActionIcon;
+    using Icon = quesail::ui::QuickActionIcon;
     refresh = button("刷新", "refreshData", Icon::Refresh);
     autoRefreshButton_ = button("自动刷新", "dataAutoRefresh", Icon::Events);
     autoRefreshButton_->setToolTip("仅刷新已打开且没有待提交修改的数据页。");
-    auto* intervals = navidog::ui::attachToolbarMenu(autoRefreshButton_);
+    auto* intervals = quesail::ui::attachToolbarMenu(autoRefreshButton_);
     auto* intervalGroup = new QActionGroup(intervals);
     intervalGroup->setExclusive(true);
     for (int seconds : {0, 5, 15, 30, 60}) {
@@ -804,25 +804,25 @@ DataPane::DataPane(const navidog::ConnectionProfile &p, const navidog::CatalogNo
     autoRefresh_ = new QTimer(this);
     autoRefresh_->setObjectName("tableDataRefreshTimer");
     connect(autoRefresh_, &QTimer::timeout, this, &DataPane::refreshAutomatically);
-    add=button("新增记录","insertDataRow", Icon::Add);remove=button("删除所选行","deleteDataRow", Icon::Remove);commit=button("提交修改","commitData",Icon::Check);navidog::ui::setButtonIcon(commit,Icon::Check,Qt::white);commit->setProperty("primary",true);discard=button("放弃修改","discardData", Icon::Undo);auto* cell=button("查看单元格","viewDataCell", Icon::Views);stop=button("停止","stopData", Icon::Stop);
+    add=button("新增记录","insertDataRow", Icon::Add);remove=button("删除所选行","deleteDataRow", Icon::Remove);commit=button("提交修改","commitData",Icon::Check);quesail::ui::setButtonIcon(commit,Icon::Check,Qt::white);commit->setProperty("primary",true);discard=button("放弃修改","discardData", Icon::Undo);auto* cell=button("查看单元格","viewDataCell", Icon::Views);stop=button("停止","stopData", Icon::Stop);
     tools->addStretch();
-    using NodeAction = navidog::NodeAction;
-    using TableAction = navidog::TableAction;
-    const auto actions = navidog::nodeActions(node, true, p.driver);
-    if (navidog::isGenericJdbc(p.driver) && node.kind=="table" && !p.readOnly && !p.http.enabled) {
+    using NodeAction = quesail::NodeAction;
+    using TableAction = quesail::TableAction;
+    const auto actions = quesail::nodeActions(node, true, p.driver);
+    if (quesail::isGenericJdbc(p.driver) && node.kind=="table" && !p.readOnly && !p.http.enabled) {
         genericTableStructure_ = button("表结构", "dataEditTableStructure", Icon::EditTable);
         genericTableStructure_->setProperty("overflowExcluded",true);
         genericTableStructure_->hide();
         connect(genericTableStructure_, &QToolButton::clicked, this, &DataPane::tableDesignRequested);
-    } else if (!navidog::isGenericJdbc(p.driver) && actions.contains(NodeAction::AlterTable)) {
+    } else if (!quesail::isGenericJdbc(p.driver) && actions.contains(NodeAction::AlterTable)) {
         auto* design = button("表结构", "dataEditTableStructure", Icon::EditTable);
         connect(design, &QToolButton::clicked, this, &DataPane::tableDesignRequested);
         objectButtons_ << design;
-    } else if (navidog::isCqlFamily(p.driver) && node.kind == "table" &&
-               !p.readOnly && !p.http.enabled && !navidog::isSystemKeyspace(node.schema)) {
+    } else if (quesail::isCqlFamily(p.driver) && node.kind == "table" &&
+               !p.readOnly && !p.http.enabled && !quesail::isSystemKeyspace(node.schema)) {
         cqlTableStructure_ = button("表结构", "dataEditTableStructure", Icon::EditTable);
-        auto* menu = navidog::ui::attachToolbarMenu(cqlTableStructure_);
-        using CqlAction = navidog::CqlTableAction;
+        auto* menu = quesail::ui::attachToolbarMenu(cqlTableStructure_);
+        using CqlAction = quesail::CqlTableAction;
         const struct { CqlAction action; const char* label; Icon icon; } commands[] = {
             {CqlAction::EditOptions, "编辑表属性", Icon::Settings},
             {CqlAction::AddColumn, "添加字段", Icon::Add},
@@ -830,10 +830,10 @@ DataPane::DataPane(const navidog::ConnectionProfile &p, const navidog::CatalogNo
             {CqlAction::RenameKeyColumn, "重命名主键字段", Icon::EditTable},
         };
         for (const auto& [action,label,icon] : commands) {
-            navidog::ui::addIconAction(*menu, icon, label, this, [this,action] {
+            quesail::ui::addIconAction(*menu, icon, label, this, [this,action] {
                 const auto& table = page.schema.node;
                 if (loaded && !dirty() && !busy_ && !blocked &&
-                    navidog::supportsCqlTableAction(driver_,table,action))
+                    quesail::supportsCqlTableAction(driver_,table,action))
                     emit cqlTableEditRequested(table, action);
             });
         }
@@ -851,33 +851,33 @@ DataPane::DataPane(const navidog::ConnectionProfile &p, const navidog::CatalogNo
     };
     QMenu* dataMenu = nullptr;
     QToolButton* resultTools = nullptr;
-    const bool toolsInResult = navidog::isGenericJdbc(driver_) || navidog::isH2Family(driver_) || driver_==navidog::DatabaseKind::HsqlDb || driver_==navidog::DatabaseKind::Derby || driver_==navidog::DatabaseKind::Ignite3 || driver_==navidog::DatabaseKind::Ignite2 || driver_==navidog::DatabaseKind::Dremio || navidog::isTrinoFamily(driver_) || navidog::hasAnalyticalJdbcWorkbench(driver_) || navidog::hasOlapWorkbench(driver_) || driver_==navidog::DatabaseKind::SQLite || driver_==navidog::DatabaseKind::Kylin || driver_==navidog::DatabaseKind::SunDb || driver_==navidog::DatabaseKind::Oscar || driver_==navidog::DatabaseKind::XuguDb || driver_==navidog::DatabaseKind::Redshift ||
-        driver_==navidog::DatabaseKind::Tdengine || driver_==navidog::DatabaseKind::IoTDb || driver_==navidog::DatabaseKind::CnosDb || driver_==navidog::DatabaseKind::Db2 || driver_==navidog::DatabaseKind::Access || driver_==navidog::DatabaseKind::ManticoreSearch ||
-        driver_==navidog::DatabaseKind::ClickHouse || driver_==navidog::DatabaseKind::DuckDb || driver_==navidog::DatabaseKind::Databend ||
-        navidog::isCqlFamily(driver_) || usesTranswarpWarehouse(driver_) ||
-        navidog::isMySqlFamily(driver_) || driver_ == navidog::DatabaseKind::SQLServer ||
-        navidog::usesTypedPgwireValues(driver_);
+    const bool toolsInResult = quesail::isGenericJdbc(driver_) || quesail::isH2Family(driver_) || driver_==quesail::DatabaseKind::HsqlDb || driver_==quesail::DatabaseKind::Derby || driver_==quesail::DatabaseKind::Ignite3 || driver_==quesail::DatabaseKind::Ignite2 || driver_==quesail::DatabaseKind::Dremio || quesail::isTrinoFamily(driver_) || quesail::hasAnalyticalJdbcWorkbench(driver_) || quesail::hasOlapWorkbench(driver_) || driver_==quesail::DatabaseKind::SQLite || driver_==quesail::DatabaseKind::Kylin || driver_==quesail::DatabaseKind::SunDb || driver_==quesail::DatabaseKind::Oscar || driver_==quesail::DatabaseKind::XuguDb || driver_==quesail::DatabaseKind::Redshift ||
+        driver_==quesail::DatabaseKind::Tdengine || driver_==quesail::DatabaseKind::IoTDb || driver_==quesail::DatabaseKind::CnosDb || driver_==quesail::DatabaseKind::Db2 || driver_==quesail::DatabaseKind::Access || driver_==quesail::DatabaseKind::ManticoreSearch ||
+        driver_==quesail::DatabaseKind::ClickHouse || driver_==quesail::DatabaseKind::DuckDb || driver_==quesail::DatabaseKind::Databend ||
+        quesail::isCqlFamily(driver_) || usesTranswarpWarehouse(driver_) ||
+        quesail::isMySqlFamily(driver_) || driver_ == quesail::DatabaseKind::SQLServer ||
+        quesail::usesTypedPgwireValues(driver_);
     for (const auto& [available, task, icon] : dataTools) {
-        const auto writes = navidog::tableActionWrites(task);
-        if (!actions.contains(available) || !navidog::supportsTableAction(p.driver, task) ||
+        const auto writes = quesail::tableActionWrites(task);
+        if (!actions.contains(available) || !quesail::supportsTableAction(p.driver, task) ||
             (writes && (p.readOnly || p.http.enabled)))
             continue;
         if (!dataMenu) {
             auto* toolsButton = toolsInResult
-                ? new navidog::ui::Button("数据工具", "dataTableTools", Icon::Settings, this)
+                ? new quesail::ui::Button("数据工具", "dataTableTools", Icon::Settings, this)
                 : button("数据工具", "dataTableTools", Icon::Settings);
             if (toolsInResult) resultTools = toolsButton;
-            dataMenu = navidog::ui::attachToolbarMenu(toolsButton);
+            dataMenu = quesail::ui::attachToolbarMenu(toolsButton);
             objectButtons_ << toolsButton;
         }
-        const auto text = task == TableAction::ExportCsv ? QString("导出整表") : navidog::tableActionName(task);
-        auto* item = navidog::ui::addIconAction(*dataMenu, icon, text, this,
+        const auto text = task == TableAction::ExportCsv ? QString("导出整表") : quesail::tableActionName(task);
+        auto* item = quesail::ui::addIconAction(*dataMenu, icon, text, this,
                                                [this, task] { emit tableTaskRequested(task); });
         if (writes)
             writeTools_ << item;
     }
-    if (driver_==navidog::DatabaseKind::Kylin ||
-        (navidog::isCqlFamily(driver_) && (node.kind != "table" || p.readOnly || p.http.enabled ||
+    if (driver_==quesail::DatabaseKind::Kylin ||
+        (quesail::isCqlFamily(driver_) && (node.kind != "table" || p.readOnly || p.http.enabled ||
             node.tableProperties.value("scyllaCdcLog").toBool()))) {
         for (auto* write : {add, remove, commit, discard}) {
             write->hide();
@@ -886,21 +886,21 @@ DataPane::DataPane(const navidog::ConnectionProfile &p, const navidog::CatalogNo
     }
     toolbar->complete(std::move(toolbarButtons));
     layout->addWidget(toolbar);
-    auto* filter=new QWidget;filter->setObjectName("dataFilterToolbar");auto* controls=new QHBoxLayout(filter);navidog::ui::compactToolbarRow(controls,3,3);
-    filterColumn=new navidog::ui::Select;filterColumn->setObjectName("dataFilterColumn");filterColumn->addItem("筛选字段",-1);controls->addWidget(filterColumn);
-    filterOp=new navidog::ui::Select;filterOp->setObjectName("dataFilterOperator");
+    auto* filter=new QWidget;filter->setObjectName("dataFilterToolbar");auto* controls=new QHBoxLayout(filter);quesail::ui::compactToolbarRow(controls,3,3);
+    filterColumn=new quesail::ui::Select;filterColumn->setObjectName("dataFilterColumn");filterColumn->addItem("筛选字段",-1);controls->addWidget(filterColumn);
+    filterOp=new quesail::ui::Select;filterOp->setObjectName("dataFilterOperator");
     filterOp->addItem("不筛选", int(Filter::None));
     for (const auto& [label, op] : filterOperations())
         filterOp->addItem(label, int(op));
     controls->addWidget(filterOp);
-    filterValue=new navidog::ui::TextInput;filterValue->setObjectName("dataFilterValue");filterValue->setPlaceholderText("筛选值");controls->addWidget(filterValue,1);
-    sortColumn=new navidog::ui::Select;sortColumn->setObjectName("dataSortColumn");sortColumn->addItem("按主键排序",-1);controls->addWidget(sortColumn);
-    direction=new navidog::ui::Select;direction->setObjectName("dataSortDirection");direction->addItems({"升序","降序"});controls->addWidget(direction);
-    apply=new navidog::ui::Button("应用","applyDataFilter", navidog::ui::QuickActionIcon::Filter);
+    filterValue=new quesail::ui::TextInput;filterValue->setObjectName("dataFilterValue");filterValue->setPlaceholderText("筛选值");controls->addWidget(filterValue,1);
+    sortColumn=new quesail::ui::Select;sortColumn->setObjectName("dataSortColumn");sortColumn->addItem("按主键排序",-1);controls->addWidget(sortColumn);
+    direction=new quesail::ui::Select;direction->setObjectName("dataSortDirection");direction->addItems({"升序","降序"});controls->addWidget(direction);
+    apply=new quesail::ui::Button("应用","applyDataFilter", quesail::ui::QuickActionIcon::Filter);
     controls->addWidget(apply);
-    advancedCriteria_ = new navidog::ui::Button("筛选与排序", "editDataCriteria", Icon::Settings);
+    advancedCriteria_ = new quesail::ui::Button("筛选与排序", "editDataCriteria", Icon::Settings);
     controls->addWidget(advancedCriteria_);
-    if (navidog::isCqlFamily(driver_)) {
+    if (quesail::isCqlFamily(driver_)) {
         for (QWidget* basic : QList<QWidget*>{filterColumn, filterOp, filterValue, sortColumn, direction, apply})
             basic->hide();
         advancedCriteria_->setText("分区筛选与排序");
@@ -908,24 +908,24 @@ DataPane::DataPane(const navidog::ConnectionProfile &p, const navidog::CatalogNo
     }
     connect(advancedCriteria_, &QToolButton::clicked, this, &DataPane::editDataCriteria);
     layout->addWidget(filter);
-    grid=new navidog::ui::ObjectGrid;grid->setObjectName("dataGrid");model=new DataGridModel(grid);grid->setModel(model);grid->setItemDelegate(new CellDelegate(grid));grid->setAlternatingRowColors(true);grid->setSelectionMode(QAbstractItemView::ExtendedSelection);grid->setSelectionBehavior(QAbstractItemView::SelectItems);grid->setEditTriggers(QAbstractItemView::DoubleClicked|QAbstractItemView::EditKeyPressed);grid->verticalHeader()->setDefaultSectionSize(24);grid->horizontalHeader()->setDefaultSectionSize(170);grid->horizontalHeader()->setStretchLastSection(false);grid->horizontalHeader()->setDefaultAlignment(Qt::AlignLeft|Qt::AlignVCenter);grid->setWordWrap(false);layout->addWidget(grid,1);
-    navidog::ui::retainResultColumnVisibility(*grid);
+    grid=new quesail::ui::ObjectGrid;grid->setObjectName("dataGrid");model=new DataGridModel(grid);grid->setModel(model);grid->setItemDelegate(new CellDelegate(grid));grid->setAlternatingRowColors(true);grid->setSelectionMode(QAbstractItemView::ExtendedSelection);grid->setSelectionBehavior(QAbstractItemView::SelectItems);grid->setEditTriggers(QAbstractItemView::DoubleClicked|QAbstractItemView::EditKeyPressed);grid->verticalHeader()->setDefaultSectionSize(24);grid->horizontalHeader()->setDefaultSectionSize(170);grid->horizontalHeader()->setStretchLastSection(false);grid->horizontalHeader()->setDefaultAlignment(Qt::AlignLeft|Qt::AlignVCenter);grid->setWordWrap(false);layout->addWidget(grid,1);
+    quesail::ui::retainResultColumnVisibility(*grid);
     grid->horizontalHeader()->setContextMenuPolicy(Qt::CustomContextMenu);
     connect(grid->horizontalHeader(), &QWidget::customContextMenuRequested, this, &DataPane::showColumnSortMenu);
-    auto* footer=new QWidget;auto* nav=new QHBoxLayout(footer);navidog::ui::compactToolbarRow(nav,3,3);
-    first=new navidog::ui::Button("首页","firstDataPage", navidog::ui::QuickActionIcon::First);previous=new navidog::ui::Button("上一页","previousDataPage", navidog::ui::QuickActionIcon::Previous);next=new navidog::ui::Button("下一页","nextDataPage", navidog::ui::QuickActionIcon::Next);nav->addWidget(first);nav->addWidget(previous);nav->addWidget(next);
-    pageSize=new navidog::ui::Select;pageSize->setObjectName("dataPageSize");
-    const auto pageSizes = navidog::isCqlFamily(driver_) ? QList<int>{25,50,100,250,500,1000} : QList<int>{100,250,500,1000};
+    auto* footer=new QWidget;auto* nav=new QHBoxLayout(footer);quesail::ui::compactToolbarRow(nav,3,3);
+    first=new quesail::ui::Button("首页","firstDataPage", quesail::ui::QuickActionIcon::First);previous=new quesail::ui::Button("上一页","previousDataPage", quesail::ui::QuickActionIcon::Previous);next=new quesail::ui::Button("下一页","nextDataPage", quesail::ui::QuickActionIcon::Next);nav->addWidget(first);nav->addWidget(previous);nav->addWidget(next);
+    pageSize=new quesail::ui::Select;pageSize->setObjectName("dataPageSize");
+    const auto pageSizes = quesail::isCqlFamily(driver_) ? QList<int>{25,50,100,250,500,1000} : QList<int>{100,250,500,1000};
     for (int size : pageSizes) pageSize->addItem(QString::number(size) + " 行 / 页", size);
     pageSize->setCurrentIndex(pageSize->findData(page.request.pageSize));
-    nav->addWidget(pageSize);summary=new QLabel("点击刷新加载数据");summary->setObjectName("dataSummary");summary->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);nav->addWidget(summary,1);auto* exportButton=new navidog::ui::Button("导出","exportDataCsv", navidog::ui::QuickActionIcon::Export);nav->addWidget(exportButton);layout->addWidget(footer);
-    columns_ = new navidog::ui::Button("显示字段", "dataResultColumns", Icon::Columns);
-    columnJump_ = new navidog::ui::Button("跳转列", "dataResultColumnJump", Icon::Locate);
+    nav->addWidget(pageSize);summary=new QLabel("点击刷新加载数据");summary->setObjectName("dataSummary");summary->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);nav->addWidget(summary,1);auto* exportButton=new quesail::ui::Button("导出","exportDataCsv", quesail::ui::QuickActionIcon::Export);nav->addWidget(exportButton);layout->addWidget(footer);
+    columns_ = new quesail::ui::Button("显示字段", "dataResultColumns", Icon::Columns);
+    columnJump_ = new quesail::ui::Button("跳转列", "dataResultColumnJump", Icon::Locate);
     nav->insertWidget(nav->count() - 1, columns_);
     nav->insertWidget(nav->count() - 1, columnJump_);
     if (resultTools) nav->insertWidget(nav->count() - 1, resultTools);
-    connect(columns_, &QToolButton::clicked, this, [this] { navidog::ui::editResultColumns(*grid); });
-    connect(columnJump_, &QToolButton::clicked, this, [this] { navidog::ui::jumpToResultColumn(*grid); });
+    connect(columns_, &QToolButton::clicked, this, [this] { quesail::ui::editResultColumns(*grid); });
+    connect(columnJump_, &QToolButton::clicked, this, [this] { quesail::ui::jumpToResultColumn(*grid); });
     transaction=new QLabel("修改暂存在当前页，点击提交后统一写入事务；失败时整批回滚。");transaction->setObjectName("dataTransactionStatus");transaction->setMargin(8);transaction->setWordWrap(true);layout->addWidget(transaction);
     connect(model,&DataGridModel::pendingChanged,this,[this]{updateActions();emit tabTitleChanged(tabTitle());});connect(grid->selectionModel(),&QItemSelectionModel::currentChanged,this,[this]{updateActions();});
     connect(grid->selectionModel(), &QItemSelectionModel::selectionChanged, this, [this] { updateActions(); });
@@ -949,11 +949,11 @@ DataPane::DataPane(const navidog::ConnectionProfile &p, const navidog::CatalogNo
         auto request = page.request;
         request.offset += page.result.rows.size();
         request.afterKey.clear();
-        if (navidog::isCqlFamily(driver_)) {
+        if (quesail::isCqlFamily(driver_)) {
             request.cqlCursor = page.nextCqlCursor;
         } else if (!page.result.rows.isEmpty() && !page.result.cellTruncated) {
             const auto &last = page.result.rows.constLast();
-            for (int key : navidog::dataPageCursorColumns(page.schema, request)) {
+            for (int key : quesail::dataPageCursorColumns(page.schema, request)) {
                 if (nullValue(last[key]) && page.schema.columns[key].primaryKey) {
                     request.afterKey.clear();
                     break;
@@ -967,11 +967,11 @@ DataPane::DataPane(const navidog::ConnectionProfile &p, const navidog::CatalogNo
     });
     connect(pageSize,QOverload<int>::of(&QComboBox::activated),this,[this]{if(confirmDiscard())queue(controlsRequest(),{});});
     connect(filterOp, qOverload<int>(&QComboBox::currentIndexChanged), this, &DataPane::updateActions);
-    grid->setContextMenuPolicy(Qt::CustomContextMenu);connect(grid,&QWidget::customContextMenuRequested,this,[this](QPoint point){auto index=grid->indexAt(point);if(!index.isValid())return;grid->setCurrentIndex(index);navidog::ui::ContextMenu menu(this);navidog::ui::addIconAction(menu, navidog::ui::QuickActionIcon::Views, "查看单元格",this,&DataPane::showCell);navidog::ui::addIconAction(menu, navidog::ui::QuickActionIcon::Copy, "复制并包含列名",this,[this]{try{auto text=navidog::ui::resultSelectionText(grid,true,Qt::EditRole);if(!text.isNull())QApplication::clipboard()->setText(text);}catch(const std::exception& e){summary->setText(QString::fromUtf8(e.what()));}});if(model->flags(index)&Qt::ItemIsEditable){if(driver_!=navidog::DatabaseKind::ManticoreSearch)navidog::ui::addIconAction(menu, navidog::ui::QuickActionIcon::Erase, "设为 NULL",this,[this,index]{model->setData(index,QVariant{});});navidog::ui::addIconAction(menu, navidog::ui::QuickActionIcon::Undo, "还原单元格",this,[this,index]{model->restoreCell(index);});if(model->canUseDefault(index))navidog::ui::addIconAction(menu, navidog::ui::QuickActionIcon::Check, "使用默认值",this,[this,index]{model->useDefault(index);});}menu.execAt(grid->viewport()->mapToGlobal(point),grid);});
-    auto* copy=new QShortcut(QKeySequence::Copy,grid);copy->setContext(Qt::WidgetWithChildrenShortcut);connect(copy,&QShortcut::activated,this,[this]{try{auto text=navidog::ui::resultSelectionText(grid,false,Qt::EditRole);if(!text.isNull())QApplication::clipboard()->setText(text);}catch(const std::exception& e){summary->setText(QString::fromUtf8(e.what()));}});
-    connect(&service_, &navidog::QueryService::dataPageCompleted,
+    grid->setContextMenuPolicy(Qt::CustomContextMenu);connect(grid,&QWidget::customContextMenuRequested,this,[this](QPoint point){auto index=grid->indexAt(point);if(!index.isValid())return;grid->setCurrentIndex(index);quesail::ui::ContextMenu menu(this);quesail::ui::addIconAction(menu, quesail::ui::QuickActionIcon::Views, "查看单元格",this,&DataPane::showCell);quesail::ui::addIconAction(menu, quesail::ui::QuickActionIcon::Copy, "复制并包含列名",this,[this]{try{auto text=quesail::ui::resultSelectionText(grid,true,Qt::EditRole);if(!text.isNull())QApplication::clipboard()->setText(text);}catch(const std::exception& e){summary->setText(QString::fromUtf8(e.what()));}});if(model->flags(index)&Qt::ItemIsEditable){if(driver_!=quesail::DatabaseKind::ManticoreSearch)quesail::ui::addIconAction(menu, quesail::ui::QuickActionIcon::Erase, "设为 NULL",this,[this,index]{model->setData(index,QVariant{});});quesail::ui::addIconAction(menu, quesail::ui::QuickActionIcon::Undo, "还原单元格",this,[this,index]{model->restoreCell(index);});if(model->canUseDefault(index))quesail::ui::addIconAction(menu, quesail::ui::QuickActionIcon::Check, "使用默认值",this,[this,index]{model->useDefault(index);});}menu.execAt(grid->viewport()->mapToGlobal(point),grid);});
+    auto* copy=new QShortcut(QKeySequence::Copy,grid);copy->setContext(Qt::WidgetWithChildrenShortcut);connect(copy,&QShortcut::activated,this,[this]{try{auto text=quesail::ui::resultSelectionText(grid,false,Qt::EditRole);if(!text.isNull())QApplication::clipboard()->setText(text);}catch(const std::exception& e){summary->setText(QString::fromUtf8(e.what()));}});
+    connect(&service_, &quesail::QueryService::dataPageCompleted,
             this, &DataPane::finishPage);
-    connect(&service_, &navidog::QueryService::dataCommitCompleted,
+    connect(&service_, &quesail::QueryService::dataCommitCompleted,
             this, &DataPane::finishCommit);
     setBusy(service_.operationBusy());
 }
@@ -995,18 +995,18 @@ void DataPane::updateActions() {
     add->setEnabled((writable || (insertable && !dirty)) && model->rowCount() < 1000);
     auto selected = writable || insertable || updatable ? selectedRowsForDeletion() : QVector<int>{};
     if (!writable && !model->canDeleteStagedRows(selected)) selected.clear();
-    if (driver_==navidog::DatabaseKind::Tdengine && !navidog::tdengineCanDelete(model->schema) &&
+    if (driver_==quesail::DatabaseKind::Tdengine && !quesail::tdengineCanDelete(model->schema) &&
         std::any_of(selected.cbegin(),selected.cend(),[this](int index) {
-            return model->rows.value(index).state!=navidog::DataRowState::Inserted;
+            return model->rows.value(index).state!=quesail::DataRowState::Inserted;
         })) selected.clear();
     const bool undoDelete = selected.size() == 1 && selected.first() >= 0 &&
         selected.first() < model->rows.size() &&
-        model->rows[selected.first()].state == navidog::DataRowState::Deleted;
+        model->rows[selected.first()].state == quesail::DataRowState::Deleted;
     const bool removeDraft = !writable && selected.size() == 1 &&
-        model->rows[selected.first()].state == navidog::DataRowState::Inserted;
+        model->rows[selected.first()].state == quesail::DataRowState::Inserted;
     remove->setEnabled(!selected.isEmpty());
-    if (navidog::isCqlFamily(driver_))
-        remove->setToolTip(QString("可删除同一分区内最多 %1 条记录。").arg(navidog::maxCqlDeleteRows));
+    if (quesail::isCqlFamily(driver_))
+        remove->setToolTip(QString("可删除同一分区内最多 %1 条记录。").arg(quesail::maxCqlDeleteRows));
     remove->setText(removeDraft ? QString("移除新增草稿") : undoDelete ? QString("撤销删除")
         : selected.size() > 1 ? QString("删除 %1 行").arg(selected.size()) : QString("删除所选行"));
     commit->setEnabled((writable || insertable || updatable) && dirty && !service_.busy());
@@ -1018,7 +1018,7 @@ void DataPane::updateActions() {
     for (auto* button : objectButtons_)
         button->setEnabled(!busy_ && !blocked);
     if (genericTableStructure_) {
-        const bool supported=loaded && navidog::genericJdbcTableDesignDialect(page.schema.node)!=navidog::DatabaseKind::Unknown;
+        const bool supported=loaded && quesail::genericJdbcTableDesignDialect(page.schema.node)!=quesail::DatabaseKind::Unknown;
         if (genericTableStructure_->property("overflowExcluded").toBool()==supported) {
             genericTableStructure_->setProperty("overflowExcluded",!supported);
             if (!supported) genericTableStructure_->hide();
@@ -1028,7 +1028,7 @@ void DataPane::updateActions() {
     }
     if (cqlTableStructure_) {
         cqlTableStructure_->setEnabled(loaded && !busy_ && !blocked && !dirty &&
-            navidog::supportsCqlTableAction(driver_,page.schema.node,navidog::CqlTableAction::EditOptions));
+            quesail::supportsCqlTableAction(driver_,page.schema.node,quesail::CqlTableAction::EditOptions));
     }
     for (auto* action : writeTools_)
         action->setEnabled(loaded && !dirty && !busy_ && !blocked);
@@ -1053,11 +1053,11 @@ void DataPane::updateActions() {
     grid->setEnabled(!busy_);
     if (loaded)
         transaction->setText(blocked ? "提交结果待核对，请重新加载确认后再编辑"
-                           : (driver_==navidog::DatabaseKind::QuestDb || navidog::isTrinoFamily(driver_)) && dirty
+                           : (driver_==quesail::DatabaseKind::QuestDb || quesail::isTrinoFamily(driver_)) && dirty
                                ? QString("%1 行待提交，记录尚未写入。").arg(model->pendingCount())
                            : (page.canInsertSingleRow || page.canModifyCqlRow) && dirty
                                ? QString("%1 行待提交。服务器会核对主键和原始记录。").arg(model->pendingCount())
-                           : (driver_==navidog::DatabaseKind::Tdengine || driver_==navidog::DatabaseKind::IoTDb || driver_==navidog::DatabaseKind::CnosDb) ? page.readOnlyReason
+                           : (driver_==quesail::DatabaseKind::Tdengine || driver_==quesail::DatabaseKind::IoTDb || driver_==quesail::DatabaseKind::CnosDb) ? page.readOnlyReason
                            : !page.editable ? page.readOnlyReason
                            : dirty ? QString("%1 行待提交；修改尚未写入数据库").arg(model->pendingCount())
                                    : "修改暂存在当前页，提交时使用独立事务；失败整批回滚。");
@@ -1068,11 +1068,11 @@ void DataPane::setBusy(bool busy) {
     updateActions();
 }
 
-std::optional<navidog::ConnectionProfile> DataPane::targetProfile() {
+std::optional<quesail::ConnectionProfile> DataPane::targetProfile() {
     auto target = resolveProfile_();
     if (target) {
-        *target = navidog::scopeDatabase(std::move(*target), node);
-        exportContext_ = navidog::ui::exportContext(*target, node.database, node.schema);
+        *target = quesail::scopeDatabase(std::move(*target), node);
+        exportContext_ = quesail::ui::exportContext(*target, node.database, node.schema);
         driver_ = target->driver;
     }
     return target;
@@ -1140,8 +1140,8 @@ void DataPane::commitChanges() {
     const auto profile = targetProfile();
     const auto id = QUuid::createUuid().toString(QUuid::Id128);
     if (profile && service_.commitData(*profile, model->schema, model->changes(), id))
-        startOperation(Operation::Commit, id, navidog::isCqlFamily(driver_) ? "正在提交 CQL 记录…" :
-            (driver_==navidog::DatabaseKind::Tdengine || driver_==navidog::DatabaseKind::IoTDb || driver_==navidog::DatabaseKind::CnosDb) ? "正在逐条提交记录…" : "正在事务中提交修改…");
+        startOperation(Operation::Commit, id, quesail::isCqlFamily(driver_) ? "正在提交 CQL 记录…" :
+            (driver_==quesail::DatabaseKind::Tdengine || driver_==quesail::DatabaseKind::IoTDb || driver_==quesail::DatabaseKind::CnosDb) ? "正在逐条提交记录…" : "正在事务中提交修改…");
 }
 
 void DataPane::startOperation(Operation operation, const QString &id, const QString &message) {
@@ -1159,7 +1159,7 @@ void DataPane::finishOperation() {
     emit activityChanged();
 }
 
-void DataPane::finishPage(const QString &id, const navidog::DataPageResult &result) {
+void DataPane::finishPage(const QString &id, const quesail::DataPageResult &result) {
     if (operation_ != Operation::Load || requestId_ != id)
         return;
     const bool automatic = std::exchange(automaticRead_, false);
@@ -1184,20 +1184,20 @@ void DataPane::finishPage(const QString &id, const navidog::DataPageResult &resu
     }
     emit statusChanged(applyPageResult(result));
     if (!result.error.isEmpty() && !result.cancelled) {
-        if (navidog::isCqlFamily(driver_)) transaction->setText(result.error);
+        if (quesail::isCqlFamily(driver_)) transaction->setText(result.error);
         else emit errorOccurred("数据加载失败", result.error);
     }
     emit operationFinished();
 }
 
-void DataPane::finishCommit(const QString &id, const navidog::DataCommitResult &result) {
+void DataPane::finishCommit(const QString &id, const quesail::DataCommitResult &result) {
     if (operation_ != Operation::Commit || requestId_ != id)
         return;
     finishOperation();
     const auto detail = applyCommitResult(result);
     if (!result.error.isEmpty() || result.cancelled) {
         emit statusChanged(result.cancelled ? "数据提交已停止" : "数据提交失败");
-        if (!result.cancelled && !navidog::isCqlFamily(driver_))
+        if (!result.cancelled && !quesail::isCqlFamily(driver_))
             emit errorOccurred("数据提交失败", detail);
     } else {
         emit statusChanged(detail);
@@ -1221,7 +1221,7 @@ void DataPane::cancelLoad() {
     finishOperation();
 }
 
-QString DataPane::applyPageResult(const navidog::DataPageResult &result) {
+QString DataPane::applyPageResult(const quesail::DataPageResult &result) {
     if (result.cancelled || !result.error.isEmpty()) {
         if (!loaded && !result.schema.columns.isEmpty()) {
             page.schema = result.schema;
@@ -1237,10 +1237,10 @@ QString DataPane::applyPageResult(const navidog::DataPageResult &result) {
                            : "数据已加载 · " + result.readOnlyReason;
 }
 
-QString DataPane::applyCommitResult(const navidog::DataCommitResult &result) {
+QString DataPane::applyCommitResult(const quesail::DataCommitResult &result) {
     if (result.cancelled || !result.error.isEmpty()) {
         blocked |= result.commitUnknown;
-        if (result.commitUnknown && navidog::isCqlFamily(driver_)) {
+        if (result.commitUnknown && quesail::isCqlFamily(driver_)) {
             model->canInsertSingleRow = false;
             model->canModifyCqlRow = false;
             model->canUpdateSingleRow = false;
@@ -1284,7 +1284,7 @@ void DataPane::preventEditingAfterConnectionChange() {
     transaction->setText("连接配置已修改，请刷新数据后再编辑。");
 }
 
-bool DataPane::matchesTable(const QString &id, const navidog::CatalogNode &table,
+bool DataPane::matchesTable(const QString &id, const quesail::CatalogNode &table,
                             bool wholeSchema) const {
     return profileId == id && node.database == table.database &&
            node.schema == table.schema &&
@@ -1317,7 +1317,7 @@ QJsonObject DataPane::viewSettings() const {
 }
 
 namespace {
-void readViewSettings(navidog::DataPageRequest& request, const QJsonObject& view) {
+void readViewSettings(quesail::DataPageRequest& request, const QJsonObject& view) {
     request.offset = 0;
     request.afterKey.clear();
     request.cqlCursor.clear();
@@ -1333,16 +1333,16 @@ void readViewSettings(navidog::DataPageRequest& request, const QJsonObject& view
     for (const auto& entry : view["filterTerms"].toArray()) {
         const auto term = entry.toObject();
         const auto column = term["column"].toString();
-        if (column.isEmpty() || request.filters.size() >= navidog::maxDataFilterTerms) continue;
-        request.filters << navidog::DataFilterTerm{column, static_cast<Filter>(term["operator"].toInt()),
+        if (column.isEmpty() || request.filters.size() >= quesail::maxDataFilterTerms) continue;
+        request.filters << quesail::DataFilterTerm{column, static_cast<Filter>(term["operator"].toInt()),
                                                    term["value"].toVariant()};
     }
     request.order.clear();
     for (const auto& entry : view["sortTerms"].toArray()) {
         const auto term = entry.toObject();
         const auto column = term["column"].toString();
-        if (column.isEmpty() || request.order.size() >= navidog::maxDataSortTerms) continue;
-        request.order << navidog::DataSortTerm{column, term["descending"].toBool()};
+        if (column.isEmpty() || request.order.size() >= quesail::maxDataSortTerms) continue;
+        request.order << quesail::DataSortTerm{column, term["descending"].toBool()};
     }
 }
 }
@@ -1368,12 +1368,12 @@ void DataPane::showColumnSortMenu(const QPoint& pos) {
     if (busy_ || column < 0 || column >= page.schema.columns.size())
         return;
     const auto name = page.schema.columns[column].name;
-    if (navidog::isCqlFamily(driver_) && !navidog::cqlDataSortColumn(page.schema, name))
+    if (quesail::isCqlFamily(driver_) && !quesail::cqlDataSortColumn(page.schema, name))
         return;
-    navidog::ui::ContextMenu menu(this);
-    using Icon = navidog::ui::QuickActionIcon;
+    quesail::ui::ContextMenu menu(this);
+    using Icon = quesail::ui::QuickActionIcon;
     const auto order = selectedOrder(page.request, page.schema);
-    auto applyOrder = [&](QVector<navidog::DataSortTerm> keys) {
+    auto applyOrder = [&](QVector<quesail::DataSortTerm> keys) {
         if (!confirmDiscard()) return;
         auto request = controlsRequest();
         request.order = std::move(keys);
@@ -1384,14 +1384,14 @@ void DataPane::showColumnSortMenu(const QPoint& pos) {
     const auto addDirection = [&](bool descending) {
         const auto label = descending ? QString("降序") : QString("升序");
         const auto icon = descending ? Icon::Down : Icon::Up;
-        navidog::ui::addIconAction(menu, icon, label + "排序", this, [&, descending] {
+        quesail::ui::addIconAction(menu, icon, label + "排序", this, [&, descending] {
             applyOrder({{name, descending}});
         });
-        if (!order.isEmpty() && order.size() < navidog::maxDataSortTerms &&
+        if (!order.isEmpty() && order.size() < quesail::maxDataSortTerms &&
             std::none_of(order.cbegin(), order.cend(), [&](const auto& key) { return key.column == name; })) {
-            navidog::ui::addIconAction(menu, icon, "追加" + label + "排序", this, [&, descending] {
+            quesail::ui::addIconAction(menu, icon, "追加" + label + "排序", this, [&, descending] {
                 auto extended = order;
-                extended << navidog::DataSortTerm{name, descending};
+                extended << quesail::DataSortTerm{name, descending};
                 applyOrder(std::move(extended));
             });
         }
@@ -1400,7 +1400,7 @@ void DataPane::showColumnSortMenu(const QPoint& pos) {
     addDirection(true);
     if (!order.isEmpty()) {
         menu.addSeparator();
-        navidog::ui::addIconAction(menu, Icon::Erase, "清除排序", this, [&] { applyOrder({}); });
+        quesail::ui::addIconAction(menu, Icon::Erase, "清除排序", this, [&] { applyOrder({}); });
     }
     menu.execAt(header->viewport()->mapToGlobal(pos), header);
 }
@@ -1425,8 +1425,8 @@ void DataPane::updateSortIndicator() {
 
 void DataPane::exportData() {
     const bool inceptor=usesTranswarpWarehouse(driver_);
-    const bool hasAuthoritativeCache = navidog::isGenericJdbc(driver_) || driver_==navidog::DatabaseKind::CnosDb || driver_==navidog::DatabaseKind::IoTDb || driver_==navidog::DatabaseKind::Tdengine || driver_==navidog::DatabaseKind::ClickHouse || driver_==navidog::DatabaseKind::DuckDb || driver_==navidog::DatabaseKind::Databend || navidog::isMySqlFamily(driver_) || driver_ == navidog::DatabaseKind::SQLServer ||
-        inceptor || driver_==navidog::DatabaseKind::Snowflake || driver_==navidog::DatabaseKind::DatabricksSql || driver_==navidog::DatabaseKind::Hive || navidog::usesSparkObjectDialect(driver_) || driver_==navidog::DatabaseKind::Impala || navidog::usesTypedPgwireValues(driver_);
+    const bool hasAuthoritativeCache = quesail::isGenericJdbc(driver_) || driver_==quesail::DatabaseKind::CnosDb || driver_==quesail::DatabaseKind::IoTDb || driver_==quesail::DatabaseKind::Tdengine || driver_==quesail::DatabaseKind::ClickHouse || driver_==quesail::DatabaseKind::DuckDb || driver_==quesail::DatabaseKind::Databend || quesail::isMySqlFamily(driver_) || driver_ == quesail::DatabaseKind::SQLServer ||
+        inceptor || driver_==quesail::DatabaseKind::Snowflake || driver_==quesail::DatabaseKind::DatabricksSql || driver_==quesail::DatabaseKind::Hive || quesail::usesSparkObjectDialect(driver_) || driver_==quesail::DatabaseKind::Impala || quesail::usesTypedPgwireValues(driver_);
     auto result = hasAuthoritativeCache ? page.result : cachedRows();
     if (hasAuthoritativeCache)
         result.truncated |= page.hasMore || page.request.offset > 0 || !history_.isEmpty();
@@ -1435,11 +1435,11 @@ void DataPane::exportData() {
         return;
     }
     try {
-        const auto path = navidog::ui::exportCachedResult(
+        const auto path = quesail::ui::exportCachedResult(
             this, result, exportContext_, "表数据-" + node.object, driver_, node.object,
-            driver_==navidog::DatabaseKind::IoTDb ? &page.schema :
-            (navidog::isGenericJdbc(driver_) || inceptor || driver_==navidog::DatabaseKind::CnosDb || driver_==navidog::DatabaseKind::Tdengine || driver_ == navidog::DatabaseKind::ClickHouse || driver_ == navidog::DatabaseKind::DuckDb || driver_==navidog::DatabaseKind::Databend || driver_ == navidog::DatabaseKind::SQLServer || driver_==navidog::DatabaseKind::Snowflake || driver_==navidog::DatabaseKind::DatabricksSql || driver_==navidog::DatabaseKind::Hive || navidog::usesSparkObjectDialect(driver_) || driver_==navidog::DatabaseKind::Impala ||
-             navidog::usesTypedPgwireValues(driver_)) && node.kind == "table" ? &page.schema : nullptr);
+            driver_==quesail::DatabaseKind::IoTDb ? &page.schema :
+            (quesail::isGenericJdbc(driver_) || inceptor || driver_==quesail::DatabaseKind::CnosDb || driver_==quesail::DatabaseKind::Tdengine || driver_ == quesail::DatabaseKind::ClickHouse || driver_ == quesail::DatabaseKind::DuckDb || driver_==quesail::DatabaseKind::Databend || driver_ == quesail::DatabaseKind::SQLServer || driver_==quesail::DatabaseKind::Snowflake || driver_==quesail::DatabaseKind::DatabricksSql || driver_==quesail::DatabaseKind::Hive || quesail::usesSparkObjectDialect(driver_) || driver_==quesail::DatabaseKind::Impala ||
+             quesail::usesTypedPgwireValues(driver_)) && node.kind == "table" ? &page.schema : nullptr);
         if (!path.isEmpty())
             emit statusChanged("已提交导出任务：" + path);
     } catch (const std::exception &error) {
@@ -1447,8 +1447,8 @@ void DataPane::exportData() {
     }
 }
 
-bool DataPane::confirmDiscard(){if(!dirty())return true;if(navidog::ui::MessageDialog::question(this,"未提交修改","丢弃当前页尚未提交的数据修改？",QMessageBox::Discard|QMessageBox::Cancel,QMessageBox::Cancel)!=QMessageBox::Discard)return false;model->discard();return true;}
-navidog::DataPageRequest DataPane::controlsRequest() const {
+bool DataPane::confirmDiscard(){if(!dirty())return true;if(quesail::ui::MessageDialog::question(this,"未提交修改","丢弃当前页尚未提交的数据修改？",QMessageBox::Discard|QMessageBox::Cancel,QMessageBox::Cancel)!=QMessageBox::Discard)return false;model->discard();return true;}
+quesail::DataPageRequest DataPane::controlsRequest() const {
     auto request = page.request;
     request.node = node;
     request.offset = 0;
@@ -1468,8 +1468,8 @@ navidog::DataPageRequest DataPane::controlsRequest() const {
     }
     return request;
 }
-void DataPane::queue(const navidog::DataPageRequest &request,
-                     QVector<navidog::DataPageRequest> history) {
+void DataPane::queue(const quesail::DataPageRequest &request,
+                     QVector<quesail::DataPageRequest> history) {
     if (busy_)
         return;
     pending = request;
@@ -1481,7 +1481,7 @@ void DataPane::requestRefresh() {
     if (!busy_ && confirmDiscard()) {
         auto request = page.request;
         request.refreshSchema = true;
-        if (navidog::isCqlFamily(driver_)) {
+        if (quesail::isCqlFamily(driver_)) {
             request.offset = 0;
             request.cqlCursor.clear();
             queue(request, {});
@@ -1498,7 +1498,7 @@ void DataPane::invalidateTable(const QString &replacementName) {
     page.request.node=node;page.schema.node=node;model->schema.node=node;
     if(node.kind=="view" || node.kind=="materializedView") {
         page.request.filterColumn=page.request.sortColumn=-1;
-        page.request.filter=navidog::DataFilter::None;page.request.filterValue.clear();page.request.descending=false;
+        page.request.filter=quesail::DataFilter::None;page.request.filterValue.clear();page.request.descending=false;
         page.request.filters.clear();
         page.request.filterExpression.clear();
         page.request.order.clear();
@@ -1508,8 +1508,8 @@ void DataPane::invalidateTable(const QString &replacementName) {
     blocked=true;loaded=false;model->editable=false;model->canInsertSingleRow=false;model->canModifyCqlRow=false;model->canUpdateSingleRow=false;updateActions();transaction->setText(node.kind=="view" || node.kind=="materializedView"?"视图已变化，请刷新后继续查询。":"表已变化，请刷新后继续编辑。");
     emit tabTitleChanged(tabTitle());
 }
-void DataPane::acceptPage(const navidog::DataPageResult& result) {
-    const navidog::OperationTimer timing(navidog::TimedOperation::ApplyTableData);
+void DataPane::acceptPage(const quesail::DataPageResult& result) {
+    const quesail::OperationTimer timing(quesail::TimedOperation::ApplyTableData);
     page = result;
     loaded = true;
     blocked = false;
@@ -1538,7 +1538,7 @@ void DataPane::acceptPage(const navidog::DataPageResult& result) {
         .arg(result.hasMore ? "，还有更多" : ""));
     updateActions();
 }
-void DataPane::showCell(){auto index=grid->currentIndex();if(!index.isValid())return;auto value=model->rows[index.row()].values[index.column()];navidog::ui::Dialog dialog(this);dialog.setWindowTitle(model->schema.columns[index.column()].name);dialog.resize(760,530);QVBoxLayout layout(&dialog);QPlainTextEdit text; text.setReadOnly(true);QString content;if(nullValue(value))content="NULL";else if(value.userType()==QMetaType::QByteArray)content=QString::fromLatin1(value.toByteArray().toHex(' '));else{content=value.toString();QJsonParseError error;auto json=QJsonDocument::fromJson(content.toUtf8(),&error);if(error.error==QJsonParseError::NoError)content=QString::fromUtf8(json.toJson(QJsonDocument::Indented));}text.setPlainText(content);layout.addWidget(&text);navidog::ui::PushButton close("关闭");layout.addWidget(&close);connect(&close,&QPushButton::clicked,&dialog,&QDialog::accept);dialog.exec();}
+void DataPane::showCell(){auto index=grid->currentIndex();if(!index.isValid())return;auto value=model->rows[index.row()].values[index.column()];quesail::ui::Dialog dialog(this);dialog.setWindowTitle(model->schema.columns[index.column()].name);dialog.resize(760,530);QVBoxLayout layout(&dialog);QPlainTextEdit text; text.setReadOnly(true);QString content;if(nullValue(value))content="NULL";else if(value.userType()==QMetaType::QByteArray)content=QString::fromLatin1(value.toByteArray().toHex(' '));else{content=value.toString();QJsonParseError error;auto json=QJsonDocument::fromJson(content.toUtf8(),&error);if(error.error==QJsonParseError::NoError)content=QString::fromUtf8(json.toJson(QJsonDocument::Indented));}text.setPlainText(content);layout.addWidget(&text);quesail::ui::PushButton close("关闭");layout.addWidget(&close);connect(&close,&QPushButton::clicked,&dialog,&QDialog::accept);dialog.exec();}
 QJsonObject DataPane::sessionState() const {
     auto state = viewSettings();
     state["kind"] = "data";

@@ -1,7 +1,7 @@
 #include "main_window.hpp"
 #include "components.hpp"
 #include "connection_form.hpp"
-#include "navidog/http_documents.hpp"
+#include "quesail/http_documents.hpp"
 
 #include <QFormLayout>
 #include <QJsonArray>
@@ -10,16 +10,16 @@
 #include <QUuid>
 #include <QVBoxLayout>
 
-void MainWindow::openDocumentEditor(const QString& connectionId,const navidog::CatalogNode& node,const QString& operation) {
+void MainWindow::openDocumentEditor(const QString& connectionId,const quesail::CatalogNode& node,const QString& operation) {
     auto profile=databaseToolProfile(connectionId,node);
-    if (!profile || !navidog::supportsHttpDocumentEditor(profile->driver,node.kind)) return;
+    if (!profile || !quesail::supportsHttpDocumentEditor(profile->driver,node.kind)) return;
     const bool create=operation=="createDocument", view=operation=="readDocument", erase=operation=="deleteDocument";
     if (profile->readOnly && !view) return;
     profile->advanced.initialSql.clear();
-    const auto scope=navidog::httpDocumentScope(profile->driver,node);
-    const bool partitioned=profile->driver==navidog::DatabaseKind::CosmosDb;
+    const auto scope=quesail::httpDocumentScope(profile->driver,node);
+    const bool partitioned=profile->driver==quesail::DatabaseKind::CosmosDb;
     const QString title=view?"读取文档":create?"新增文档":erase?"删除文档":"编辑文档";
-    using namespace navidog::ui;
+    using namespace quesail::ui;
     auto* dialog=new Dialog(this);
     dialog->setObjectName("documentEditor");
     dialog->setAttribute(Qt::WA_DeleteOnClose);
@@ -46,7 +46,7 @@ void MainWindow::openDocumentEditor(const QString& connectionId,const navidog::C
     else confirmation->hide();
     auto* content=new MultiLineInput(dialog);
     content->setObjectName("documentJson");
-    content->setPlaceholderText(profile->driver==navidog::DatabaseKind::Firestore ?
+    content->setPlaceholderText(profile->driver==quesail::DatabaseKind::Firestore ?
         R"({"name": {"stringValue": "示例"}})" : "{}");
     if (create) content->setPlainText("{}");
     content->setReadOnly(view || erase || !create);
@@ -101,7 +101,7 @@ void MainWindow::openDocumentEditor(const QString& connectionId,const navidog::C
             }
             state->session=QUuid::createUuid().toString(QUuid::Id128);
             state->operation=action;
-            navidog::QueryExecutionOptions options;
+            quesail::QueryExecutionOptions options;
             options.sessionId=state->session;
             if (service_.run(*profile,QString::fromUtf8(QJsonDocument(request).toJson(QJsonDocument::Compact)),
                 {2,4*1024*1024,2*1024*1024},options)) status->setText("正在等待服务响应…");
@@ -132,7 +132,7 @@ void MainWindow::openDocumentEditor(const QString& connectionId,const navidog::C
         service_.cancelQuery(profile->id,profile->database,state->session);
         service_.disconnectSession(profile->id,profile->database,state->session);
     });
-    connect(&service_,&navidog::QueryService::completed,dialog,[=,this](const navidog::QueryOutcome& outcome) {
+    connect(&service_,&quesail::QueryService::completed,dialog,[=,this](const quesail::QueryOutcome& outcome) {
         if (state->session.isEmpty() || outcome.sessionId!=state->session) return;
         service_.disconnectSession(profile->id,profile->database,state->session);
         state->session.clear();

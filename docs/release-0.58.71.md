@@ -1,4 +1,4 @@
-# Navidog 0.58.71
+# Quesail 0.58.71
 
 - Custom JDBC and JDBCX support materialized view creation, definition editing, and restrictive deletion on PostgreSQL 12+. Definition editing uses the PostgreSQL transaction workflow that verifies the original definition, dependencies, indexes, owner, and grants.
 - Restored custom JDBC table drafts keep the original field metadata and SQL dialect. Saving still verifies the server definition.

@@ -1,4 +1,4 @@
-# Navidog 0.54.56
+# Quesail 0.54.56
 
 ## PostgreSQL set-returning procedural functions
 

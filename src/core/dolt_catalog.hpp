@@ -1,10 +1,10 @@
 #pragma once
 
-#include "navidog/catalog.hpp"
+#include "quesail/catalog.hpp"
 
 class QIODevice;
 
-namespace navidog {
+namespace quesail {
 struct TaskContext;
 
 // A named branch is required for writes. A tag, commit, or other detached
@@ -17,4 +17,4 @@ void prepareDoltgresWrite(Database&, const QString& expectedDatabase, const Canc
 void writeDoltDatabaseContents(Database&, const ConnectionProfile&, const CatalogNode&,
                                QIODevice&, bool withData, const TaskContext&);
 
-} // namespace navidog
+} // namespace quesail

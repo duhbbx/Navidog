@@ -1,4 +1,4 @@
-# Navidog 0.57.99
+# Quesail 0.57.99
 
 - The OceanBase connection card shows its configured MySQL or Oracle compatibility mode. Confirmed built-in namespaces follow the system-object visibility setting and cannot be deleted from the navigator.
 - The navigation tree places supported account and tablespace workbenches under the connection, omits namespace counts on connection rows, and distinguishes keys, checks, and tablespaces.

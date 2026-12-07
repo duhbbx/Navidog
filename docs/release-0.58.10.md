@@ -1,4 +1,4 @@
-# Navidog 0.58.10
+# Quesail 0.58.10
 
 - Run instant and range MetricsQL queries on single-node VictoriaMetrics or a cluster tenant.
 - Browse time-series samples with metric labels as columns. Apply local WHERE filters to cached results.

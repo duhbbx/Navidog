@@ -1,4 +1,4 @@
-package app.navidog.jdbc;
+package app.quesail.jdbc;
 
 import java.io.*;
 import java.math.BigDecimal;
@@ -522,7 +522,7 @@ public final class Bridge {
 
         final String schemaExists = "SELECT SCHEMANAME FROM SYSCAT.SCHEMATA WHERE SCHEMANAME=? WITH RR";
         final String tableExists = "SELECT TABNAME FROM SYSCAT.TABLES WHERE TABSCHEMA=? AND TABNAME=? WITH RR";
-        final String errorTable = "NAVIDOG_DROP_" + UUID.randomUUID().toString().replace("-", "").toUpperCase(Locale.ROOT);
+        final String errorTable = "QUESAIL_DROP_" + UUID.randomUUID().toString().replace("-", "").toUpperCase(Locale.ROOT);
         boolean applied = false, procedureStarted = false, partial = false;
         String error = "";
         connection.setAutoCommit(false);

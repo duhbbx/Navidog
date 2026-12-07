@@ -3,18 +3,18 @@
 #include "connection_form.hpp"
 #include "database_job.hpp"
 #include "navigation_pane.hpp"
-#include "navidog/etcd_commands.hpp"
-#include "navidog/consul_commands.hpp"
+#include "quesail/etcd_commands.hpp"
+#include "quesail/consul_commands.hpp"
 
 #include <QFormLayout>
 #include <QJsonDocument>
 #include <QLabel>
 #include <QVBoxLayout>
 
-void MainWindow::openEtcdKeyEditor(const QString& id, const navidog::CatalogNode& node,
+void MainWindow::openEtcdKeyEditor(const QString& id, const quesail::CatalogNode& node,
                                  const QString& change, const std::function<void()>& refreshed) {
-    using namespace navidog;
-    using namespace navidog::ui;
+    using namespace quesail;
+    using namespace quesail::ui;
     auto profile=databaseToolProfile(id,node);
     if (!profile || (!isEtcd(profile->driver) && profile->driver!=DatabaseKind::Consul) || profile->readOnly) return;
     profile->advanced.initialSql.clear();

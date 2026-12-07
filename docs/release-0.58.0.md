@@ -1,4 +1,4 @@
-# Navidog 0.58.0
+# Quesail 0.58.0
 
 - The navigation tree displays one icon per column. A primary-key column uses a key in the same position and size as the ordinary column icon.
 

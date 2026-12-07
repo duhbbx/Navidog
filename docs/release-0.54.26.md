@@ -1,4 +1,4 @@
-# Navidog 0.54.26
+# Quesail 0.54.26
 
 - Server-side estimated plan views now cover DuckDB, ClickHouse, openGauss, MongoDB, Doris, StarRocks, CockroachDB and YugabyteDB YSQL. The viewer preserves the original server response. Doris and StarRocks plans are grouped by fragment.
 - The navigation tree now shows native index metadata for the new SQL engines, with constraint details on DuckDB, openGauss, CockroachDB and YugabyteDB. DuckDB tables and views expose their stored DDL.

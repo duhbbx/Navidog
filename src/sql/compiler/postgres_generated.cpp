@@ -1,11 +1,11 @@
 #include "parser.hpp"
-#include "navidog/sql/compiler/operator_catalog.hpp"
+#include "quesail/sql/compiler/operator_catalog.hpp"
 #include <algorithm>
 #include <array>
 #include <map>
 #include <set>
 
-namespace navidog::sql::compiler {
+namespace quesail::sql::compiler {
 namespace {
 using Storage = PostgresGeneratedStorage;
 using ColumnSpec = BasicColumnSpec<std::string, std::vector<std::string>>;
@@ -359,4 +359,4 @@ void validateGeneratedColumnWrites(Compilation &c, const ModelStatement &q,
     }
   }
 }
-} // namespace navidog::sql::compiler
+} // namespace quesail::sql::compiler

@@ -3,7 +3,7 @@
 Run `python3 scripts/collect-sql-native-parsers.py` from the repository root to
 fetch the pinned Microsoft package and verify both its SHA-512 and assembly
 SHA-256. The package stays in `.cache/`, including its original NuGet metadata
-and MIT license declaration. It is not linked into Navidog.
+and MIT license declaration. It is not linked into Quesail.
 
 Build with the installed .NET 8 SDK:
 

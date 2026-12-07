@@ -1,16 +1,16 @@
-#include "navidog/dolt_database_export.hpp"
-#include "navidog/database_sql.hpp"
-#include "navidog/data_edit.hpp"
-#include "navidog/database_tools.hpp"
-#include "navidog/result_export.hpp"
-#include "navidog/table_design.hpp"
+#include "quesail/dolt_database_export.hpp"
+#include "quesail/database_sql.hpp"
+#include "quesail/data_edit.hpp"
+#include "quesail/database_tools.hpp"
+#include "quesail/result_export.hpp"
+#include "quesail/table_design.hpp"
 #include "dolt_catalog.hpp"
 
 #include <QFileInfo>
 #include <QScopeGuard>
 #include <QTemporaryFile>
 
-namespace navidog {
+namespace quesail {
 namespace {
 
 constexpr auto driver = DatabaseKind::Dolt;
@@ -57,7 +57,7 @@ void writeDefinition(QIODevice& output, QString ddl, bool compound = false) {
         return;
     }
     const auto bytes = ddl.toUtf8();
-    QByteArray delimiter = "__NAVIDOG_DOLT_END__";
+    QByteArray delimiter = "__QUESAIL_DOLT_END__";
     while (bytes.contains(delimiter)) delimiter += '_';
     write(output,"DELIMITER " + delimiter + '\n' + bytes + '\n' + delimiter + "\nDELIMITER ;\n\n");
 }
@@ -153,9 +153,9 @@ void writeDoltDatabaseContents(Database& db, const ConnectionProfile& target, co
         else if (type == "VIEW") views << relation.object;
     }
     const auto viewOrder = orderedViews(db,node.database,views,task);
-    write(output,"-- Navidog Dolt SQL export of one repository revision.\n"
+    write(output,"-- Quesail Dolt SQL export of one repository revision.\n"
                  "-- Restore to an empty repository using the original database names for qualified references.\n"
-                 "SET @navidog_dump_fk = @@SESSION.foreign_key_checks;\n"
+                 "SET @quesail_dump_fk = @@SESSION.foreign_key_checks;\n"
                  "SET SESSION foreign_key_checks = 0;\n\n");
     for (const auto& table : regular)
         writeDefinition(output,definition(db,"TABLE",table,task));
@@ -167,7 +167,7 @@ void writeDoltDatabaseContents(Database& db, const ConnectionProfile& target, co
             relation.object = table;
             writeData(db,target,relation,output,task,rows);
         }
-    write(output,"SET SESSION foreign_key_checks = @navidog_dump_fk;\n\n");
+    write(output,"SET SESSION foreign_key_checks = @quesail_dump_fk;\n\n");
     for (const auto& view : viewOrder)
         writeDefinition(output,definition(db,"VIEW",view,task));
 
@@ -200,7 +200,7 @@ QString exportDoltDatabaseSql(const ConnectionProfile& profile, const CatalogNod
         if (selected.compare(node.database,Qt::CaseInsensitive) != 0)
             fail("无法确认 Dolt 转储对象所在的数据库和版本。");
 
-        QTemporaryFile output(QFileInfo(destination).absolutePath() + "/.navidog-dolt-XXXXXX");
+        QTemporaryFile output(QFileInfo(destination).absolutePath() + "/.quesail-dolt-XXXXXX");
         if (!output.open()) fail(output.errorString());
         writeDoltDatabaseContents(*db,target,node,output,withData,task);
         read(*db,"ROLLBACK",task,1);
@@ -216,4 +216,4 @@ QString exportDoltDatabaseSql(const ConnectionProfile& profile, const CatalogNod
     }
 }
 
-} // namespace navidog
+} // namespace quesail

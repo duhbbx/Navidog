@@ -10,7 +10,7 @@
 #include <cmath>
 #include <string_view>
 
-namespace navidog::native {
+namespace quesail::native {
 namespace {
 struct CsvField {
     QByteArray value;

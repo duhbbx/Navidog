@@ -1,7 +1,7 @@
-#include "navidog/sql/compiler/dialect_features.hpp"
+#include "quesail/sql/compiler/dialect_features.hpp"
 #include "db2_registers.hpp"
 #include "firebird_session.hpp"
-#include "navidog/sql/compiler/formatter.hpp"
+#include "quesail/sql/compiler/formatter.hpp"
 #include "conversion_internal.hpp"
 #include "parser.hpp"
 #include <algorithm>
@@ -11,7 +11,7 @@
 #include <stdexcept>
 #include <unordered_set>
 
-namespace navidog::sql::compiler {
+namespace quesail::sql::compiler {
 namespace {
 struct Failure {
   DiagnosticCode code;
@@ -2222,4 +2222,4 @@ FormatResult formatSql(Dialect dialect, std::string source,
                        const FormatStyle &style, FormatOptions options) {
   return runFormat(dialect, std::move(source), style, std::move(options), 0);
 }
-} // namespace navidog::sql::compiler
+} // namespace quesail::sql::compiler

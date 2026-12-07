@@ -1,8 +1,8 @@
-#include "navidog/database_sql.hpp"
+#include "quesail/database_sql.hpp"
 #include "editor.hpp"
 #include "components.hpp"
-#include "navidog/sql.hpp"
-#include "navidog/operation_timing.hpp"
+#include "quesail/sql.hpp"
+#include "quesail/operation_timing.hpp"
 #include <QAbstractItemView>
 #include <QFontDatabase>
 #include <QHeaderView>
@@ -27,9 +27,9 @@
 #include <utility>
 
 namespace {
-navidog::sql::Dialect displayDialect(navidog::sql::compiler::Dialect dialect) {
-  namespace sc = navidog::sql::compiler;
-  using View = navidog::sql::Dialect;
+quesail::sql::Dialect displayDialect(quesail::sql::compiler::Dialect dialect) {
+  namespace sc = quesail::sql::compiler;
+  using View = quesail::sql::Dialect;
   switch (dialect) {
   case sc::Dialect::MySQL:
   case sc::Dialect::MariaDB:
@@ -63,14 +63,14 @@ navidog::sql::Dialect displayDialect(navidog::sql::compiler::Dialect dialect) {
   }
   return View::PostgreSQL;
 }
-navidog::sql::compiler::Dialect displayDialect(navidog::DatabaseKind kind) {
-  return navidog::compilerDialectFor(kind).value_or(navidog::sql::compiler::Dialect::PostgreSQL);
+quesail::sql::compiler::Dialect displayDialect(quesail::DatabaseKind kind) {
+  return quesail::compilerDialectFor(kind).value_or(quesail::sql::compiler::Dialect::PostgreSQL);
 }
-constexpr auto sqlScopeFont = "navidogSqlScopeFont";
-constexpr auto sqlScopeIndent = "navidogSqlScopeIndent";
-constexpr auto sqlLocalFont = "navidogSqlLocalFont";
-constexpr auto sqlLocalIndent = "navidogSqlLocalIndent";
-constexpr auto sqlAppearanceWatch = "navidogSqlAppearanceWatch";
+constexpr auto sqlScopeFont = "quesailSqlScopeFont";
+constexpr auto sqlScopeIndent = "quesailSqlScopeIndent";
+constexpr auto sqlLocalFont = "quesailSqlLocalFont";
+constexpr auto sqlLocalIndent = "quesailSqlLocalIndent";
+constexpr auto sqlAppearanceWatch = "quesailSqlAppearanceWatch";
 
 void refreshSqlTextAppearance(QWidget &widget) {
   QFont font = widget.property(sqlLocalFont).value<QFont>();
@@ -167,7 +167,7 @@ void refreshSqlTextAppearances(QWidget &owner) {
 
 namespace {
 template <typename Apply>
-bool highlightSqlBlock(const QString &text, navidog::sql::Dialect dialect,
+bool highlightSqlBlock(const QString &text, quesail::sql::Dialect dialect,
                        bool inComment, Apply apply) {
     int start = 0;
     if (inComment) {
@@ -181,7 +181,7 @@ bool highlightSqlBlock(const QString &text, navidog::sql::Dialect dialect,
     }
     const auto bytes = text.mid(start).toUtf8();
     const auto tokens =
-        navidog::sql::lex(std::string_view(bytes.constData(), bytes.size()),
+        quesail::sql::lex(std::string_view(bytes.constData(), bytes.size()),
                          dialect);
     static const std::unordered_set<std::string> words = {
         "SELECT", "FROM",   "WHERE",   "JOIN",   "ON",    "AS",     "LEFT",
@@ -209,15 +209,15 @@ bool highlightSqlBlock(const QString &text, navidog::sql::Dialect dialect,
       const auto spelling = QString::fromUtf8(bytes.constData() + token.begin,
                                               token.end - token.begin);
       QColor color;
-      if (token.kind == navidog::sql::TokenKind::Comment)
+      if (token.kind == quesail::sql::TokenKind::Comment)
         color = QColor("#8997a3");
-      else if (token.kind == navidog::sql::TokenKind::String)
+      else if (token.kind == quesail::sql::TokenKind::String)
         color = QColor("#247867");
-      else if (token.kind == navidog::sql::TokenKind::Number)
+      else if (token.kind == quesail::sql::TokenKind::Number)
         color = QColor("#a76932");
-      else if (token.kind == navidog::sql::TokenKind::Word) {
+      else if (token.kind == quesail::sql::TokenKind::Word) {
         const auto word = spelling.toUpper().toStdString();
-        if (words.count(word) || (dialect == navidog::sql::Dialect::MySQL &&
+        if (words.count(word) || (dialect == quesail::sql::Dialect::MySQL &&
                                   (word == "DIV" || word == "MOD" || word == "FOR" ||
                                    word == "LOCK" || word == "NOWAIT" || word == "LOCKED")))
           color = QColor("#315bb0");
@@ -236,10 +236,10 @@ bool highlightSqlBlock(const QString &text, navidog::sql::Dialect dialect,
 
 namespace {
 struct SqlLogBlock final : QTextBlockUserData {
-  SqlLogBlock(navidog::DatabaseKind kind, int prefixLength, bool first,
+  SqlLogBlock(quesail::DatabaseKind kind, int prefixLength, bool first,
               const QColor &color, const std::shared_ptr<const QString> &copyText)
       : kind(kind), prefixLength(prefixLength), first(first), color(color), copyText(copyText) {}
-  navidog::DatabaseKind kind;
+  quesail::DatabaseKind kind;
   int prefixLength;
   bool first;
   QColor color;
@@ -252,7 +252,7 @@ public:
   explicit SqlHighlighter(QTextDocument *document, bool log = false)
       : QSyntaxHighlighter(document), log_(log) {}
   bool isLog() const { return log_; }
-  void setDialect(navidog::sql::compiler::Dialect dialect) {
+  void setDialect(quesail::sql::compiler::Dialect dialect) {
     const auto next = displayDialect(dialect);
     if (next == dialect_)
       return;
@@ -261,7 +261,7 @@ public:
       rehighlight();
   }
 
-  void setCommandMode(navidog::DatabaseKind kind) {
+  void setCommandMode(quesail::DatabaseKind kind) {
     if (commandKind_ == kind) return;
     commandKind_ = kind;
     rehighlight();
@@ -291,7 +291,7 @@ protected:
       continuedComment &= !info->first;
     }
     const auto text = prefix ? line.mid(prefix) : line;
-    if (navidog::isGraphDatabase(kind)) {
+    if (quesail::isGraphDatabase(kind)) {
       static const QRegularExpression parts(
           R"re((//.*)|('(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*"|`(?:[^`]|``)*`)|(\$[\p{L}\p{N}_]+)|(\b(?:MATCH|OPTIONAL|WHERE|RETURN|UNWIND|WITH|CALL|YIELD|CREATE|MERGE|SET|REMOVE|DETACH|DELETE|ORDER\s+BY|LIMIT|SKIP|USE|GO|FETCH|LOOKUP|INSERT|UPSERT|TAG|EDGE|SPACE|DESCRIBE|ASC|DESC|UNION|AS|DISTINCT|SHOW|ON|NOT|AND|OR|IN|IS|NULL|TRUE|FALSE)\b))re",
           QRegularExpression::CaseInsensitiveOption);
@@ -305,7 +305,7 @@ protected:
       setCurrentBlockState(0);
       return;
     }
-    if (navidog::isMongoFamily(kind)) {
+    if (quesail::isMongoFamily(kind)) {
       static const QRegularExpression strings(R"re("(?:[^"\\]|\\.)*")re");
       auto matches = strings.globalMatch(text);
       while (matches.hasNext()) {
@@ -316,7 +316,7 @@ protected:
       setCurrentBlockState(0);
       return;
     }
-    if (navidog::isRedisFamily(kind)) {
+    if (quesail::isRedisFamily(kind)) {
       int first = 0;
       while (first < text.size() && text.at(first).isSpace()) ++first;
       int end = first;
@@ -334,8 +334,8 @@ protected:
 
 private:
   bool log_;
-  navidog::sql::Dialect dialect_ = navidog::sql::Dialect::PostgreSQL;
-  navidog::DatabaseKind commandKind_ = navidog::DatabaseKind::Unknown;
+  quesail::sql::Dialect dialect_ = quesail::sql::Dialect::PostgreSQL;
+  quesail::DatabaseKind commandKind_ = quesail::DatabaseKind::Unknown;
 };
 void appendPlainLogText(QTextEdit &view, const QString &text) {
   auto *vertical = view.verticalScrollBar();
@@ -352,7 +352,7 @@ void appendPlainLogText(QTextEdit &view, const QString &text) {
 namespace {
 template <typename View>
 void appendHighlightedLog(View &view, QString text,
-                          navidog::DatabaseKind kind, int prefixLength, const QColor &color,
+                          quesail::DatabaseKind kind, int prefixLength, const QColor &color,
                           const std::shared_ptr<const QString> &copyText) {
   auto *document = view.document();
   SqlHighlighter *highlighter = nullptr;
@@ -380,24 +380,24 @@ void appendHighlightedLog(View &view, QString text,
 }
 
 void appendSqlToLog(QPlainTextEdit &view, const QString &sql,
-                    navidog::DatabaseKind kind, const QString &prefix,
+                    quesail::DatabaseKind kind, const QString &prefix,
                     const std::shared_ptr<const QString> &copyText) {
   appendHighlightedLog(view, prefix + sql, kind, int(prefix.size()), {}, copyText);
 }
 
 void appendColoredLogText(QPlainTextEdit &view, const QString &text, const QColor &color,
                           const std::shared_ptr<const QString> &copyText) {
-  appendHighlightedLog(view, text, navidog::DatabaseKind::Unknown, 0, color, copyText);
+  appendHighlightedLog(view, text, quesail::DatabaseKind::Unknown, 0, color, copyText);
 }
 
-void appendSqlToLog(QTextEdit &view, const QString &sql, navidog::DatabaseKind kind,
+void appendSqlToLog(QTextEdit &view, const QString &sql, quesail::DatabaseKind kind,
                     const std::shared_ptr<const QString> &copyText) {
   appendHighlightedLog(view, sql, kind, 0, {}, copyText);
 }
 
 void appendColoredLogText(QTextEdit &view, const QString &text, const QColor &color,
                           const std::shared_ptr<const QString> &copyText) {
-  appendHighlightedLog(view, text, navidog::DatabaseKind::Unknown, 0, color, copyText);
+  appendHighlightedLog(view, text, quesail::DatabaseKind::Unknown, 0, color, copyText);
 }
 
 QString logCopyTextAt(const QTextBlock &block) {
@@ -411,19 +411,19 @@ SqlReadOnlyView::SqlReadOnlyView(QWidget* parent)
   setSqlTextStyle(this);
   setReadOnly(true);
 }
-void SqlReadOnlyView::setDialect(navidog::sql::compiler::Dialect dialect) {
-  setFoldDialect(dialect, displayDialect(dialect), navidog::sql::compiler::SqlExtension::None);
-  if (dialect_ == dialect && extension_ == navidog::sql::compiler::SqlExtension::None)
+void SqlReadOnlyView::setDialect(quesail::sql::compiler::Dialect dialect) {
+  setFoldDialect(dialect, displayDialect(dialect), quesail::sql::compiler::SqlExtension::None);
+  if (dialect_ == dialect && extension_ == quesail::sql::compiler::SqlExtension::None)
     return;
-  extension_ = navidog::sql::compiler::SqlExtension::None;
+  extension_ = quesail::sql::compiler::SqlExtension::None;
   dialect_ = dialect;
   ++formatContext_;
   highlighter_->setDialect(dialect);
 }
-void SqlReadOnlyView::setDatabaseKind(navidog::DatabaseKind kind) {
-  const auto extension = navidog::compilerExtensionFor(kind);
+void SqlReadOnlyView::setDatabaseKind(quesail::DatabaseKind kind) {
+  const auto extension = quesail::compilerExtensionFor(kind);
   setFoldDialect(displayDialect(kind), displayDialect(displayDialect(kind)), extension,
-                 !navidog::isCommandDatabase(kind));
+                 !quesail::isCommandDatabase(kind));
   if (dialect_ == displayDialect(kind) && extension_ == extension) return;
   dialect_ = displayDialect(kind);
   extension_ = extension;
@@ -444,7 +444,7 @@ SqlEditor::SqlEditor(QWidget *parent, QWidget *completionHost)
   setSqlTextStyle(this);
   connect(this, &QPlainTextEdit::cursorPositionChanged, this,
           &SqlEditor::updateEditorSelections);
-  diagnosticCard_ = new navidog::ui::DiagnosticCard(this);
+  diagnosticCard_ = new quesail::ui::DiagnosticCard(this);
   diagnosticController_ = new SqlDiagnosticController(
       [this] {
         return textSnapshot();
@@ -862,29 +862,29 @@ bool SqlEditor::eventFilter(QObject *watched, QEvent *event) {
 
 void SqlEditor::contextMenuEvent(QContextMenuEvent *event) {
   dismissCompletion();
-  navidog::ui::ContextMenu menu(this);
+  quesail::ui::ContextMenu menu(this);
   menu.setObjectName("sqlEditorContextMenu");
   std::unique_ptr<QMenu> standard(createStandardContextMenu());
-  navidog::ui::setTextMenuIcons(*standard);
+  quesail::ui::setTextMenuIcons(*standard);
   menu.addActions(standard->actions());
   addFoldActions(menu, *event);
-  if (property("querySnippetActions").toBool() && navidog::isMySqlFamily(diagnosticKind_) && !isReadOnly()) {
+  if (property("querySnippetActions").toBool() && quesail::isMySqlFamily(diagnosticKind_) && !isReadOnly()) {
     menu.addSeparator();
-    auto *save = navidog::ui::addIconAction(menu, navidog::ui::QuickActionIcon::Save, "将选中 SQL 另存为片段",this,&SqlEditor::saveSnippetRequested);
+    auto *save = quesail::ui::addIconAction(menu, quesail::ui::QuickActionIcon::Save, "将选中 SQL 另存为片段",this,&SqlEditor::saveSnippetRequested);
     save->setObjectName("saveSelectionAsSnippet");
     save->setEnabled(textCursor().hasSelection() && hasBoundedSqlSelection());
-    navidog::ui::addIconAction(menu, navidog::ui::QuickActionIcon::Link, "插入片段引用",this,&SqlEditor::insertSnippetRequested)->setObjectName("insertSnippetReference");
+    quesail::ui::addIconAction(menu, quesail::ui::QuickActionIcon::Link, "插入片段引用",this,&SqlEditor::insertSnippetRequested)->setObjectName("insertSnippetReference");
   }
   if (conversionEnabled_ || optimizationEnabled_) menu.addSeparator();
   if (conversionEnabled_) {
-    auto *action=navidog::ui::addIconAction(menu, navidog::ui::QuickActionIcon::Compare, "SQL 转换");
+    auto *action=quesail::ui::addIconAction(menu, quesail::ui::QuickActionIcon::Compare, "SQL 转换");
     action->setObjectName("editorConvertSql");
     connect(action,&QAction::triggered,this,[this]{
       QTimer::singleShot(0,this,[this]{emit conversionRequested();});
     });
   }
   if (optimizationEnabled_) {
-    auto *action=navidog::ui::addIconAction(menu, navidog::ui::QuickActionIcon::Settings, "SQL 本地分析 / 优化");
+    auto *action=quesail::ui::addIconAction(menu, quesail::ui::QuickActionIcon::Settings, "SQL 本地分析 / 优化");
     action->setObjectName("editorOptimizeSql");
     connect(action,&QAction::triggered,this,[this]{
       QTimer::singleShot(0,this,[this]{emit optimizationRequested();});
@@ -893,23 +893,23 @@ void SqlEditor::contextMenuEvent(QContextMenuEvent *event) {
   if (debugGutter_) {
     menu.addSeparator();
     if (!property("debugWatchUnavailable").toBool())
-      navidog::ui::addIconAction(menu, navidog::ui::QuickActionIcon::Add, "添加监视", this, &SqlEditor::debugWatchRequested);
-    auto* breakpoint = navidog::ui::addIconAction(menu, navidog::ui::QuickActionIcon::Debug, "切换当前行断点");
+      quesail::ui::addIconAction(menu, quesail::ui::QuickActionIcon::Add, "添加监视", this, &SqlEditor::debugWatchRequested);
+    auto* breakpoint = quesail::ui::addIconAction(menu, quesail::ui::QuickActionIcon::Debug, "切换当前行断点");
     connect(breakpoint, &QAction::triggered, this, [this] {
       emit debugBreakpointRequested(textCursor().blockNumber()+1, false);
     });
   }
   if (debugAssistance_) {
-    using Icon = navidog::ui::QuickActionIcon;
+    using Icon = quesail::ui::QuickActionIcon;
     const QStringList labels{"插入调试 SELECT / 输出", "创建调试日志表", "插入日志写入", "分段执行选区"};
     const Icon icons[]{Icon::Debug, Icon::NewTable, Icon::Edit, Icon::Run};
     menu.addSeparator();
     if (splTraceAssistance_ || jdbcTraceAssistance_) {
-      navidog::ui::addIconAction(menu, Icon::Debug, splTraceAssistance_ ? "插入 SPL 变量追踪" : "插入变量输出", this,
+      quesail::ui::addIconAction(menu, Icon::Debug, splTraceAssistance_ ? "插入 SPL 变量追踪" : "插入变量输出", this,
                                 [this] { emit debugAssistRequested(0); });
     } else {
       for (int action = 0; action < labels.size(); ++action)
-        navidog::ui::addIconAction(menu, icons[action], labels[action], this,
+        quesail::ui::addIconAction(menu, icons[action], labels[action], this,
                                   [this, action] { emit debugAssistRequested(action); });
     }
   }
@@ -917,10 +917,10 @@ void SqlEditor::contextMenuEvent(QContextMenuEvent *event) {
   event->accept();
 }
 
-void SqlEditor::setHighlightDialect(navidog::sql::compiler::Dialect dialect) {
+void SqlEditor::setHighlightDialect(quesail::sql::compiler::Dialect dialect) {
   if (!largeDocument_)
     setFoldDialect(dialect, displayDialect(dialect), extension_,
-                   !navidog::isCommandDatabase(diagnosticKind_));
+                   !quesail::isCommandDatabase(diagnosticKind_));
   if (highlightDialect_ == dialect)
     return;
   highlightDialect_ = dialect;
@@ -930,31 +930,31 @@ void SqlEditor::setHighlightDialect(navidog::sql::compiler::Dialect dialect) {
     viewport()->update();
   emit highlightDialectChanged();
 }
-void SqlEditor::setDatabaseContext(const navidog::ConnectionProfile &profile,
+void SqlEditor::setDatabaseContext(const quesail::ConnectionProfile &profile,
                                    const QString &database, const QString &schema) {
-  setDiagnosticContext(profile.driver, navidog::metadataDatabase(profile, database), schema, false,
-                       navidog::compilerServerVersions(profile));
+  setDiagnosticContext(profile.driver, quesail::metadataDatabase(profile, database), schema, false,
+                       quesail::compilerServerVersions(profile));
 }
 
-void SqlEditor::setDiagnosticContext(navidog::DatabaseKind kind,
+void SqlEditor::setDiagnosticContext(quesail::DatabaseKind kind,
                                      const QString &database,
                                      const QString &schema,
-                                     bool calciteExtensions, navidog::sql::compiler::ServerVersionOptions versions) {
+                                     bool calciteExtensions, quesail::sql::compiler::ServerVersionOptions versions) {
   const auto contextChanged = diagnosticKind_ != kind || diagnosticDatabase_ != database ||
                               serverVersions_.iotdbTable != versions.iotdbTable ||
                               serverVersions_.queryEngine != versions.queryEngine;
   diagnosticKind_ = kind;
-  const auto profile = navidog::compilerProfileFor(kind, versions);
-  extension_ = profile ? profile->extension : navidog::sql::compiler::SqlExtension::None;
+  const auto profile = quesail::compilerProfileFor(kind, versions);
+  extension_ = profile ? profile->extension : quesail::sql::compiler::SqlExtension::None;
   setHighlightDialect(profile ? profile->dialect : displayDialect(kind));
-  highlighter_->setCommandMode(navidog::isCommandDatabase(kind) ? kind : navidog::DatabaseKind::Unknown);
+  highlighter_->setCommandMode(quesail::isCommandDatabase(kind) ? kind : quesail::DatabaseKind::Unknown);
   if (contextChanged) compilerMetadata_.reset();
   diagnosticDatabase_ = database;
   serverVersions_ = versions;
   diagnosticController_->setContext(kind, database, schema, calciteExtensions, versions);
   completionController_->setContext(kind, database, schema, calciteExtensions, versions);
 }
-void SqlEditor::setQuerySafetyPolicy(const navidog::QuerySafetyPolicy& policy) {
+void SqlEditor::setQuerySafetyPolicy(const quesail::QuerySafetyPolicy& policy) {
   setLiveSafetyMarks({});
   diagnosticController_->setQuerySafetyPolicy(policy);
 }
@@ -964,7 +964,7 @@ void SqlEditor::setLiveSafetyMarks(QVector<SqlEditorDiagnostic> marks) {
   refreshDiagnostics();
 }
 void SqlEditor::refreshDiagnostics() {
-  const bool templates = navidog::isMySqlFamily(diagnosticKind_) && !largeDocument_ && textSnapshot().contains("{{");
+  const bool templates = quesail::isMySqlFamily(diagnosticKind_) && !largeDocument_ && textSnapshot().contains("{{");
   diagnostics_ = templates ? QVector<SqlEditorDiagnostic>{} : localDiagnostics_;
   for (const auto& mark : liveSafetyMarks_) {
     auto duplicate = std::find_if(diagnostics_.begin(), diagnostics_.end(), [&](const auto& old) {
@@ -1100,16 +1100,16 @@ void SqlEditor::setMetadataSyncState(const QString &state) {
     diagnosticController_->invalidate();
 }
 
-navidog::sql::compiler::ServerVersionOptions SqlEditor::serverVersions() const {
-  return navidog::compilerVersionsWithMetadata(serverVersions_, diagnosticKind_, diagnosticDatabase_, compilerMetadata_);
+quesail::sql::compiler::ServerVersionOptions SqlEditor::serverVersions() const {
+  return quesail::compilerVersionsWithMetadata(serverVersions_, diagnosticKind_, diagnosticDatabase_, compilerMetadata_);
 }
 
 void SqlEditor::setRedisKeys(QVector<QByteArray> keys) {
   completionController_->setRedisKeys(std::move(keys));
 }
 
-void SqlEditor::setMetadataSnapshot(navidog::MetadataSnapshotPtr snapshot,
-                                    QVector<navidog::MetadataSnapshotPtr> related) {
+void SqlEditor::setMetadataSnapshot(quesail::MetadataSnapshotPtr snapshot,
+                                    QVector<quesail::MetadataSnapshotPtr> related) {
   compilerMetadata_ = snapshot;
   diagnosticController_->setMetadataSnapshot(snapshot);
   completionController_->setMetadataSnapshot(std::move(snapshot), std::move(related));
@@ -1208,7 +1208,7 @@ void SqlEditor::observeDocument() {
 void SqlEditor::installLargeDocument(QTextDocument *source) {
   snapshotDocument_ = nullptr;
   snapshotText_.clear();
-  const navidog::OperationTimer elapsed(navidog::TimedOperation::DisplaySqlFile);
+  const quesail::OperationTimer elapsed(quesail::TimedOperation::DisplaySqlFile);
   const int top = verticalScrollBar()->value();
   const int left = horizontalScrollBar()->value();
   const auto previousCursor = textCursor();

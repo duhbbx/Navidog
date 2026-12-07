@@ -1,9 +1,9 @@
 #pragma once
-#include "navidog/types.hpp"
-#include "navidog/sql.hpp"
+#include "quesail/types.hpp"
+#include "quesail/sql.hpp"
 #include <algorithm>
 #include <stdexcept>
-namespace navidog::native {
+namespace quesail::native {
 [[noreturn]] inline void fail(const QString& s) { throw std::runtime_error(s.toUtf8().constData()); }
 inline void validate(const QString& sql, sql::Dialect dialect,bool definitionMode=false) {
     auto bytes = sql.toUtf8(); std::string error;

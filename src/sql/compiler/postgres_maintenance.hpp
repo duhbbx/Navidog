@@ -1,8 +1,8 @@
 #pragma once
 
-#include "navidog/sql/compiler/compiler.hpp"
+#include "quesail/sql/compiler/compiler.hpp"
 
-namespace navidog::sql::compiler {
+namespace quesail::sql::compiler {
 std::optional<std::uint64_t> parsePgWalPosition(std::string_view);
 std::string pgWalPositionText(std::uint64_t);
 std::optional<int> parsePgDurationMilliseconds(const std::string &);

@@ -2,7 +2,7 @@
 #include <algorithm>
 #include <string_view>
 
-namespace navidog::sql::compiler {
+namespace quesail::sql::compiler {
 
 inline bool validDb2MergeSqlState(std::string_view state) {
   if (state.size() != 5 || !std::all_of(state.begin(), state.end(), [](char ch) {
@@ -14,4 +14,4 @@ inline bool validDb2MergeSqlState(std::string_view state) {
   return !reservedClass || state[2] >= 'I';
 }
 
-} // namespace navidog::sql::compiler
+} // namespace quesail::sql::compiler

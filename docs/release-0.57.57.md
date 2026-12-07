@@ -1,4 +1,4 @@
-# Navidog 0.57.57
+# Quesail 0.57.57
 
 - YugabyteDB YSQL exposes the database console, table operations, materialized views, and overloaded routines through the native object directory.
 - Database, schema, and table SQL exports use the installed `ysql_dump` client with exact schema and table filters. Select data or definition-only export. Cluster settings and dependent objects outside the selected scope can be backed up through YugabyteDB's platform tools. Direct or TLS connections are supported by this export action.

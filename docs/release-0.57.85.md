@@ -1,4 +1,4 @@
-# Navidog 0.57.85
+# Quesail 0.57.85
 
 - The YDB frontend parses synchronous and asynchronous global secondary indexes, uniqueness, key and covering columns, and SELECT index views.
 - The compiler tracks indexes across table alterations and reports missing indexes, invalid keys and dependencies on indexed columns.

@@ -1,9 +1,9 @@
 #pragma once
 
-#include "navidog/sql/compiler/compiler.hpp"
+#include "quesail/sql/compiler/compiler.hpp"
 #include <array>
 
-namespace navidog::sql::compiler {
+namespace quesail::sql::compiler {
 
 bool validFirebirdCharsetName(std::string_view name);
 std::optional<std::string> decodeHexOctets(std::string_view digits);
@@ -60,4 +60,4 @@ bool isCheckedSqlLiteralHead(const Token &);
 void checkStatementSqlLiterals(const Compilation &, std::vector<Diagnostic> &,
                                const CatalogSnapshot *catalog = nullptr);
 
-} // namespace navidog::sql::compiler
+} // namespace quesail::sql::compiler

@@ -1,6 +1,6 @@
-#include "navidog/database.hpp"
-#include "navidog/rocketmq_commands.hpp"
-#include "navidog/json_integer.hpp"
+#include "quesail/database.hpp"
+#include "quesail/rocketmq_commands.hpp"
+#include "quesail/json_integer.hpp"
 #include "collector.hpp"
 
 #include <QDateTime>
@@ -20,7 +20,7 @@
 #include <cctype>
 #include <tuple>
 
-namespace navidog {
+namespace quesail {
 namespace {
 using native::fail;
 using native::Collector;
@@ -406,8 +406,8 @@ class RocketMqDatabase final : public Database {
         property("TAGS",command.tag);
         property("WAIT","true");
         // A per-request nonexistent default topic disables broker-side auto creation.
-        const QJsonObject fields{{"topic",command.topic},{"producerGroup","Navidog"},
-            {"defaultTopic","NAVIDOG_NO_AUTOCREATE_"+messageId},{"defaultTopicQueueNums","0"},
+        const QJsonObject fields{{"topic",command.topic},{"producerGroup","Quesail"},
+            {"defaultTopic","QUESAIL_NO_AUTOCREATE_"+messageId},{"defaultTopicQueueNums","0"},
             {"queueId",QString::number(command.queue)},{"sysFlag","0"},{"flag","0"},
             {"bornTimestamp",QString::number(QDateTime::currentMSecsSinceEpoch())},{"properties",properties},
             {"reconsumeTimes","0"},{"unitMode","false"},{"batch","false"},{"bname",command.broker}};

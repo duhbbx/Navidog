@@ -1,4 +1,4 @@
-# Navidog 0.58.75
+# Quesail 0.58.75
 
 - Trace XuguDB functions and procedures using the native JDBC driver's statement messages. The isolated call keeps bound inputs, routine results, output parameters, and reported errors.
 - The routine editor inserts `DBMS_OUTPUT.PUT_LINE` statements for selected variables. The call dialog displays up to 500 messages in the session trace tab.

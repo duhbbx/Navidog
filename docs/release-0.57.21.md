@@ -1,4 +1,4 @@
-# Navidog 0.57.21
+# Quesail 0.57.21
 
 - Add **Launch settings** under **Driver manager → JDBC and Java → Java runtime**. Configure the initial/maximum heap, one JVM option per line, and environment variable overrides/removals, with a live JVM argument preview.
 - Keep the default maximum heap at 384 MiB per Java helper; leave the initial heap automatic. Save launch settings separately from the selected Java installation and restore defaults without changing the system environment.

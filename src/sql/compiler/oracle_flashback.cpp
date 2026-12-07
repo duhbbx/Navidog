@@ -1,9 +1,9 @@
 #include "parser.hpp"
-#include "navidog/sql/compiler/operator_catalog.hpp"
+#include "quesail/sql/compiler/operator_catalog.hpp"
 #include <algorithm>
 #include <charconv>
 
-namespace navidog::sql::compiler {
+namespace quesail::sql::compiler {
 bool Parser::oracleFlashbackAhead() const {
   return context_.dialect == Dialect::Oracle &&
          ((at("AS") && at("OF", 1)) || (at("VERSIONS") && at("BETWEEN", 1)));
@@ -228,4 +228,4 @@ void validateOracleFlashback(Compilation &c) {
       }
     }
 }
-} // namespace navidog::sql::compiler
+} // namespace quesail::sql::compiler

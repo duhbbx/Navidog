@@ -6,7 +6,7 @@
 #include <QStringList>
 #include <QVector>
 
-namespace navidog::metadata_detail {
+namespace quesail::metadata_detail {
 inline constexpr int maxSecondaryKeys = 8;
 inline constexpr int maxSecondaryKeyColumns = 32;
 

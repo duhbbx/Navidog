@@ -1,6 +1,6 @@
-#include "navidog/bigquery.hpp"
-#include "navidog/database_sql.hpp"
-#include "navidog/metadata_cache.hpp"
+#include "quesail/bigquery.hpp"
+#include "quesail/database_sql.hpp"
+#include "quesail/metadata_cache.hpp"
 
 #include <QJsonArray>
 #include <QRegularExpression>
@@ -9,7 +9,7 @@
 #include <algorithm>
 #include <stdexcept>
 
-namespace navidog {
+namespace quesail {
 namespace {
 using K=DatabaseKind;
 [[noreturn]] void fail(const QString& reason) { throw std::runtime_error(reason.toStdString()); }

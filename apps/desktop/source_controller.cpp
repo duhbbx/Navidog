@@ -1,20 +1,20 @@
-#include "navidog/postgres_routine.hpp"
-#include "navidog/package_design.hpp"
-#include "navidog/routine_design.hpp"
-#include "navidog/jdbc_routine_call.hpp"
-#include "navidog/vendor_routines.hpp"
+#include "quesail/postgres_routine.hpp"
+#include "quesail/package_design.hpp"
+#include "quesail/routine_design.hpp"
+#include "quesail/jdbc_routine_call.hpp"
+#include "quesail/vendor_routines.hpp"
 #include "result_grid.hpp"
 #include "result_model.hpp"
 #include "database_job.hpp"
 #include "database_action_form.hpp"
 #include <QVersionNumber>
 #include <QRegularExpression>
-#include "navidog/trigger_design.hpp"
-#include "navidog/sequence_design.hpp"
-#include "navidog/native_wire_profiles.hpp"
+#include "quesail/trigger_design.hpp"
+#include "quesail/sequence_design.hpp"
+#include "quesail/native_wire_profiles.hpp"
 #include "sequence_dialog.hpp"
 #include "main_window.hpp"
-#include "navidog/database_tools.hpp"
+#include "quesail/database_tools.hpp"
 #include "metadata_controller.hpp"
 #include "source_pane.hpp"
 #include "debug_pane.hpp"
@@ -39,15 +39,15 @@
 #include <QTimer>
 #include <QScrollArea>
 #include <algorithm>
-SourcePane *MainWindow::createSourcePane(const navidog::ConnectionProfile &profile,
-                                       const navidog::CatalogNode &node, bool existing, bool asTab) {
+SourcePane *MainWindow::createSourcePane(const quesail::ConnectionProfile &profile,
+                                       const quesail::CatalogNode &node, bool existing, bool asTab) {
     auto *pane = new SourcePane(profile, node, existing);
     pane->setSqlTools(*editorSqlTools_);
     connect(pane, &SourcePane::formatRequested, this, [this, pane] { formatWorkspaceEditor(pane); });
     connect(pane, &SourcePane::saveRequested, this, [this, pane] { saveSource(pane); });
     connect(pane, &SourcePane::compileRequested, this, [this, pane] {
         if (pane->loaded && pane->baseline.exists && !pane->dirty())
-            changeObject(pane->profileId, pane->baseline.node, navidog::CatalogObjectChange::Compile);
+            changeObject(pane->profileId, pane->baseline.node, quesail::CatalogObjectChange::Compile);
     });
     connect(pane, &SourcePane::propertiesRequested, this, [this, pane] {
         if (pane->loaded && pane->baseline.exists)
@@ -56,7 +56,7 @@ SourcePane *MainWindow::createSourcePane(const navidog::ConnectionProfile &profi
     connect(pane, &SourcePane::materializedViewRevisionRequested, this, [this, pane] {
         if (service_.busy() || workspaceCloseFlow_ || !pane->loaded || pane->needsReload)
             return;
-        namespace ui=navidog::ui;
+        namespace ui=quesail::ui;
         ui::Dialog dialog(this);
         dialog.setWindowTitle("另存物化视图新版");
         dialog.setObjectName("materializedViewRevisionDialog");
@@ -74,10 +74,10 @@ SourcePane *MainWindow::createSourcePane(const navidog::ConnectionProfile &profi
         buttons->button(QDialogButtonBox::Cancel)->setText("取消");
         form->addRow(buttons);
         connect(buttons,&QDialogButtonBox::rejected,&dialog,&QDialog::reject);
-        navidog::SourceDefinition draft;
+        quesail::SourceDefinition draft;
         connect(buttons,&QDialogButtonBox::accepted,&dialog,[&] {
             try {
-                draft=navidog::materializedViewRevisionDraft(pane->profile,pane->baseline,name->text().trimmed());
+                draft=quesail::materializedViewRevisionDraft(pane->profile,pane->baseline,name->text().trimmed());
                 if (auto* current=findSourceEditor(pane->profileId,draft.node,true)) {
                     focusSourceEditor(current);
                     dialog.reject();
@@ -96,7 +96,7 @@ SourcePane *MainWindow::createSourcePane(const navidog::ConnectionProfile &profi
     });
     connect(pane, &SourcePane::reloadRequested, this, [this, pane] {
         if (pane->dirty()) {
-            navidog::ui::MessageDialog dialog(QMessageBox::Question, "重新读取定义",
+            quesail::ui::MessageDialog dialog(QMessageBox::Question, "重新读取定义",
                 "重新读取会丢弃尚未保存的本地修改。", QMessageBox::Discard | QMessageBox::Cancel, this);
             dialog.button(QMessageBox::Discard)->setText("放弃并重新读取");
             if (dialog.exec() != QMessageBox::Discard) return;
@@ -107,13 +107,13 @@ SourcePane *MainWindow::createSourcePane(const navidog::ConnectionProfile &profi
     connect(pane, &SourcePane::callRequested, this, [this, pane] { callSource(pane); });
     connect(pane, &SourcePane::traceCallRequested, this, [this, pane] { callSource(pane, true); });
     connect(pane, &SourcePane::queryRequested, this, [this,pane] {
-        if(service_.busy() || !pane->query->isEnabled() || !navidog::isSourceRelation(pane->node.kind))return;
-        newQuery("SELECT * FROM "+navidog::tableQualifiedName(pane->profile,pane->baseline.node)+";",
-            pane->profileId,pane->database,navidog::WorkspaceTabKind::Query,pane->node.schema);
+        if(service_.busy() || !pane->query->isEnabled() || !quesail::isSourceRelation(pane->node.kind))return;
+        newQuery("SELECT * FROM "+quesail::tableQualifiedName(pane->profile,pane->baseline.node)+";",
+            pane->profileId,pane->database,quesail::WorkspaceTabKind::Query,pane->node.schema);
     });
     connect(pane, &SourcePane::debugRequested, this, [this, pane] {
         if (pane->debugging()) return;
-        if (navidog::isGenericJdbc(pane->profile.driver) && navidog::genericJdbcPostgresObject(pane->node)) {
+        if (quesail::isGenericJdbc(pane->profile.driver) && quesail::genericJdbcPostgresObject(pane->node)) {
             callSource(pane,true);
             return;
         }
@@ -121,7 +121,7 @@ SourcePane *MainWindow::createSourcePane(const navidog::ConnectionProfile &profi
             pane->startDebugger(*target);
     });
     connect(pane, &SourcePane::debugQueryRequested, this, [this, pane](const QString &sql) {
-        newQuery(sql, pane->profileId, pane->database, navidog::WorkspaceTabKind::Query, pane->node.schema);
+        newQuery(sql, pane->profileId, pane->database, quesail::WorkspaceTabKind::Query, pane->node.schema);
     });
     connect(pane, &SourcePane::draftChanged, this, [this, pane] {
         auto *workspace = sourceWorkspace(pane);
@@ -139,7 +139,7 @@ SourcePane *MainWindow::createSourcePane(const navidog::ConnectionProfile &profi
 }
 
 void MainWindow::addSourceTab(SourcePane *pane) {
-    tabs_->setCurrentIndex(addWorkspaceTab(pane, pane->tabTitle(), navidog::ui::objectIcon(pane->node.kind)));
+    tabs_->setCurrentIndex(addWorkspaceTab(pane, pane->tabTitle(), quesail::ui::objectIcon(pane->node.kind)));
 }
 
 void MainWindow::focusSourceEditor(SourcePane *pane) {
@@ -149,14 +149,14 @@ void MainWindow::focusSourceEditor(SourcePane *pane) {
         split->selectEditor(pane);
 }
 
-SourcePane *MainWindow::findSourceEditor(const QString &id, const navidog::CatalogNode &node,
+SourcePane *MainWindow::findSourceEditor(const QString &id, const quesail::CatalogNode &node,
                                          bool includeDraft) const {
     for (int i = 0; i < tabs_->count(); ++i)
         for (auto *pane : sourceEditors(tabs_->widget(i)))
             if (pane->profileId == id && (pane->baseline.exists || includeDraft) &&
                 pane->node.kind == node.kind && pane->node.database == node.database &&
                 pane->node.schema == node.schema && pane->node.object == node.object &&
-                (navidog::isPackageObject(node.kind) || pane->node.key == node.key) && pane->node.tableProperties.value("packageName")==node.tableProperties.value("packageName"))
+                (quesail::isPackageObject(node.kind) || pane->node.key == node.key) && pane->node.tableProperties.value("packageName")==node.tableProperties.value("packageName"))
                 return pane;
     return nullptr;
 }
@@ -171,7 +171,7 @@ PackageSplitPane *MainWindow::addPackageSplitTab(SourcePane *spec, SourcePane *b
             tabs_->removeTab(tabs_->indexOf(source));
         }
     auto *split = new PackageSplitPane(spec, body, restored);
-    const int index = addWorkspaceTab(split, split->tabTitle(), navidog::ui::objectIcon("package"));
+    const int index = addWorkspaceTab(split, split->tabTitle(), quesail::ui::objectIcon("package"));
     if (pinned)
         tabs_->setPinned(index, true);
     tabs_->setCurrentWidget(split);
@@ -195,10 +195,10 @@ PackageSplitPane *MainWindow::addPackageSplitTab(SourcePane *spec, SourcePane *b
     return split;
 }
 
-void MainWindow::restoreSourceTab(const navidog::ConnectionProfile &profile, const QJsonObject &state) {
+void MainWindow::restoreSourceTab(const quesail::ConnectionProfile &profile, const QJsonObject &state) {
     const auto restore = [this, &profile](const QJsonObject &part, bool asTab) -> SourcePane * {
         const auto value = part["node"].toObject();
-        navidog::CatalogNode node;
+        quesail::CatalogNode node;
         node.kind = value["kind"].toString();
         node.object = node.name = value["object"].toString();
         node.database = value["database"].toString();
@@ -235,15 +235,15 @@ void MainWindow::restoreSourceTab(const navidog::ConnectionProfile &profile, con
 void MainWindow::chooseMySqlDebugCopy(SourcePane *pane) {
     if (!pane || !pane->debugger || pane->debugging() || !pane->loaded || pane->dirty())
         return;
-    navidog::ui::Dialog dialog(this);
+    quesail::ui::Dialog dialog(this);
     dialog.setWindowTitle("选择测试库");
     auto *form = new QFormLayout(&dialog);
-    auto *profile = new navidog::ui::Select;
-    auto *database = new navidog::ui::TextInput;
+    auto *profile = new quesail::ui::Select;
+    auto *database = new quesail::ui::TextInput;
     profile->addItem("请选择测试连接");
     for (const auto &p : profiles_)
         if (p.driver == pane->profile.driver && !p.readOnly && !p.http.enabled)
-            profile->addItem(navidog::ui::connectionListIcon(p.driver),
+            profile->addItem(quesail::ui::connectionListIcon(p.driver),
                              p.name + " · " + p.host + ":" + QString::number(p.port), p.id);
     form->addRow("测试连接", profile);
     database->setMaxLength(64);
@@ -253,7 +253,7 @@ void MainWindow::chooseMySqlDebugCopy(SourcePane *pane) {
                             "非事务表写入和触发器外部副作用无法通过回滚撤销。");
     help->setWordWrap(true);
     form->addRow(help);
-    auto *confirmed = new navidog::ui::CheckBox("我确认这是可以写入的测试环境");
+    auto *confirmed = new quesail::ui::CheckBox("我确认这是可以写入的测试环境");
     form->addRow(confirmed);
     auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel);
     auto *check = buttons->button(QDialogButtonBox::Ok);
@@ -283,7 +283,7 @@ void MainWindow::chooseMySqlDebugCopy(SourcePane *pane) {
     update();
     if (dialog.exec() != QDialog::Accepted)
         return;
-    navidog::CatalogNode testDatabase;
+    quesail::CatalogNode testDatabase;
     testDatabase.kind = "database";
     testDatabase.name = testDatabase.database = database->text().trimmed();
     if (auto target = databaseToolProfile(profile->currentData().toString(), testDatabase))
@@ -292,7 +292,7 @@ void MainWindow::chooseMySqlDebugCopy(SourcePane *pane) {
 
 void MainWindow::openSource(QTreeWidgetItem* item, bool existing) {
     if (!item) return;
-    auto node = item->data(0, Qt::UserRole + 2).value<navidog::CatalogNode>();
+    auto node = item->data(0, Qt::UserRole + 2).value<quesail::CatalogNode>();
     if (!existing && (node.kind == "views" || node.kind == "materializedViews" ||
                       node.kind == "functions" || node.kind == "procedures" || node.kind == "triggers" || node.kind == "sequences" || node.kind=="packages" || node.kind=="tdRsmas" ||
                       node.kind=="streamSources" || node.kind=="streamSinks"))
@@ -300,27 +300,27 @@ void MainWindow::openSource(QTreeWidgetItem* item, bool existing) {
     openSource(item->data(0, Qt::UserRole).toString(), std::move(node), existing);
 }
 
-void MainWindow::openSource(const QString& id, navidog::CatalogNode node, bool existing) {
+void MainWindow::openSource(const QString& id, quesail::CatalogNode node, bool existing) {
     if (service_.busy() || workspaceCloseFlow_) return;
     if(node.kind=="package")node.kind="packageSpec";
     const auto profile = std::find_if(profiles_.cbegin(), profiles_.cend(),
                                       [&](const auto& entry) { return entry.id == id; });
-    if(profile!=profiles_.cend() && existing && navidog::isRoutineObject(node.kind) &&
-       (!navidog::supportsSourceDesign(profile->driver,node) ||
-        (profile->driver==navidog::DatabaseKind::Teradata && node.tableProperties.value("teradataRoutineMetadataOnly").toBool())) &&
-       navidog::supportsObjectProperties(profile->driver,node.kind)) {
+    if(profile!=profiles_.cend() && existing && quesail::isRoutineObject(node.kind) &&
+       (!quesail::supportsSourceDesign(profile->driver,node) ||
+        (profile->driver==quesail::DatabaseKind::Teradata && node.tableProperties.value("teradataRoutineMetadataOnly").toBool())) &&
+       quesail::supportsObjectProperties(profile->driver,node.kind)) {
         showObjectProperties(id,node);return;
     }
-    if (profile == profiles_.cend() || (!navidog::supportsSourceDesign(profile->driver, node) &&
-        !((profile->driver==navidog::DatabaseKind::OpenGauss || profile->driver==navidog::DatabaseKind::GaussDb) && existing && navidog::isRoutineObject(node.kind)))) return;
-    if (navidog::isGenericJdbc(profile->driver) && profile->http.enabled) return;
+    if (profile == profiles_.cend() || (!quesail::supportsSourceDesign(profile->driver, node) &&
+        !((profile->driver==quesail::DatabaseKind::OpenGauss || profile->driver==quesail::DatabaseKind::GaussDb) && existing && quesail::isRoutineObject(node.kind)))) return;
+    if (quesail::isGenericJdbc(profile->driver) && profile->http.enabled) return;
     if (existing && node.kind == "materializedView" &&
-        navidog::genericJdbcViewDialect(node)!=navidog::DatabaseKind::PostgreSQL &&
-        !navidog::supportsMaterializedViewRevision(profile->driver) &&
-        profile->driver != navidog::DatabaseKind::QuestDb && profile->driver!=navidog::DatabaseKind::GBase8s && !navidog::isStreamingSql(profile->driver) &&
-        profile->driver != navidog::DatabaseKind::ClickHouse && profile->driver!=navidog::DatabaseKind::Snowflake && profile->driver!=navidog::DatabaseKind::DatabricksSql &&
-        !navidog::isDistributedPostgres(profile->driver) &&
-        !navidog::usesPostgresCatalogDdl(profile->driver) && !navidog::usesStandardMySqlDialect(profile->driver)) {
+        quesail::genericJdbcViewDialect(node)!=quesail::DatabaseKind::PostgreSQL &&
+        !quesail::supportsMaterializedViewRevision(profile->driver) &&
+        profile->driver != quesail::DatabaseKind::QuestDb && profile->driver!=quesail::DatabaseKind::GBase8s && !quesail::isStreamingSql(profile->driver) &&
+        profile->driver != quesail::DatabaseKind::ClickHouse && profile->driver!=quesail::DatabaseKind::Snowflake && profile->driver!=quesail::DatabaseKind::DatabricksSql &&
+        !quesail::isDistributedPostgres(profile->driver) &&
+        !quesail::usesPostgresCatalogDdl(profile->driver) && !quesail::usesStandardMySqlDialect(profile->driver)) {
         showObjectProperties(id, node);
         return;
     }
@@ -334,26 +334,26 @@ void MainWindow::openSource(const QString& id, navidog::CatalogNode node, bool e
     } else {
         if (profile->readOnly || profile->http.enabled) return;
         if(node.kind=="trigger" && node.object!=node.name)node.key=node.object;
-        if(node.kind!="packageBody")node.object = navidog::isPackageObject(node.kind)?"new_package":node.kind=="sequence" ? "new_sequence" : node.kind=="trigger" ? "new_trigger" : node.kind == "view" ? "new_view" : node.kind == "materializedView" ? "new_materialized_view" :
+        if(node.kind!="packageBody")node.object = quesail::isPackageObject(node.kind)?"new_package":node.kind=="sequence" ? "new_sequence" : node.kind=="trigger" ? "new_trigger" : node.kind == "view" ? "new_view" : node.kind == "materializedView" ? "new_materialized_view" :
                       node.kind == "function" ? "new_function" : node.kind=="tdRsma" ? "new_rsma" :
                       node.kind=="streamSource" ? "new_source" : node.kind=="streamSink" ? "new_sink" : "new_procedure";
         if (node.kind != "packageBody" &&
-            (navidog::usesOracleSql(navidog::routineSqlKind(profile->driver)) ||
-             profile->driver==navidog::DatabaseKind::Dameng || profile->driver==navidog::DatabaseKind::Db2 ||
-             profile->driver==navidog::DatabaseKind::H2))
+            (quesail::usesOracleSql(quesail::routineSqlKind(profile->driver)) ||
+             profile->driver==quesail::DatabaseKind::Dameng || profile->driver==quesail::DatabaseKind::Db2 ||
+             profile->driver==quesail::DatabaseKind::H2))
             node.object = node.object.toUpper();
-        if (profile->driver==navidog::DatabaseKind::IoTDb && !profile->iotdbTable && node.kind=="view")
+        if (profile->driver==quesail::DatabaseKind::IoTDb && !profile->iotdbTable && node.kind=="view")
             node.object=node.database+".views.new_view";
         node.name = node.object;
         if(node.kind!="trigger")node.key.clear();
         node.detail.clear();
-        if (node.schema.isEmpty() && (navidog::usesPostgresTriggers(profile->driver) || (navidog::isSourceRelation(node.kind) && navidog::usesPostgresCompatibleSql(profile->driver)))) node.schema = "public";
-        if (node.kind=="view" && node.schema.isEmpty() && profile->driver == navidog::DatabaseKind::H2) node.schema = "PUBLIC";
-        if (node.kind=="view" && node.schema.isEmpty() && (profile->driver == navidog::DatabaseKind::SQLite || profile->driver == navidog::DatabaseKind::DuckDb)) node.schema = "main";
-        if (node.schema.isEmpty() && profile->driver == navidog::DatabaseKind::SQLServer) node.schema = "dbo";
+        if (node.schema.isEmpty() && (quesail::usesPostgresTriggers(profile->driver) || (quesail::isSourceRelation(node.kind) && quesail::usesPostgresCompatibleSql(profile->driver)))) node.schema = "public";
+        if (node.kind=="view" && node.schema.isEmpty() && profile->driver == quesail::DatabaseKind::H2) node.schema = "PUBLIC";
+        if (node.kind=="view" && node.schema.isEmpty() && (profile->driver == quesail::DatabaseKind::SQLite || profile->driver == quesail::DatabaseKind::DuckDb)) node.schema = "main";
+        if (node.schema.isEmpty() && profile->driver == quesail::DatabaseKind::SQLServer) node.schema = "dbo";
     }
     if(node.kind=="sequence" && !existing){
-        try{navidog::sequenceTemplate(*profile,node);}catch(const std::exception& e){showError("无法新建序列",QString::fromUtf8(e.what()));return;}
+        try{quesail::sequenceTemplate(*profile,node);}catch(const std::exception& e){showError("无法新建序列",QString::fromUtf8(e.what()));return;}
     }
     auto* pane = createSourcePane(*profile, node, existing);
     if (existing) loadSource(pane);
@@ -363,8 +363,8 @@ void MainWindow::loadSource(SourcePane* pane) {
     auto profile=std::find_if(profiles_.begin(),profiles_.end(),[pane](const auto& p){return p.id==pane->profileId;});
     if(profile==profiles_.end() || !promptPassword(*profile))return;
     pane->profile=*profile;
-    if(!pane->database.isEmpty() && pane->profile.driver!=navidog::DatabaseKind::SQLite &&
-       !navidog::usesOracleSql(pane->profile.driver))pane->profile.database=pane->database;
+    if(!pane->database.isEmpty() && pane->profile.driver!=quesail::DatabaseKind::SQLite &&
+       !quesail::usesOracleSql(pane->profile.driver))pane->profile.database=pane->database;
     if(!service_.sourceDefinition(pane->profile,pane->baseline.node,pane->requestId))return;
     pane->loading=true;
     pane->saving=false;
@@ -381,19 +381,19 @@ void MainWindow::saveSource(SourcePane* pane) {
         return;
     }
     const QPointer<SourcePane> guarded(pane);
-    const bool replacesGreatSql = pane->profile.driver == navidog::DatabaseKind::GreatSql &&
+    const bool replacesGreatSql = pane->profile.driver == quesail::DatabaseKind::GreatSql &&
         QVersionNumber::fromString(pane->profile.serverVersion) >= QVersionNumber(8,0,32);
-    if (pane->baseline.exists && !replacesGreatSql && (navidog::isMySqlFamily(pane->profile.driver) || navidog::routineSqlKind(pane->profile.driver)==navidog::DatabaseKind::MySQL) && (navidog::isRoutineObject(node.kind) || node.kind=="trigger") &&
-        navidog::ui::MessageDialog::question(this, node.kind=="trigger"?"重建触发器":"重建 MySQL 例程",
+    if (pane->baseline.exists && !replacesGreatSql && (quesail::isMySqlFamily(pane->profile.driver) || quesail::routineSqlKind(pane->profile.driver)==quesail::DatabaseKind::MySQL) && (quesail::isRoutineObject(node.kind) || node.kind=="trigger") &&
+        quesail::ui::MessageDialog::question(this, node.kind=="trigger"?"重建触发器":"重建 MySQL 例程",
             node.kind=="trigger"?"保存会先核对原定义和执行顺序，再删除并重建触发器。重建期间触发器会短暂不可用；失败时会尝试恢复原定义和顺序。继续保存？":
             "保存会先核对原定义和授权，再删除并重建例程。失败时会尝试恢复，重建期间例程会短暂不可用。继续保存？",
             QMessageBox::Yes | QMessageBox::Cancel, QMessageBox::Cancel) != QMessageBox::Yes)
         return;
     if(pane->baseline.exists && node.kind=="trigger" &&
-       (pane->profile.driver==navidog::DatabaseKind::H2 || pane->profile.driver==navidog::DatabaseKind::H2Legacy || pane->profile.driver==navidog::DatabaseKind::Db2) &&
-       navidog::ui::MessageDialog::question(this,"修改触发器",navidog::triggerDesignHint(pane->profile.driver)+"\n继续保存？",QMessageBox::Yes|QMessageBox::Cancel,QMessageBox::Cancel)!=QMessageBox::Yes)return;
-    if (pane->baseline.exists && node.kind=="materializedView" && pane->profile.driver==navidog::DatabaseKind::Oscar &&
-        navidog::ui::MessageDialog::question(this,"重建物化视图",
+       (pane->profile.driver==quesail::DatabaseKind::H2 || pane->profile.driver==quesail::DatabaseKind::H2Legacy || pane->profile.driver==quesail::DatabaseKind::Db2) &&
+       quesail::ui::MessageDialog::question(this,"修改触发器",quesail::triggerDesignHint(pane->profile.driver)+"\n继续保存？",QMessageBox::Yes|QMessageBox::Cancel,QMessageBox::Cancel)!=QMessageBox::Yes)return;
+    if (pane->baseline.exists && node.kind=="materializedView" && pane->profile.driver==quesail::DatabaseKind::Oscar &&
+        quesail::ui::MessageDialog::question(this,"重建物化视图",
             "保存会在可串行化事务内核对并重建物化视图，同时重新计算数据。存在依赖或设置变化时会取消。继续保存？",
             QMessageBox::Yes|QMessageBox::Cancel,QMessageBox::Cancel)!=QMessageBox::Yes)
         return;
@@ -409,14 +409,14 @@ void MainWindow::saveSource(SourcePane* pane) {
     refreshWorkspaceActivity();
     pane->message->setText("正在保存对象定义…");
 }
-void MainWindow::showObjectProperties(const QString& id, const navidog::CatalogNode& node) {
+void MainWindow::showObjectProperties(const QString& id, const quesail::CatalogNode& node) {
     if (service_.busy()) return;
     const auto target = databaseToolProfile(id, node);
-    if (!target || !navidog::supportsObjectProperties(target->driver, node.kind)) return;
-    auto* dialog = new navidog::ui::ObjectDetailsDialog(*target, node, this);
+    if (!target || !quesail::supportsObjectProperties(target->driver, node.kind)) return;
+    auto* dialog = new quesail::ui::ObjectDetailsDialog(*target, node, this);
     const auto request = QUuid::createUuid().toString(QUuid::Id128);
-    connect(&service_, &navidog::QueryService::objectDetailsCompleted, dialog,
-            [dialog, request](const QString& done, const navidog::CatalogObjectDetails& details) {
+    connect(&service_, &quesail::QueryService::objectDetailsCompleted, dialog,
+            [dialog, request](const QString& done, const quesail::CatalogObjectDetails& details) {
                 if (done == request) dialog->showDetails(details);
             });
     if (!service_.objectDetails(*target, node, request)) {
@@ -427,14 +427,14 @@ void MainWindow::showObjectProperties(const QString& id, const navidog::CatalogN
     dialog->show();
 }
 
-void MainWindow::materializedViewSettingsDialog(const QString& id, const navidog::CatalogNode& node) {
-    using Change = navidog::CatalogObjectChange;
-    namespace ui = navidog::ui;
+void MainWindow::materializedViewSettingsDialog(const QString& id, const quesail::CatalogNode& node) {
+    using Change = quesail::CatalogObjectChange;
+    namespace ui = quesail::ui;
     namespace appearance = ui::databaseActionForm;
     if (service_.busy() || workspaceCloseFlow_) return;
     const auto profile = databaseToolProfile(id, node);
     if (!profile || profile->readOnly || profile->http.enabled) return;
-    const auto changes = navidog::materializedViewSettings(profile->driver,node);
+    const auto changes = quesail::materializedViewSettings(profile->driver,node);
     if (node.kind != "materializedView" || changes.isEmpty()) return;
 
     class SettingsDialog final : public ui::Dialog {
@@ -452,7 +452,7 @@ void MainWindow::materializedViewSettingsDialog(const QString& id, const navidog
     auto* option = new ui::Select;
     option->setObjectName("materializedViewSetting");
     for (const auto change : changes)
-        option->addItem(navidog::materializedViewSettingName(change), int(change));
+        option->addItem(quesail::materializedViewSettingName(change), int(change));
     form->addRow("属性", option);
     auto* inputs = new QStackedWidget;
     auto* name = new ui::TextInput;
@@ -497,12 +497,12 @@ void MainWindow::materializedViewSettingsDialog(const QString& id, const navidog
             auto previewNode = node;
             if (current.contains("refreshInterval"))
                 previewNode.tableProperties["refreshInterval"] = current.value("refreshInterval");
-            preview->setPlainText(navidog::catalogObjectChangeSql(*profile, previewNode, property, target) + ";");
+            preview->setPlainText(quesail::catalogObjectChangeSql(*profile, previewNode, property, target) + ";");
             const bool existingSchedule = current.contains("scheduleId") || current.value("multipleSchedules").toBool();
             const bool canCreateSchedule = property != Change::CreateMaterializedViewSchedule ||
                 (current.value("scheduleVisible").toBool() && !existingSchedule);
             apply->setEnabled(!dialog.saving && canCreateSchedule &&
-                (target != current.value(navidog::materializedViewSettingKey(property)).toString() ||
+                (target != current.value(quesail::materializedViewSettingKey(property)).toString() ||
                  (property == Change::SetMaterializedViewRefreshInterval && current.value("refreshMode") == "NO")));
         } catch (const std::exception& error) {
             preview->setPlaceholderText(QString::fromUtf8(error.what()));
@@ -511,18 +511,18 @@ void MainWindow::materializedViewSettingsDialog(const QString& id, const navidog
     const auto populate = [&] {
         const QSignalBlocker blockName(name), blockComment(comment), blockChoice(choice);
         const auto property = selected();
-        const auto prior = current.value(navidog::materializedViewSettingKey(property)).toString();
+        const auto prior = current.value(quesail::materializedViewSettingKey(property)).toString();
         choice->clear();
         if (property == Change::SetContinuousAggregateMode) {
             choice->addItem("仅已物化数据","true");
             choice->addItem("实时聚合","false");
         } else if (property == Change::SetMaterializedViewRefreshMethod) {
-            if (profile->driver != navidog::DatabaseKind::YashanDb) choice->addItem("快速（FAST）", "FAST");
+            if (profile->driver != quesail::DatabaseKind::YashanDb) choice->addItem("快速（FAST）", "FAST");
             choice->addItem("完全（COMPLETE）", "COMPLETE");
             choice->addItem("强制（FORCE）", "FORCE");
-            if (navidog::usesSchemaOnlyJdbc(profile->driver)) choice->addItem("从不刷新", "NEVER");
+            if (quesail::usesSchemaOnlyJdbc(profile->driver)) choice->addItem("从不刷新", "NEVER");
         } else if (property == Change::SetMaterializedViewRefreshMode) {
-            if (profile->driver==navidog::DatabaseKind::Redshift) {
+            if (profile->driver==quesail::DatabaseKind::Redshift) {
                 choice->addItem("自动刷新","YES");
                 choice->addItem("手动刷新","NO");
             } else if (usesTranswarpWarehouse(profile->driver)) {
@@ -533,14 +533,14 @@ void MainWindow::materializedViewSettingsDialog(const QString& id, const navidog
                 choice->addItem("提交时（ON COMMIT）", "COMMIT");
             }
         } else if (property == Change::SetMaterializedViewRewrite) {
-            if (profile->driver!=navidog::DatabaseKind::Oscar) choice->addItem("启用", "Y");
+            if (profile->driver!=quesail::DatabaseKind::Oscar) choice->addItem("启用", "Y");
             choice->addItem("禁用", "N");
         } else if (property == Change::SetMaterializedViewNestedRefresh) {
             choice->addItem("独立刷新", "INDIVIDUAL");
             choice->addItem("级联非一致刷新", "INCONSISTENT");
             choice->addItem("级联一致刷新", "CONSISTENT");
         } else if (property == Change::SetMaterializedViewTaskState) {
-            if (profile->driver == navidog::DatabaseKind::PolarDbX) {
+            if (profile->driver == quesail::DatabaseKind::PolarDbX) {
                 const auto id = current.value("scheduleId").toString();
                 if (id.isEmpty()) choice->addItem("无可操作的定时刷新任务",QString{});
                 else {
@@ -565,7 +565,7 @@ void MainWindow::materializedViewSettingsDialog(const QString& id, const navidog
             inputs->setCurrentWidget(name);
             name->setText(prior);
             name->setPlaceholderText(property == Change::SetMaterializedViewParallel
-                ? (profile->driver == navidog::DatabaseKind::OceanBaseOracle ? "正整数" : "正整数或 DEFAULT")
+                ? (profile->driver == quesail::DatabaseKind::OceanBaseOracle ? "正整数" : "正整数或 DEFAULT")
                 : property == Change::CreateMaterializedViewSchedule ? "Quartz Cron，例如 0 0 3 * * ?"
                 : property == Change::SetMaterializedViewRefreshInterval ? "60–86400 或 DEFAULT" : QString{});
         }
@@ -576,8 +576,8 @@ void MainWindow::materializedViewSettingsDialog(const QString& id, const navidog
     connect(comment, &QPlainTextEdit::textChanged, &dialog, rebuild);
     connect(name, &QLineEdit::textChanged, &dialog, rebuild);
     const auto details = QUuid::createUuid().toString(QUuid::Id128);
-    connect(&service_, &navidog::QueryService::objectDetailsCompleted, &dialog,
-            [&](const QString& request, const navidog::CatalogObjectDetails& result) {
+    connect(&service_, &quesail::QueryService::objectDetailsCompleted, &dialog,
+            [&](const QString& request, const quesail::CatalogObjectDetails& result) {
         if (request != details) return;
         current = result.settings;
         loading = false;
@@ -607,8 +607,8 @@ void MainWindow::materializedViewSettingsDialog(const QString& id, const navidog
         status->show();
         refreshWorkspaceActivity();
     });
-    connect(&service_, &navidog::QueryService::objectChangeCompleted, &dialog,
-            [&](const QString& request, const navidog::CatalogObjectChangeResult& result) {
+    connect(&service_, &quesail::QueryService::objectChangeCompleted, &dialog,
+            [&](const QString& request, const quesail::CatalogObjectChangeResult& result) {
         if (request != save) return;
         dialog.saving = false;
         if (result.applied) {
@@ -631,19 +631,19 @@ void MainWindow::materializedViewSettingsDialog(const QString& id, const navidog
     dialog.exec();
 }
 
-void MainWindow::changeObject(const QString& id, const navidog::CatalogNode& node,
-                              navidog::CatalogObjectChange change) {
-    using Change = navidog::CatalogObjectChange;
+void MainWindow::changeObject(const QString& id, const quesail::CatalogNode& node,
+                              quesail::CatalogObjectChange change) {
+    using Change = quesail::CatalogObjectChange;
     if (service_.busy() || workspaceCloseFlow_) return;
     const auto saved = std::find_if(profiles_.cbegin(), profiles_.cend(),
                                     [&](const auto& profile) { return profile.id == id; });
     if (saved == profiles_.cend()) return;
-    const auto previewProfile = navidog::scopeDatabase(*saved, node);
+    const auto previewProfile = quesail::scopeDatabase(*saved, node);
     const auto matches = [id, node, driver = previewProfile.driver](const SourcePane& pane) {
         const auto& stable = pane.baseline.node;
-        return (pane.baseline.exists || (navidog::isPackageObject(stable.kind) && navidog::isPackageObject(node.kind))) && pane.profileId == id && (stable.kind == node.kind || (navidog::isPackageObject(stable.kind) && navidog::isPackageObject(node.kind) && (node.kind!="packageBody" || stable.kind=="packageBody"))) &&
+        return (pane.baseline.exists || (quesail::isPackageObject(stable.kind) && quesail::isPackageObject(node.kind))) && pane.profileId == id && (stable.kind == node.kind || (quesail::isPackageObject(stable.kind) && quesail::isPackageObject(node.kind) && (node.kind!="packageBody" || stable.kind=="packageBody"))) &&
             stable.database == node.database && stable.schema == node.schema && stable.object == node.object &&
-            ((!navidog::usesNativePostgres(driver) && !navidog::genericJdbcPostgresObject(node)) || !navidog::isRoutineObject(node.kind) ||
+            ((!quesail::usesNativePostgres(driver) && !quesail::genericJdbcPostgresObject(node)) || !quesail::isRoutineObject(node.kind) ||
              stable.key == node.key);
     };
     const auto hasDirtyDraft = [&] {
@@ -666,11 +666,11 @@ void MainWindow::changeObject(const QString& id, const navidog::CatalogNode& nod
     try {
         QString newName;
         if (change==Change::Rename) {
-            const auto chosen = navidog::ui::chooseObjectName(this,previewProfile,node);
+            const auto chosen = quesail::ui::chooseObjectName(this,previewProfile,node);
             if (!chosen) return;
             newName = *chosen;
         }
-        const auto submit = [&](navidog::ui::ObjectDropFinished finished) -> bool {
+        const auto submit = [&](quesail::ui::ObjectDropFinished finished) -> bool {
             const auto target = databaseToolProfile(id, node);
             if (!target || service_.busy() || workspaceCloseFlow_ || target->driver != previewProfile.driver ||
                 (change != Change::Compile && change != Change::RefreshMaterializedView && hasDirtyDraft()))
@@ -678,8 +678,8 @@ void MainWindow::changeObject(const QString& id, const navidog::CatalogNode& nod
             const auto request = QUuid::createUuid().toString(QUuid::Id128);
             if (!service_.changeObject(*target, node, change, request, newName)) return false;
             auto completion = std::make_shared<QMetaObject::Connection>();
-            *completion = connect(&service_, &navidog::QueryService::objectChangeCompleted, this,
-                [this, request, completion, change, id, node, matches, newName, finished = std::move(finished), driver = target->driver](const QString& done, const navidog::CatalogObjectChangeResult& result) {
+            *completion = connect(&service_, &quesail::QueryService::objectChangeCompleted, this,
+                [this, request, completion, change, id, node, matches, newName, finished = std::move(finished), driver = target->driver](const QString& done, const quesail::CatalogObjectChangeResult& result) {
                     if (done != request) return;
                     disconnect(*completion);
                     if (result.applied || result.cancelled) navigation_->queueRefresh(id);
@@ -691,14 +691,14 @@ void MainWindow::changeObject(const QString& id, const navidog::CatalogNode& nod
                         if (!finished) showError(status_->text(), result.error +
                                   (result.diagnostics.isEmpty() ? QString{} : "\n" + result.diagnostics));
                     } else if (change == Change::Compile) {
-                        status_->setText(driver==navidog::DatabaseKind::SQLServer
+                        status_->setText(driver==quesail::DatabaseKind::SQLServer
                             ? "已标记，下次运行时重新编译" :
-                            driver==navidog::DatabaseKind::Db2 ? (node.kind=="packageBody" ? "Db2 包体已重新编译" : "Db2 对象已通过重验证") :
-                            (navidog::usesUpstreamPostgres(driver) || driver==navidog::DatabaseKind::YugabyteDb) ?
+                            driver==quesail::DatabaseKind::Db2 ? (node.kind=="packageBody" ? "Db2 包体已重新编译" : "Db2 对象已通过重验证") :
+                            (quesail::usesUpstreamPostgres(driver) || driver==quesail::DatabaseKind::YugabyteDb) ?
                                 "服务器已验证例程定义" :
-                            (driver==navidog::DatabaseKind::IvorySql || driver==navidog::DatabaseKind::OpenGauss) ? "服务器已验证定义" :
-                            driver==navidog::DatabaseKind::PolarDbPostgres && !navidog::isPackageObject(node.kind) &&
-                                !navidog::isPackageMember(node) ? "服务器已处理例程定义" : "服务器已编译对象");
+                            (driver==quesail::DatabaseKind::IvorySql || driver==quesail::DatabaseKind::OpenGauss) ? "服务器已验证定义" :
+                            driver==quesail::DatabaseKind::PolarDbPostgres && !quesail::isPackageObject(node.kind) &&
+                                !quesail::isPackageMember(node) ? "服务器已处理例程定义" : "服务器已编译对象");
                         if (!result.diagnostics.isEmpty()) showError("服务器编译信息", result.diagnostics);
                     } else if(result.applied && (change==Change::EnableTrigger || change==Change::DisableTrigger)){status_->setText(change==Change::EnableTrigger?"触发器已启用":"触发器已禁用");
                     } else if(result.applied && change==Change::RefreshMaterializedView){
@@ -716,7 +716,7 @@ void MainWindow::changeObject(const QString& id, const navidog::CatalogNode& nod
                             if (split && node.kind == "packageBody" && sourceMatches && !matchingDraft) {
                                 split->clearDeletedBody();
                             } else if ((sourceMatches && !matchingDraft) ||
-                                (data && navidog::isSourceRelation(node.kind) && data->matchesTable(id, node) && !data->dirty())) {
+                                (data && quesail::isSourceRelation(node.kind) && data->matchesTable(id, node) && !data->dirty())) {
                                 tabs_->removeTab(i);
                                 pane->deleteLater();
                             } else if (change==Change::Rename) {
@@ -737,12 +737,12 @@ void MainWindow::changeObject(const QString& id, const navidog::CatalogNode& nod
             return true;
         };
         if (change == Change::Drop || change == Change::DropCascade) {
-            const auto preview = navidog::catalogObjectChangeSql(previewProfile, node, change);
-            navidog::ui::confirmObjectDrop(this, previewProfile, node, change, preview, submit);
+            const auto preview = quesail::catalogObjectChangeSql(previewProfile, node, change);
+            quesail::ui::confirmObjectDrop(this, previewProfile, node, change, preview, submit);
         } else {
             if (change != Change::Rename &&
-                !(previewProfile.driver==navidog::DatabaseKind::Trino && change==Change::Compile))
-                navidog::catalogObjectChangeSql(previewProfile, node, change);
+                !(previewProfile.driver==quesail::DatabaseKind::Trino && change==Change::Compile))
+                quesail::catalogObjectChangeSql(previewProfile, node, change);
             submit({});
         }
     } catch (const std::exception& error) {
@@ -752,21 +752,21 @@ void MainWindow::changeObject(const QString& id, const navidog::CatalogNode& nod
 
 void MainWindow::dropSource(QTreeWidgetItem* item) {
     if (item) changeObject(item->data(0, Qt::UserRole).toString(),
-        item->data(0, Qt::UserRole + 2).value<navidog::CatalogNode>(), navidog::CatalogObjectChange::Drop);
+        item->data(0, Qt::UserRole + 2).value<quesail::CatalogNode>(), quesail::CatalogObjectChange::Drop);
 }
 namespace {
-void showRoutineCall(QWidget* parent, const navidog::ConnectionProfile& connection,
-                     const navidog::SourceDefinition& definition, bool trace, const QString& trialSql = {}) {
-    namespace ui = navidog::ui;
-    using Mode = navidog::JdbcRoutineArgumentMode;
+void showRoutineCall(QWidget* parent, const quesail::ConnectionProfile& connection,
+                     const quesail::SourceDefinition& definition, bool trace, const QString& trialSql = {}) {
+    namespace ui = quesail::ui;
+    using Mode = quesail::JdbcRoutineArgumentMode;
     ui::Dialog dialog(parent);
-    const bool mysql = navidog::supportsNativeMySqlRoutineCall(connection.driver);
-    const bool sqlServer = connection.driver==navidog::DatabaseKind::SQLServer;
-    const bool postgresJdbc = navidog::isGenericJdbc(connection.driver) && navidog::genericJdbcPostgresObject(definition.node);
-    const bool postgres = postgresJdbc || navidog::usesTypedPgwireValues(connection.driver) || navidog::usesPostgresJdbcBindings(connection.driver);
-    const bool db2 = connection.driver==navidog::DatabaseKind::Db2;
-    const bool teradata = connection.driver==navidog::DatabaseKind::Teradata;
-    const bool trinoTrial = trace && connection.driver==navidog::DatabaseKind::Trino;
+    const bool mysql = quesail::supportsNativeMySqlRoutineCall(connection.driver);
+    const bool sqlServer = connection.driver==quesail::DatabaseKind::SQLServer;
+    const bool postgresJdbc = quesail::isGenericJdbc(connection.driver) && quesail::genericJdbcPostgresObject(definition.node);
+    const bool postgres = postgresJdbc || quesail::usesTypedPgwireValues(connection.driver) || quesail::usesPostgresJdbcBindings(connection.driver);
+    const bool db2 = connection.driver==quesail::DatabaseKind::Db2;
+    const bool teradata = connection.driver==quesail::DatabaseKind::Teradata;
+    const bool trinoTrial = trace && connection.driver==quesail::DatabaseKind::Trino;
     dialog.setObjectName(mysql ? "mysqlRoutineCall" : sqlServer ? "sqlServerRoutineCall" :
         postgres ? "postgresRoutineCall" : db2 ? "db2RoutineCall" : "jdbcRoutineCall");
     dialog.setWindowTitle(QString(trinoTrial ? "试跑函数草稿 " : trace ? "跟踪调用 " : "调用 ") + ((mysql || teradata) ? definition.node.database : definition.node.schema) + "." + definition.node.object);
@@ -780,9 +780,9 @@ void showRoutineCall(QWidget* parent, const navidog::ConnectionProfile& connecti
         note->setText("在独立会话中以当前账号权限试跑草稿。参数类型须与原函数一致，文本无需加引号，二进制值使用十六进制。");
     } else if (trace) {
         const auto hint = postgresJdbc ? " 此次调用会收集服务器发回的 NOTICE 和 WARNING。" :
-            connection.driver == navidog::DatabaseKind::Redshift
+            connection.driver == quesail::DatabaseKind::Redshift
             ? " 此次调用将读取 Redshift 的查询诊断及本次存储过程消息。"
-            : navidog::supportsJdbcRoutineTrace(connection.driver)
+            : quesail::supportsJdbcRoutineTrace(connection.driver)
                 ? " 此次调用将收集同一会话中由 DBMS_OUTPUT.PUT_LINE 记录的输出。"
                 : " 此次调用会返回服务器会话跟踪。";
         note->setText(note->text()+hint);
@@ -797,7 +797,7 @@ void showRoutineCall(QWidget* parent, const navidog::ConnectionProfile& connecti
         const auto& parameter = definition.parameters[row];
         auto* label = new QLabel(parameter.name + " · " + parameter.detail);
         label->setTextFormat(Qt::PlainText);
-        if (!navidog::jdbcRoutineInput(parameter)) {
+        if (!quesail::jdbcRoutineInput(parameter)) {
             fields->addRow(label,new QLabel("输出参数"));
             continue;
         }
@@ -807,7 +807,7 @@ void showRoutineCall(QWidget* parent, const navidog::ConnectionProfile& connecti
         auto* mode = new ui::Select;
         mode->addItem("值",int(Mode::Value));
         mode->addItem("NULL",int(Mode::Null));
-        if (connection.driver != navidog::DatabaseKind::MySQL && !db2 && parameter.tableProperties.value("defaulted").toBool()) {
+        if (connection.driver != quesail::DatabaseKind::MySQL && !db2 && parameter.tableProperties.value("defaulted").toBool()) {
             mode->addItem("默认值",int(Mode::Default));
             mode->setCurrentIndex(sqlServer || postgres ? 1 : 2);
         } else mode->setCurrentIndex(1);
@@ -829,10 +829,10 @@ void showRoutineCall(QWidget* parent, const navidog::ConnectionProfile& connecti
     auto* preview = new SqlEditor;
     preview->setReadOnly(true);
     preview->setSqlToolsEnabled(false,false);
-    preview->setHighlightDialect(mysql ? navidog::sql::compiler::Dialect::MySQL :
-        sqlServer ? navidog::sql::compiler::Dialect::SQLServer : postgres ? navidog::sql::compiler::Dialect::PostgreSQL :
-        db2 ? navidog::sql::compiler::Dialect::Db2 : trinoTrial ? navidog::sql::compiler::Dialect::Trino :
-        navidog::sql::compiler::Dialect::Oracle);
+    preview->setHighlightDialect(mysql ? quesail::sql::compiler::Dialect::MySQL :
+        sqlServer ? quesail::sql::compiler::Dialect::SQLServer : postgres ? quesail::sql::compiler::Dialect::PostgreSQL :
+        db2 ? quesail::sql::compiler::Dialect::Db2 : trinoTrial ? quesail::sql::compiler::Dialect::Trino :
+        quesail::sql::compiler::Dialect::Oracle);
     preview->setMaximumHeight(100);
     layout->addWidget(preview);
     auto* results = new QTabWidget;
@@ -855,8 +855,8 @@ void showRoutineCall(QWidget* parent, const navidog::ConnectionProfile& connecti
     layout->addWidget(buttons);
     QObject::connect(buttons,&QDialogButtonBox::rejected,&dialog,&QDialog::reject);
 
-    QHash<int,navidog::JdbcRoutineArgument> current;
-    navidog::Cancellation token;
+    QHash<int,quesail::JdbcRoutineArgument> current;
+    quesail::Cancellation token;
     const auto update = [&] {
         for (auto it = inputs.cbegin(); it != inputs.cend(); ++it) {
             const auto mode = Mode(it->mode->currentData().toInt());
@@ -867,12 +867,12 @@ void showRoutineCall(QWidget* parent, const navidog::ConnectionProfile& connecti
             if (trinoTrial) {
                 auto draft=definition;
                 draft.sql=trialSql;
-                preview->setPlainText(navidog::trinoRoutineTrialSql(draft));
-                navidog::jdbcRoutineCall(connection.driver,definition,current);
-            } else preview->setPlainText(mysql ? navidog::mysqlRoutineCallSql(connection.driver,definition,current) :
-                sqlServer ? navidog::sqlServerRoutineCallSql(definition,current) :
-                postgres ? navidog::postgresRoutineCallSql(definition,current) :
-                navidog::jdbcRoutineCall(connection.driver,definition,current).sql);
+                preview->setPlainText(quesail::trinoRoutineTrialSql(draft));
+                quesail::jdbcRoutineCall(connection.driver,definition,current);
+            } else preview->setPlainText(mysql ? quesail::mysqlRoutineCallSql(connection.driver,definition,current) :
+                sqlServer ? quesail::sqlServerRoutineCallSql(definition,current) :
+                postgres ? quesail::postgresRoutineCallSql(definition,current) :
+                quesail::jdbcRoutineCall(connection.driver,definition,current).sql);
             if (!token) status->clear();
             run->setEnabled(!token);
         } catch (const std::exception& e) {
@@ -892,7 +892,7 @@ void showRoutineCall(QWidget* parent, const navidog::ConnectionProfile& connecti
     });
     QObject::connect(run,&QPushButton::clicked,&dialog,[&] {
         if (token) return;
-        token=navidog::cancellation();
+        token=quesail::cancellation();
         run->setEnabled(false);
         stop->setEnabled(true);
         form->setEnabled(false);
@@ -904,11 +904,11 @@ void showRoutineCall(QWidget* parent, const navidog::ConnectionProfile& connecti
         }
         results->hide();
         runDatabaseJob(&dialog,[connection,definition,parameters=current,cancel=token,mysql,sqlServer,postgres,trace,trialSql] {
-            if (mysql) return navidog::executeMySqlRoutine(connection,definition,parameters,cancel);
-            if (sqlServer) return navidog::executeSqlServerRoutine(connection,definition,parameters,cancel);
-            if (postgres) return navidog::executePostgresRoutine(connection,definition,parameters,cancel,trace);
-            return navidog::executeJdbcRoutine(connection,definition,parameters,cancel,trace,trialSql);
-        },[&](std::optional<navidog::QueryResult> result,const QString& error) {
+            if (mysql) return quesail::executeMySqlRoutine(connection,definition,parameters,cancel);
+            if (sqlServer) return quesail::executeSqlServerRoutine(connection,definition,parameters,cancel);
+            if (postgres) return quesail::executePostgresRoutine(connection,definition,parameters,cancel,trace);
+            return quesail::executeJdbcRoutine(connection,definition,parameters,cancel,trace,trialSql);
+        },[&](std::optional<quesail::QueryResult> result,const QString& error) {
             const bool cancelled=token && token->load();
             token.reset();
             form->setEnabled(true);
@@ -924,7 +924,7 @@ void showRoutineCall(QWidget* parent, const navidog::ConnectionProfile& connecti
             }
             const auto callError=result->error;
             bool clipped = false;
-            const auto append = [&](navidog::QueryResult part) {
+            const auto append = [&](quesail::QueryResult part) {
                 clipped |= part.truncated || part.cellTruncated;
                 if (part.columns.isEmpty()) return;
                 const bool traceResult = trace && part.columns.value(0) == "会话跟踪";
@@ -950,9 +950,9 @@ void showRoutineCall(QWidget* parent, const navidog::ConnectionProfile& connecti
     if (token) token->store(true);
 }
 
-QString prepareOracleCall(QWidget* parent, const navidog::ConnectionProfile& profile,
-                          const navidog::SourceDefinition& routine) {
-    namespace ui = navidog::ui;
+QString prepareOracleCall(QWidget* parent, const quesail::ConnectionProfile& profile,
+                          const quesail::SourceDefinition& routine) {
+    namespace ui = quesail::ui;
     ui::Dialog dialog(parent);
     dialog.setObjectName("oracleRoutineCall");
     dialog.setWindowTitle(QString("调用 %1.%2").arg(routine.node.schema, routine.node.object));
@@ -970,7 +970,7 @@ QString prepareOracleCall(QWidget* parent, const navidog::ConnectionProfile& pro
         const auto& parameter = routine.parameters[i];
         auto* label = new QLabel(parameter.name + " · " + parameter.detail);
         label->setTextFormat(Qt::PlainText);
-        if (!navidog::oracleRoutineInput(parameter)) {
+        if (!quesail::oracleRoutineInput(parameter)) {
             fields->addRow(label, new QLabel("调用后返回"));
             continue;
         }
@@ -999,7 +999,7 @@ QString prepareOracleCall(QWidget* parent, const navidog::ConnectionProfile& pro
 
     auto* preview = new SqlEditor;
     preview->setSqlToolsEnabled(false, false);
-    preview->setHighlightDialect(navidog::sql::compiler::Dialect::Oracle);
+    preview->setHighlightDialect(quesail::sql::compiler::Dialect::Oracle);
     preview->setReadOnly(true);
     layout->addWidget(preview, 1);
     auto* feedback = new QLabel;
@@ -1017,7 +1017,7 @@ QString prepareOracleCall(QWidget* parent, const navidog::ConnectionProfile& pro
         QHash<int, QString> values;
         for (auto it = inputs.cbegin(); it != inputs.cend(); ++it) values.insert(it.key(), it.value()->text());
         try {
-            sql = navidog::oracleRoutineCallSql(profile, routine, values);
+            sql = quesail::oracleRoutineCallSql(profile, routine, values);
             feedback->clear();
         } catch (const std::exception& error) {
             sql.clear();
@@ -1034,26 +1034,26 @@ QString prepareOracleCall(QWidget* parent, const navidog::ConnectionProfile& pro
 }
 
 void MainWindow::callSource(SourcePane* pane, bool trace) {
-    const bool trinoTrial = trace && pane->profile.driver==navidog::DatabaseKind::Trino;
+    const bool trinoTrial = trace && pane->profile.driver==quesail::DatabaseKind::Trino;
     if (tabs_->indexOf(pane) < 0 ||
         (trinoTrial ? !pane->canTrialTrinoDraft() : !pane->run->isEnabled())) return;
     const auto& node = pane->baseline.node;
-    if (navidog::isSourceRelation(node.kind)) {
+    if (quesail::isSourceRelation(node.kind)) {
         QTreeWidgetItem item;
         item.setData(0, Qt::UserRole, pane->profileId);
         item.setData(0, Qt::UserRole + 2, QVariant::fromValue(node));
         openObject(&item, false);
         return;
     }
-    if ((navidog::isGenericJdbc(pane->profile.driver) && navidog::genericJdbcPostgresObject(node)) ||
-        navidog::usesSchemaOnlyJdbc(pane->profile.driver) || pane->profile.driver==navidog::DatabaseKind::SunDb ||
-        pane->profile.driver==navidog::DatabaseKind::Oscar || pane->profile.driver==navidog::DatabaseKind::XuguDb ||
-        pane->profile.driver==navidog::DatabaseKind::Redshift || pane->profile.driver==navidog::DatabaseKind::Trino ||
-        pane->profile.driver==navidog::DatabaseKind::Db2 ||
-        (pane->profile.driver==navidog::DatabaseKind::Teradata && node.kind=="procedure") ||
-        pane->profile.driver==navidog::DatabaseKind::Derby ||
-        pane->profile.driver==navidog::DatabaseKind::SQLServer ||
-        navidog::usesTypedPgwireValues(pane->profile.driver) || navidog::usesPostgresJdbcBindings(pane->profile.driver) || navidog::supportsNativeMySqlRoutineCall(pane->profile.driver)) {
+    if ((quesail::isGenericJdbc(pane->profile.driver) && quesail::genericJdbcPostgresObject(node)) ||
+        quesail::usesSchemaOnlyJdbc(pane->profile.driver) || pane->profile.driver==quesail::DatabaseKind::SunDb ||
+        pane->profile.driver==quesail::DatabaseKind::Oscar || pane->profile.driver==quesail::DatabaseKind::XuguDb ||
+        pane->profile.driver==quesail::DatabaseKind::Redshift || pane->profile.driver==quesail::DatabaseKind::Trino ||
+        pane->profile.driver==quesail::DatabaseKind::Db2 ||
+        (pane->profile.driver==quesail::DatabaseKind::Teradata && node.kind=="procedure") ||
+        pane->profile.driver==quesail::DatabaseKind::Derby ||
+        pane->profile.driver==quesail::DatabaseKind::SQLServer ||
+        quesail::usesTypedPgwireValues(pane->profile.driver) || quesail::usesPostgresJdbcBindings(pane->profile.driver) || quesail::supportsNativeMySqlRoutineCall(pane->profile.driver)) {
         if (auto target = databaseToolProfile(pane->profileId,node)) {
             if (target->readOnly || target->http.enabled) {
                 showError("无法调用例程","例程调用需要可写的数据库连接。");
@@ -1064,27 +1064,27 @@ void MainWindow::callSource(SourcePane* pane, bool trace) {
         return;
     }
     try {
-        const auto sql = navidog::usesOracleSql(pane->profile.driver)
+        const auto sql = quesail::usesOracleSql(pane->profile.driver)
             ? prepareOracleCall(pane, pane->profile, pane->baseline)
-            : navidog::sourceCallSql(pane->profile, pane->baseline);
+            : quesail::sourceCallSql(pane->profile, pane->baseline);
         if (!sql.isEmpty())
-            newQuery(sql, pane->profileId, pane->database, navidog::WorkspaceTabKind::Query, pane->node.schema);
+            newQuery(sql, pane->profileId, pane->database, quesail::WorkspaceTabKind::Query, pane->node.schema);
     } catch (const std::exception& error) {
         showError("无法生成调用 SQL", QString::fromUtf8(error.what()));
     }
 }
 
-void MainWindow::openTriggerFunction(const QString& id,const navidog::CatalogNode& node){
+void MainWindow::openTriggerFunction(const QString& id,const quesail::CatalogNode& node){
     if(service_.busy())return;
     auto target=databaseToolProfile(id,node);
     if (!target) return;
-    const bool generic=navidog::isGenericJdbc(target->driver) && navidog::genericJdbcPostgresObject(node);
-    if (!generic && !navidog::usesPostgresTriggers(target->driver)) return;
+    const bool generic=quesail::isGenericJdbc(target->driver) && quesail::genericJdbcPostgresObject(node);
+    if (!generic && !quesail::usesPostgresTriggers(target->driver)) return;
     if (generic) target->advanced.initialSql.clear();
     runDatabaseJob(this,[target=*target,node,generic]{
-        auto db=navidog::connectDatabase(target);const auto cancel=navidog::cancellation();
-        const auto d=generic ? navidog::readSourceDefinition(*db,target,node,cancel)
-                             : navidog::readTriggerDefinition(*db,target,node,cancel);
+        auto db=quesail::connectDatabase(target);const auto cancel=quesail::cancellation();
+        const auto d=generic ? quesail::readSourceDefinition(*db,target,node,cancel)
+                             : quesail::readTriggerDefinition(*db,target,node,cancel);
         const auto oid=d.creationContext["functionOid"].toString();
         if(!QRegularExpression("^[0-9]+$").match(oid).hasMatch())throw std::runtime_error("无法定位触发函数");
         if (generic) {
@@ -1093,16 +1093,16 @@ void MainWindow::openTriggerFunction(const QString& id,const navidog::CatalogNod
             function.schema=d.creationContext["functionSchema"].toString();
             function.object=function.name=d.creationContext["functionName"].toString();
             function.key=oid;
-            return navidog::readSourceDefinition(*db,target,function,cancel).sql;
+            return quesail::readSourceDefinition(*db,target,function,cancel).sql;
         }
         auto sql="SELECT pg_get_functiondef("+oid+"::oid)";
-        if (target.driver==navidog::DatabaseKind::CockroachDb) {
+        if (target.driver==quesail::DatabaseKind::CockroachDb) {
             auto function=d.node;
             function.kind="function";
             function.schema=d.creationContext["functionSchema"].toString();
             function.object=function.name=d.creationContext["functionName"].toString();
             function.key=oid;
-            sql=navidog::definitionSql(target,function);
+            sql=quesail::definitionSql(target,function);
         }
         const auto r=db->execute(sql,{1,2*1024*1024,1024*1024},cancel);
         if(!r.error.isEmpty())throw std::runtime_error(r.error.toStdString());
@@ -1110,12 +1110,12 @@ void MainWindow::openTriggerFunction(const QString& id,const navidog::CatalogNod
         return r.rows[0][0].toString();
     },[this,id,node](std::optional<QString> sql,const QString& error){
         if(!sql){showError("读取触发函数失败",error);return;}
-        newQuery(*sql,id,node.database,navidog::WorkspaceTabKind::Definition,node.schema);
+        newQuery(*sql,id,node.database,quesail::WorkspaceTabKind::Definition,node.schema);
     });
 }
 
-void MainWindow::withPackageBody(const QString &id, const navidog::CatalogNode &package,
-                         std::function<void(navidog::CatalogNode, bool)> open) {
+void MainWindow::withPackageBody(const QString &id, const quesail::CatalogNode &package,
+                         std::function<void(quesail::CatalogNode, bool)> open) {
     if (service_.busy() || workspaceCloseFlow_)
         return;
     auto body = package;
@@ -1137,9 +1137,9 @@ void MainWindow::withPackageBody(const QString &id, const navidog::CatalogNode &
     parent.kind = "package";
     const auto request = QUuid::createUuid().toString(QUuid::Id128);
     auto connection = std::make_shared<QMetaObject::Connection>();
-    *connection = connect(&service_, &navidog::QueryService::catalogCompleted, this,
+    *connection = connect(&service_, &quesail::QueryService::catalogCompleted, this,
         [this, body, request, connection, open = std::move(open)]
-        (const QString &done, const navidog::CatalogResult &result) {
+        (const QString &done, const quesail::CatalogResult &result) {
             if (done != request)
                 return;
             disconnect(*connection);
@@ -1168,10 +1168,10 @@ void MainWindow::withPackageBody(const QString &id, const navidog::CatalogNode &
     refreshWorkspaceActivity();
 }
 
-void MainWindow::openPackageBody(const QString &id, const navidog::CatalogNode &body) {
+void MainWindow::openPackageBody(const QString &id, const quesail::CatalogNode &body) {
     auto package = body;
     package.kind = "package";
-    withPackageBody(id, package, [this, id](const navidog::CatalogNode &node, bool exists) {
+    withPackageBody(id, package, [this, id](const quesail::CatalogNode &node, bool exists) {
         if (auto *pane = findSourceEditor(id, node, true)) {
             focusSourceEditor(pane);
             if (!pane->loaded && !pane->loading)
@@ -1182,11 +1182,11 @@ void MainWindow::openPackageBody(const QString &id, const navidog::CatalogNode &
     });
 }
 
-void MainWindow::openPackageSplit(const QString &id, const navidog::CatalogNode &package) {
-    withPackageBody(id, package, [this, id, package](const navidog::CatalogNode &bodyNode, bool bodyExists) {
+void MainWindow::openPackageSplit(const QString &id, const quesail::CatalogNode &package) {
+    withPackageBody(id, package, [this, id, package](const quesail::CatalogNode &bodyNode, bool bodyExists) {
         const auto profile = std::find_if(profiles_.cbegin(), profiles_.cend(),
             [&](const auto &entry) { return entry.id == id; });
-        if (profile == profiles_.cend() || !navidog::supportsPackages(profile->driver) ||
+        if (profile == profiles_.cend() || !quesail::supportsPackages(profile->driver) ||
             service_.busy() || workspaceCloseFlow_)
             return;
         auto specNode = package;
@@ -1208,7 +1208,7 @@ void MainWindow::openPackageSplit(const QString &id, const navidog::CatalogNode 
         if (!body) {
             body = createSourcePane(*profile, bodyNode, bodyExists, false);
             if (!bodyExists && (profile->readOnly || profile->http.enabled)) {
-                navidog::SourceDefinition missing;
+                quesail::SourceDefinition missing;
                 missing.node = bodyNode;
                 missing.creationContext["readOnlyDefinition"] = true;
                 body->acceptDefinition(missing);
@@ -1223,8 +1223,8 @@ void MainWindow::openPackageSplit(const QString &id, const navidog::CatalogNode 
                 const QPointer<SourcePane> pending(body);
                 const auto request = spec->requestId;
                 auto connection = std::make_shared<QMetaObject::Connection>();
-                *connection = connect(&service_, &navidog::QueryService::sourceDesignCompleted, body,
-                    [this, pending, request, connection](const QString &done, const navidog::SourceDesignResult &result) {
+                *connection = connect(&service_, &quesail::QueryService::sourceDesignCompleted, body,
+                    [this, pending, request, connection](const QString &done, const quesail::SourceDesignResult &result) {
                         if (done != request)
                             return;
                         disconnect(*connection);
@@ -1243,7 +1243,7 @@ void MainWindow::openPackageSplit(const QString &id, const navidog::CatalogNode 
     });
 }
 
-void MainWindow::recoverPackageBodyDrafts(SourcePane *origin, const QVector<navidog::SourceDefinition> &drafts) {
+void MainWindow::recoverPackageBodyDrafts(SourcePane *origin, const QVector<quesail::SourceDefinition> &drafts) {
     const QPointer<QWidget> current = tabs_->currentWidget();
     for (const auto &draft : drafts) {
         auto *target = findSourceEditor(origin->profileId, draft.node, true);
@@ -1256,30 +1256,30 @@ void MainWindow::recoverPackageBodyDrafts(SourcePane *origin, const QVector<navi
         tabs_->setCurrentWidget(current);
 }
 
-void MainWindow::sequenceDialog(const QString &id, navidog::CatalogNode node, bool existing) {
+void MainWindow::sequenceDialog(const QString &id, quesail::CatalogNode node, bool existing) {
     if (service_.busy() || workspaceCloseFlow_) return;
     node.kind = "sequence";
     auto target = databaseToolProfile(id,node);
-    if (!target || !navidog::supportsSequences(*target)) return;
+    if (!target || !quesail::supportsSequences(*target)) return;
     if (!existing) {
         if (target->readOnly || target->http.enabled) return;
         node.name = node.object = "new_sequence";
         node.key.clear(); node.detail.clear(); node.tableProperties.clear(); node.expandable = false;
-        using K = navidog::DatabaseKind;
+        using K = quesail::DatabaseKind;
         if (node.schema.isEmpty()) {
-            if (navidog::usesNativePostgres(target->driver) || navidog::usesPostgresCompatibleSql(target->driver) ||
-                (navidog::nativeWireProfile(target->driver) && navidog::nativeWireProfile(target->driver)->protocol==K::PostgreSQL)) node.schema="public";
+            if (quesail::usesNativePostgres(target->driver) || quesail::usesPostgresCompatibleSql(target->driver) ||
+                (quesail::nativeWireProfile(target->driver) && quesail::nativeWireProfile(target->driver)->protocol==K::PostgreSQL)) node.schema="public";
             else if (target->driver==K::SQLServer) node.schema="dbo";
             else if (target->driver==K::H2 || target->driver==K::H2Legacy || target->driver==K::HsqlDb) node.schema="PUBLIC";
             else if (target->driver==K::Derby) node.schema=target->user.isEmpty()?QString("APP"):target->user.toUpper();
-            else if (navidog::usesOracleSql(target->driver) || navidog::usesSchemaOnlyJdbc(target->driver) || target->driver==K::Db2) node.schema=target->user.toUpper();
+            else if (quesail::usesOracleSql(target->driver) || quesail::usesSchemaOnlyJdbc(target->driver) || target->driver==K::Db2) node.schema=target->user.toUpper();
         }
     }
     SequenceDialog dialog(*target,node,existing,this);
     QString request;
     bool saving = false;
-    connect(&service_, &navidog::QueryService::sourceDesignCompleted, &dialog,
-        [this,&dialog,&request,&saving](const QString &done, const navidog::SourceDesignResult &result) {
+    connect(&service_, &quesail::QueryService::sourceDesignCompleted, &dialog,
+        [this,&dialog,&request,&saving](const QString &done, const quesail::SourceDesignResult &result) {
             if (done!=request) return;
             if (saving) dialog.showResult(result);
             else if (!result.error.isEmpty() || result.cancelled || !result.definition.exists)
@@ -1303,7 +1303,7 @@ void MainWindow::sequenceDialog(const QString &id, navidog::CatalogNode node, bo
             dialog.setBusy(true); refreshWorkspaceActivity();
         }
     });
-    connect(&dialog,&SequenceDialog::cancelRequested,&service_,&navidog::QueryService::cancel);
+    connect(&dialog,&SequenceDialog::cancelRequested,&service_,&quesail::QueryService::cancel);
     if (existing) emit dialog.reloadRequested();
     dialog.exec();
     refreshWorkspaceActivity();

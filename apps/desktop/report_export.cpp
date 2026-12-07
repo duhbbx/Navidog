@@ -2,7 +2,7 @@
 #include "report_export.hpp"
 #include "pdf_outline.hpp"
 #include "er_canvas.hpp"
-#include "navidog/database_tools.hpp"
+#include "quesail/database_tools.hpp"
 #include <QDataStream>
 #include <QDir>
 #include <QFile>
@@ -22,7 +22,7 @@
 #include <memory>
 #include <stdexcept>
 
-namespace navidog::ui {
+namespace quesail::ui {
 namespace {
 [[noreturn]] void fail(const QString& message) {
     throw std::runtime_error(message.toStdString());
@@ -151,7 +151,7 @@ struct ContentsEntry {
     bool group;
 };
 
-QByteArray bookmark(int id) { return "NavidogEr"+QByteArray::number(id); }
+QByteArray bookmark(int id) { return "QuesailEr"+QByteArray::number(id); }
 
 FieldRow fieldRow(const TableColumn& column) {
     QString constraints = column.nullable ? "可空" : "非空";
@@ -870,7 +870,7 @@ void exportDatabaseDictionary(const DatabaseDictionary& dictionary, const Dictio
 
 namespace er {
 namespace {
-namespace m = navidog::er;
+namespace m = quesail::er;
 
 QString objectDescription(const TableObject& object) {
     auto text = tableObjectKindName(object.kind) + " " + object.name;

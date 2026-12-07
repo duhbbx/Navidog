@@ -1,4 +1,4 @@
-# Navidog 0.54.84
+# Quesail 0.54.84
 
 - PL/pgSQL `FOREACH` has typed element and slice iteration in the routine AST and IR. It preserves scalar, record, record-field and composite-list targets, loop labels and exits, and the full array source expression including PostgreSQL SELECT clauses.
 - Completion suggests writable destinations, loop keywords and labels. Array sources and loop bodies get table, column, function and procedure suggestions from their own scopes. Known composite array sources add the record fields within the loop.

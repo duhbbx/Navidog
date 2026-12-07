@@ -1,10 +1,10 @@
-#include "navidog/mqtt_commands.hpp"
+#include "quesail/mqtt_commands.hpp"
 
 #include "../drivers/collector.hpp"
 
 #include <QStringList>
 
-namespace navidog {
+namespace quesail {
 namespace {
 using native::fail;
 

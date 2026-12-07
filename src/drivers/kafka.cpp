@@ -1,11 +1,11 @@
-#include "navidog/database.hpp"
-#include "navidog/kafka_commands.hpp"
+#include "quesail/database.hpp"
+#include "quesail/kafka_commands.hpp"
 #include "collector.hpp"
 #include <librdkafka/rdkafka.h>
 #include <QDeadlineTimer>
 #include <QUuid>
 
-namespace navidog {
+namespace quesail {
 namespace {
 using native::fail;
 using Kafka = std::unique_ptr<rd_kafka_t, decltype(&rd_kafka_destroy)>;
@@ -31,7 +31,7 @@ Kafka openKafka(const ConnectionProfile &profile, ClientMode mode, int timeoutMs
     auto host = profile.transportHost.isEmpty() ? profile.host : profile.transportHost;
     if (host.contains(':') && !host.startsWith('[')) host = '[' + host + ']';
     option(conf.get(),"bootstrap.servers",(host + ':' + QString::number(profile.transportPort ? profile.transportPort : profile.port)).toUtf8());
-    option(conf.get(),"client.id","Navidog");
+    option(conf.get(),"client.id","Quesail");
     option(conf.get(),"socket.timeout.ms",QByteArray::number(profile.advanced.connectTimeout * 1000));
     option(conf.get(),"receive.message.max.bytes","16777216");
     option(conf.get(),"allow.auto.create.topics","false");
@@ -54,7 +54,7 @@ Kafka openKafka(const ConnectionProfile &profile, ClientMode mode, int timeoutMs
         }
     }
     if (preview) {
-        option(conf.get(),"group.id", ("navidog-preview-" + QUuid::createUuid().toString(QUuid::Id128)).toLatin1());
+        option(conf.get(),"group.id", ("quesail-preview-" + QUuid::createUuid().toString(QUuid::Id128)).toLatin1());
         option(conf.get(),"enable.auto.commit","false");
         option(conf.get(),"enable.auto.offset.store","false");
         option(conf.get(),"enable.partition.eof","true");

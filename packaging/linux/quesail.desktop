@@ -1,0 +1,9 @@
+[Desktop Entry]
+Name=Quesail
+Comment=Database workbench
+Comment[zh_CN]=数据库工作台
+Exec=quesail
+Icon=quesail
+Terminal=false
+Type=Application
+Categories=Development;Database;

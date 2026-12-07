@@ -1,12 +1,12 @@
 #include "frontends.hpp"
-#include "navidog/sql/compiler/operator_catalog.hpp"
+#include "quesail/sql/compiler/operator_catalog.hpp"
 
 #include <algorithm>
 #include <cmath>
 #include <cstdlib>
 #include <set>
 
-namespace navidog::sql::compiler {
+namespace quesail::sql::compiler {
 namespace {
 
 // Couchbase Query Service 7.6 reserved words. Escaped identifiers bypass
@@ -977,4 +977,4 @@ void validateCouchbaseSqlPagination(Compilation &c) {
   }
 }
 
-} // namespace navidog::sql::compiler
+} // namespace quesail::sql::compiler

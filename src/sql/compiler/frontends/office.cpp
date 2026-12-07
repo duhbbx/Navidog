@@ -3,7 +3,7 @@
 #include <array>
 #include <charconv>
 
-namespace navidog::sql::compiler {
+namespace quesail::sql::compiler {
 namespace {
 bool possibleAccessDateTime(std::string_view value) {
   const auto begin = value.find_first_not_of(" \t");
@@ -150,4 +150,4 @@ std::pair<std::string, int> InterSystemsParser::binaryOperator() const {
   if (at("[")) return {"[", precedence("LIKE")};
   return Parser::binaryOperator();
 }
-} // namespace navidog::sql::compiler
+} // namespace quesail::sql::compiler

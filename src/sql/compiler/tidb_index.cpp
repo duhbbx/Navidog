@@ -3,7 +3,7 @@
 
 #include <charconv>
 
-namespace navidog::sql::compiler {
+namespace quesail::sql::compiler {
 namespace {
 
 bool integerLiteral(const ModelExpression &literal) {
@@ -63,4 +63,4 @@ void validateTiDbIndexPredicates(Compilation &c) {
   }
 }
 
-} // namespace navidog::sql::compiler
+} // namespace quesail::sql::compiler

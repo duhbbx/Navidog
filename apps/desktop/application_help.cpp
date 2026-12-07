@@ -1,7 +1,7 @@
 #include "application_help.hpp"
 #include "components.hpp"
-#include "navidog/local_store.hpp"
-#include "navidog/operation_timing.hpp"
+#include "quesail/local_store.hpp"
+#include "quesail/operation_timing.hpp"
 #include "startup_timing.hpp"
 
 #include "message_dialog.hpp"
@@ -30,12 +30,12 @@ namespace {
 
 // github发布的release的API的地址
 const auto latestReleaseApi =
-    "https://api.github.com/repos/duhbbx/Navidog/releases/latest";
+    "https://api.github.com/repos/duhbbx/Quesail/releases/latest";
 
 // 发布页的地址
-const auto releasesPage = "https://github.com/duhbbx/Navidog/releases";
+const auto releasesPage = "https://github.com/duhbbx/Quesail/releases";
 // tag
-const auto releasePages = "https://github.com/duhbbx/Navidog/releases/tag/";
+const auto releasePages = "https://github.com/duhbbx/Quesail/releases/tag/";
 // cooldownKey是干啥的
 const auto cooldownKey = "github-update-retry-after";
 constexpr int maxReleaseBytes = 512 * 1024;
@@ -52,7 +52,7 @@ struct DesktopInfoField {
 std::array<DesktopInfoField, 4> desktopInfo() {
     auto version = QCoreApplication::applicationVersion();
     if (version.isEmpty())
-        version = QStringLiteral(NAVIDOG_VERSION);
+        version = QStringLiteral(QUESAIL_VERSION);
     if (!version.startsWith('v'))
         version.prepend('v');
 
@@ -66,7 +66,7 @@ std::array<DesktopInfoField, 4> desktopInfo() {
     if (architecture == "arm64")
         architecture = "aarch64";
 
-    return {{{"版本", "Navidog Version", "aboutVersion", version},
+    return {{{"版本", "Quesail Version", "aboutVersion", version},
              {"运行环境", "Runtime", "aboutRuntime", "Desktop"},
              {"操作系统", "Operating System", "aboutOperatingSystem", system},
              {"架构", "Architecture", "aboutArchitecture", architecture}}};
@@ -142,7 +142,7 @@ QString alignedTimingLog(const QString &text, int columns) {
     return lines.join('\n');
 }
 
-class TimingLogDialog final : public navidog::ui::Dialog {
+class TimingLogDialog final : public quesail::ui::Dialog {
   public:
     TimingLogDialog(QWidget *owner, bool operations, const QString &directory,
                     std::function<QString()> readReport)
@@ -158,7 +158,7 @@ class TimingLogDialog final : public navidog::ui::Dialog {
             layout->addWidget(new QLabel(
                 QString(
                     "记录达到 %1 ms 的操作。ui 为界面线程，worker 为后台线程。")
-                    .arg(navidog::operationLogThresholdMs),
+                    .arg(quesail::operationLogThresholdMs),
                 this));
         text_ = new QPlainTextEdit(this);
         text_->setObjectName(operations ? "operationLogText"
@@ -235,7 +235,7 @@ void ReleaseChecker::check() {
             qint64 retryAt = 0;
             try {
                 const auto stored =
-                    navidog::LocalStore(path).document(cooldownKey);
+                    quesail::LocalStore(path).document(cooldownKey);
                 if (stored)
                     retryAt = stored->toLongLong();
             } catch (const std::exception &) {
@@ -264,7 +264,7 @@ void ReleaseChecker::check() {
     request.setAttribute(QNetworkRequest::RedirectPolicyAttribute,
                          QNetworkRequest::ManualRedirectPolicy);
     request.setRawHeader("Accept", "application/vnd.github+json");
-    request.setRawHeader("User-Agent", "Navidog-UpdateChecker");
+    request.setRawHeader("User-Agent", "Quesail-UpdateChecker");
     auto *reply = reply_ = network_->get(request);
     reply->setReadBufferSize(maxReleaseBytes + 1);
     connect(reply, &QIODevice::readyRead, this, [reply] {
@@ -296,7 +296,7 @@ void ReleaseChecker::check() {
                     storage_.start(
                         QRunnable::create([path = cooldownStore_, retryAt] {
                             try {
-                                navidog::LocalStore(path).putDocument(
+                                quesail::LocalStore(path).putDocument(
                                     cooldownKey, QByteArray::number(retryAt));
                             } catch (const std::exception &) {
                                 // This session still honors the cooldown.
@@ -338,28 +338,28 @@ ApplicationHelp::ApplicationHelp(QMenu *menu, QWidget *owner,
     : QObject(owner), owner_(owner), dataDirectory_(dataDirectory),
       startupTiming_(startupTiming),
       checker_(QCoreApplication::applicationVersion(), QUrl(latestReleaseApi),
-               navidog::localStorePath(dataDirectory_)) {
-    checkAction_ = navidog::ui::addIconAction(
-        *menu, navidog::ui::QuickActionIcon::Refresh, "检查更新", this,
+               quesail::localStorePath(dataDirectory_)) {
+    checkAction_ = quesail::ui::addIconAction(
+        *menu, quesail::ui::QuickActionIcon::Refresh, "检查更新", this,
         [this] { checkForUpdates(true); });
     checkAction_->setObjectName("menuCheckForUpdates");
     connect(&checker_, &ReleaseChecker::finished, this,
             &ApplicationHelp::showUpdateResult);
-    navidog::ui::addIconAction(*menu, navidog::ui::QuickActionIcon::Document,
+    quesail::ui::addIconAction(*menu, quesail::ui::QuickActionIcon::Document,
                                "查看启动日志", this,
                                [this] { showTimingLog(false); })
         ->setObjectName("menuStartupLog");
-    navidog::ui::addIconAction(*menu, navidog::ui::QuickActionIcon::Events,
+    quesail::ui::addIconAction(*menu, quesail::ui::QuickActionIcon::Events,
                                "查看运行耗时日志", this,
                                [this] { showTimingLog(true); })
         ->setObjectName("menuOperationLog");
     menu->addSeparator();
-    using Icon = navidog::ui::QuickActionIcon;
-    auto *about = navidog::ui::addIconAction(*menu, Icon::Help, "关于 Navidog",
+    using Icon = quesail::ui::QuickActionIcon;
+    auto *about = quesail::ui::addIconAction(*menu, Icon::Help, "关于 Quesail",
                                              this, &ApplicationHelp::showAbout);
-    about->setObjectName("menuAboutNavidog");
+    about->setObjectName("menuAboutQuesail");
     about->setMenuRole(QAction::NoRole);
-    auto *copy = navidog::ui::addIconAction(
+    auto *copy = quesail::ui::addIconAction(
         *menu, Icon::Copy, "复制系统信息", this, [this] {
             copyDesktopInfo(desktopInfo());
             if (auto *status = owner_->findChild<QStatusBar *>())
@@ -370,15 +370,15 @@ ApplicationHelp::ApplicationHelp(QMenu *menu, QWidget *owner,
 }
 
 void ApplicationHelp::showAbout() {
-    using Icon = navidog::ui::QuickActionIcon;
+    using Icon = quesail::ui::QuickActionIcon;
     const auto details = desktopInfo();
-    navidog::ui::Dialog dialog(owner_);
-    dialog.setObjectName("aboutNavidogDialog");
-    dialog.setWindowTitle("关于 Navidog");
+    quesail::ui::Dialog dialog(owner_);
+    dialog.setObjectName("aboutQuesailDialog");
+    dialog.setWindowTitle("关于 Quesail");
     dialog.setMinimumWidth(510);
     dialog.resize(556, 352);
     dialog.setStyleSheet(R"(
-    QDialog#aboutNavidogDialog { background:#f6f8fc; }
+    QDialog#aboutQuesailDialog { background:#f6f8fc; }
     QWidget#aboutProduct { background:#0b2048; border-radius:10px; }
     QLabel#aboutProductName { color:#f9fbff; font-size:30px; font-weight:700; }
     QLabel#aboutProductSubtitle { color:#bfcee5; font-size:13px; }
@@ -399,11 +399,11 @@ void ApplicationHelp::showAbout() {
     heading->setContentsMargins(16, 12, 20, 12);
     heading->setSpacing(14);
     auto *mark = new QLabel;
-    mark->setPixmap(QIcon(":/branding/navidog.png").pixmap(76, 76));
+    mark->setPixmap(QIcon(":/branding/quesail.png").pixmap(76, 76));
     heading->addWidget(mark);
     auto *identity = new QVBoxLayout;
     identity->setSpacing(2);
-    auto *name = new QLabel("Navidog");
+    auto *name = new QLabel("Quesail");
     name->setObjectName("aboutProductName");
     auto *subtitle = new QLabel("数据库工作台");
     subtitle->setObjectName("aboutProductSubtitle");
@@ -443,12 +443,12 @@ void ApplicationHelp::showAbout() {
     layout->addWidget(panel, 1);
 
     auto *footer = new QHBoxLayout;
-    auto *copy = new navidog::ui::Button("复制系统信息", "copyAboutSystemInfo",
+    auto *copy = new quesail::ui::Button("复制系统信息", "copyAboutSystemInfo",
                                          Icon::Copy);
     auto *feedback = new QLabel;
     feedback->setObjectName("aboutCopyStatus");
-    auto *close = new navidog::ui::PushButton("关闭");
-    close->setObjectName("closeAboutNavidog");
+    auto *close = new quesail::ui::PushButton("关闭");
+    close->setObjectName("closeAboutQuesail");
     close->setProperty("primary", true);
     close->setDefault(true);
     footer->addWidget(copy);
@@ -498,11 +498,11 @@ void ApplicationHelp::showUpdateResult(const ReleaseCheckResult &result) {
     } else {
         lastOfferedRelease_ = result.releasePage;
         title = "发现新版本";
-        message = QString("Navidog %1 已发布。当前版本 %2。")
+        message = QString("Quesail %1 已发布。当前版本 %2。")
                       .arg(result.latestVersion, current);
     }
 
-    auto *dialog = new navidog::ui::MessageDialog(
+    auto *dialog = new quesail::ui::MessageDialog(
         result.error.isEmpty() ? QMessageBox::Information
                                : QMessageBox::Warning,
         title, message, QMessageBox::Close, owner_);
@@ -516,8 +516,8 @@ void ApplicationHelp::showUpdateResult(const ReleaseCheckResult &result) {
                                                        : result.releasePage;
         auto *release =
             dialog->addButton("查看 GitHub 发布", QMessageBox::ActionRole);
-        release->setIcon(navidog::ui::quickActionIcon(
-            navidog::ui::QuickActionIcon::Link, false));
+        release->setIcon(quesail::ui::quickActionIcon(
+            quesail::ui::QuickActionIcon::Link, false));
         connect(release, &QPushButton::clicked, owner_,
                 [page] { QDesktopServices::openUrl(page); });
     }
@@ -534,7 +534,7 @@ void ApplicationHelp::showTimingLog(bool operations) {
     dialog = new TimingLogDialog(
         owner_, operations, dataDirectory_, [this, operations] {
             if (operations)
-                return QString::fromUtf8(navidog::operationLogSnapshot().text);
+                return QString::fromUtf8(quesail::operationLogSnapshot().text);
             if (startupTiming_)
                 return QString::fromUtf8(startupTiming_->report());
             QFile file(QDir(dataDirectory_).filePath("startup.log"));

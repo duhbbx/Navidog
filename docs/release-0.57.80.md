@@ -1,4 +1,4 @@
-# Navidog 0.57.80
+# Quesail 0.57.80
 
 - Derby supports MERGE UPDATE, DELETE and INSERT branches, including TABLE function sources, target assignments and generated-column checks.
 - Informix and GBase 8s preserve database, server and owner qualifiers in relation and column references. Local diagnostics and completion use verified cache entries from the same connection. Remote-server references retain their source scope.

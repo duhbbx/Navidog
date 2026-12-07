@@ -4,7 +4,7 @@
 #include <limits>
 #include <set>
 
-namespace navidog::sql::compiler {
+namespace quesail::sql::compiler {
 namespace {
 bool timeName(std::string_view name) {
   const auto key = asciiUpper(name);
@@ -424,4 +424,4 @@ void validateIoTDbTree(Compilation &c, const Statement &syntax, const ModelState
       c.report(DiagnosticCode::InvalidQueryShape, filter.origin, "IoTDB DELETE supports a time comparison or two time comparisons joined by AND");
   }
 }
-} // namespace navidog::sql::compiler
+} // namespace quesail::sql::compiler

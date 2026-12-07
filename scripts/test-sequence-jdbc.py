@@ -22,7 +22,7 @@ def main():
     parser.add_argument("--java", type=Path, required=True)
     args = parser.parse_args()
     build, jars, java = args.build_dir.resolve(), args.jar_dir.resolve(), args.java.resolve()
-    binary = build / "navidog-sequence-tests"
+    binary = build / "quesail-sequence-tests"
     for required in [binary, java, *[jars / (name + ".jar") for name in
                                   ("hsqldb", "derby", "derbyshared", "derbytools", "derbyclient", "derbynet")]]:
         if not required.is_file():
@@ -31,11 +31,11 @@ def main():
         reservation.bind(("127.0.0.1", 0))
         port = reservation.getsockname()[1]
     env = os.environ.copy()
-    env.update(NAVIDOG_SEQUENCE_HSQLDB_JAR=str(jars / "hsqldb.jar"),
-               NAVIDOG_SEQUENCE_DERBY_JAR=str(jars / "derbytools.jar"),
-               NAVIDOG_SEQUENCE_DERBY_PORT=str(port),
-               NAVIDOG_SEQUENCE_DERBY_PASSWORD=secrets.token_hex(16))
-    with tempfile.TemporaryDirectory(prefix="navidog-sequence-jdbc-") as home:
+    env.update(QUESAIL_SEQUENCE_HSQLDB_JAR=str(jars / "hsqldb.jar"),
+               QUESAIL_SEQUENCE_DERBY_JAR=str(jars / "derbytools.jar"),
+               QUESAIL_SEQUENCE_DERBY_PORT=str(port),
+               QUESAIL_SEQUENCE_DERBY_PASSWORD=secrets.token_hex(16))
+    with tempfile.TemporaryDirectory(prefix="quesail-sequence-jdbc-") as home:
         command = [str(java), "-Dderby.system.home=" + home, "-cp", str(jars / "derbytools.jar"),
                    "org.apache.derby.drda.NetworkServerControl", "start", "-h", "127.0.0.1",
                    "-p", str(port), "-noSecurityManager"]

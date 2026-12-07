@@ -1,9 +1,9 @@
-#include "navidog/mysql_accounts.hpp"
-#include "navidog/catalog.hpp"
-#include "navidog/tablespaces.hpp"
+#include "quesail/mysql_accounts.hpp"
+#include "quesail/catalog.hpp"
+#include "quesail/tablespaces.hpp"
 #include <QRegularExpression>
 
-namespace navidog {
+namespace quesail {
 namespace {
 
 constexpr int maxAccounts = 5000;
@@ -381,4 +381,4 @@ void applyMySqlAccountChange(Database &db, const ConnectionProfile &profile,
     }
 }
 
-} // namespace navidog
+} // namespace quesail

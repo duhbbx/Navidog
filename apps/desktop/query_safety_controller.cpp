@@ -1,6 +1,6 @@
 #include "query_safety_controller.hpp"
 #include "message_dialog.hpp"
-#include "navidog/database_sql.hpp"
+#include "quesail/database_sql.hpp"
 #include <QPushButton>
 #include <QRegularExpression>
 #include <QRunnable>
@@ -8,7 +8,7 @@
 #include <algorithm>
 
 namespace {
-using namespace navidog;
+using namespace quesail;
 
 void unavailable(QVector<QuerySafetyFinding>& findings, const QString& reason) {
     for (auto& item : findings)
@@ -129,7 +129,7 @@ bool QuerySafetyController::confirm(QWidget* anchor, const ConnectionProfile& ta
     }
     if (risks.isEmpty()) return true;
     details << risks << unmeasured;
-    navidog::ui::MessageDialog dialog(QMessageBox::Warning, "确认执行危险语句",
+    quesail::ui::MessageDialog dialog(QMessageBox::Warning, "确认执行危险语句",
         QString("将对 %1 执行可能大范围修改数据的语句。").arg(
             QStringList{target.name, target.database, schema}.filter(QRegularExpression(".+")).join(" / ")),
         QMessageBox::NoButton, anchor);

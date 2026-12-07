@@ -1,5 +1,5 @@
-#include "navidog/access.hpp"
-#include "navidog/sql.hpp"
+#include "quesail/access.hpp"
+#include "quesail/sql.hpp"
 #include "jdbc_catalog.hpp"
 
 #include <QDateTime>
@@ -8,7 +8,7 @@
 #include <QSet>
 #include <algorithm>
 
-namespace navidog {
+namespace quesail {
 namespace {
 [[noreturn]] void fail(const QString& message) { throw std::runtime_error(message.toStdString()); }
 

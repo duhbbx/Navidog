@@ -1,7 +1,7 @@
 #include "frontends.hpp"
-#include "navidog/sql/compiler/dialect_features.hpp"
+#include "quesail/sql/compiler/dialect_features.hpp"
 #include <algorithm>
-namespace navidog::sql::compiler {
+namespace quesail::sql::compiler {
 ExprId OracleParser::postfix(ExprId base) {
   if (context_.options.extension != SqlExtension::None || !context_.names.oraclePlSql)
     return base;
@@ -460,4 +460,4 @@ std::pair<std::string, int> OracleParser::binaryOperator() const {
     return {"CONCAT", 80};
   return Parser::binaryOperator();
 }
-} // namespace navidog::sql::compiler
+} // namespace quesail::sql::compiler

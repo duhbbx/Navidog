@@ -1,13 +1,13 @@
-#include "navidog/analytical_jdbc.hpp"
+#include "quesail/analytical_jdbc.hpp"
 #include "olap_routines.hpp"
-#include "navidog/olap_workbench.hpp"
-#include "navidog/data_edit.hpp"
-#include "navidog/table_design.hpp"
-#include "navidog/view_design.hpp"
-#include "navidog/trigger_design.hpp"
+#include "quesail/olap_workbench.hpp"
+#include "quesail/data_edit.hpp"
+#include "quesail/table_design.hpp"
+#include "quesail/view_design.hpp"
+#include "quesail/trigger_design.hpp"
 #include "extended_catalog.hpp"
 #include "table_design_internal.hpp"
-#include "navidog/document_commands.hpp"
+#include "quesail/document_commands.hpp"
 #include "postgres_type_metadata.hpp"
 #include <QUuid>
 #include <QElapsedTimer>
@@ -15,7 +15,7 @@
 #include <QJsonDocument>
 #include <QSet>
 
-namespace navidog {
+namespace quesail {
 namespace {
 QString literal(QString value, DatabaseKind kind) {
     if (isAnalyticalMySql(kind) || kind == DatabaseKind::ClickHouse) {

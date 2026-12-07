@@ -1,4 +1,4 @@
-# Navidog 0.56.37
+# Quesail 0.56.37
 
 - 新增 InterSystems IRIS 连接。填写服务主机、端口和 Namespace。可安装托管的官方 JDBC 3.11.0，也可自选厂商 JAR。
 - 新增独立的 InterSystems Caché 连接配置。高级设置使用与服务器匹配的 `cachejdbc.jar`，可选择 Java 17 运行时。

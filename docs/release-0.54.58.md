@@ -1,4 +1,4 @@
-# Navidog 0.54.58
+# Quesail 0.54.58
 
 ## PostgreSQL and Oracle table locks
 

@@ -1,7 +1,7 @@
 #pragma once
 #include <QString>
 #include <QRegularExpression>
-namespace navidog::design {
+namespace quesail::design {
 inline QString mysqlMetadataExpression(QString expression,QString& protectedReason){
     // Some MySQL versions escape literal delimiters in INFORMATION_SCHEMA.
     // Only complete literals without inner escapes are decoded; unknown quoting

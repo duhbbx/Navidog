@@ -1,8 +1,8 @@
 #pragma once
 
-#include "navidog/sql/compiler/compiler.hpp"
+#include "quesail/sql/compiler/compiler.hpp"
 
-namespace navidog::sql::compiler {
+namespace quesail::sql::compiler {
 
 inline bool tiDbIndexComparison(std::string_view op) {
   return op == "=" || op == "<>" || op == "!=" || op == "<" || op == ">" || op == "<=" || op == ">=";
@@ -34,4 +34,4 @@ std::optional<TiDbIndexPredicateParts> tiDbIndexPredicateParts(ExprId root, Look
 
 void validateTiDbIndexPredicates(Compilation &);
 
-} // namespace navidog::sql::compiler
+} // namespace quesail::sql::compiler

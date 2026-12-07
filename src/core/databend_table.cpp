@@ -1,9 +1,9 @@
 #include "databend_table.hpp"
 #include "table_design_internal.hpp"
-#include "navidog/database_tools.hpp"
+#include "quesail/database_tools.hpp"
 #include <QSet>
 
-namespace navidog {
+namespace quesail {
 namespace {
 constexpr auto kind=DatabaseKind::Databend;
 using design::fail;
@@ -47,7 +47,7 @@ QString fieldSql(const TableColumn& column,bool comment) {
 QString fieldList(const TableObject& index,const TableDefinition& table) {
     if (index.kind!=TableObjectKind::Index || index.unique || index.constraint ||
         (!index.method.isEmpty() && index.method!="INVERTED")) fail("此设计器支持 Databend 倒排索引。");
-    const auto columns=navidog::parseIdentifierList(index.expression,kind);
+    const auto columns=quesail::parseIdentifierList(index.expression,kind);
     if (columns.isEmpty()) fail("请选择倒排索引字段。");
     for (const auto& name:columns)
         if (std::none_of(table.columns.cbegin(),table.columns.cend(),[&](const auto& c){return c.name==name;}))

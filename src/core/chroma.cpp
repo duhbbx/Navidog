@@ -1,6 +1,6 @@
 #include "vector_service_internal.hpp"
 #include "../drivers/collector.hpp"
-#include "navidog/json_integer.hpp"
+#include "quesail/json_integer.hpp"
 #include <QJsonDocument>
 #include <QMap>
 #include <QRegularExpression>
@@ -10,7 +10,7 @@
 #include <cmath>
 #include <limits>
 
-namespace navidog::vector_service {
+namespace quesail::vector_service {
 namespace {
 using native::fail;
 

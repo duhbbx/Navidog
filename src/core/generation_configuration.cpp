@@ -1,5 +1,6 @@
-#include "navidog/generation_configuration.hpp"
-#include "navidog/local_store.hpp"
+#include "quesail/brand_compatibility.hpp"
+#include "quesail/generation_configuration.hpp"
+#include "quesail/local_store.hpp"
 
 #include <QFile>
 #include <QJsonDocument>
@@ -7,10 +8,10 @@
 #include <QSaveFile>
 #include <stdexcept>
 
-namespace navidog {
+namespace quesail {
 namespace {
 constexpr auto documentKey = "data-generation-configurations";
-constexpr auto format = "navidog-data-generation";
+constexpr auto format = "quesail-data-generation";
 constexpr qint64 maxBytes = 1024 * 1024;
 
 QJsonObject parseObject(const QByteArray& bytes) {
@@ -38,8 +39,8 @@ QByteArray encode(const GenerationConfiguration& configuration, QJsonDocument::J
 }
 
 GenerationConfiguration generationConfigurationFromJson(const QJsonObject& json) {
-    if (json.value("format") != format || json.value("version") != 1)
-        throw std::runtime_error("此文件不是受支持的 Navidog 数据生成配置");
+    if (!quesail::acceptsProductFormat(json.value("format").toString(), "data-generation") || json.value("version") != 1)
+        throw std::runtime_error("此文件不是受支持的 Quesail 数据生成配置");
     const auto mode = json.value("sizeMode").toString();
     const auto size = json.value("size").toString().trimmed();
     const auto seed = json.value("seed").toString();

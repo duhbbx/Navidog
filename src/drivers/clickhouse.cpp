@@ -1,10 +1,10 @@
-#include "navidog/database.hpp"
+#include "quesail/database.hpp"
 #include "collector.hpp"
 #include <clickhouse/client.h>
 #include <QDateTime>
 #include <cstring>
 
-namespace navidog {
+namespace quesail {
 namespace {
 template<class T> T scalar(const clickhouse::ItemView& item) {
     T value{};
@@ -57,7 +57,7 @@ clickhouse::ClientOptions options(const ConnectionProfile& p) {
         .SetConnectionRecvTimeout(seconds(qBound(1, p.advanced.readTimeout ? p.advanced.readTimeout : 15, 600)))
         .SetConnectionSendTimeout(seconds(qBound(1, p.advanced.writeTimeout, 600)));
     if (p.tls) {
-#ifdef NAVIDOG_CLICKHOUSE_TLS
+#ifdef QUESAIL_CLICKHOUSE_TLS
         clickhouse::ClientOptions::SSLOptions tls;
         if (!p.ssl.caFile.isEmpty()) tls.SetPathToCAFiles({p.ssl.caFile.toStdString()});
         out.SetSSLOptions(tls);

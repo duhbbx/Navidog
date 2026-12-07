@@ -1,10 +1,10 @@
-#include "navidog/package_members.hpp"
-#include "navidog/informix.hpp"
-#include "navidog/routine_design.hpp"
+#include "quesail/package_members.hpp"
+#include "quesail/informix.hpp"
+#include "quesail/routine_design.hpp"
 #include "postgres_catalog_names.hpp"
-#include "navidog/postgres_routine.hpp"
-#include "navidog/database_tools.hpp"
-#include "navidog/sql.hpp"
+#include "quesail/postgres_routine.hpp"
+#include "quesail/database_tools.hpp"
+#include "quesail/sql.hpp"
 #include <QCryptographicHash>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -12,7 +12,7 @@
 #include <QSet>
 #include <algorithm>
 #include <stdexcept>
-namespace navidog {
+namespace quesail {
 namespace {
 using K=DatabaseKind;
 [[noreturn]] void fail(const QString& s){throw std::runtime_error(s.toStdString());}

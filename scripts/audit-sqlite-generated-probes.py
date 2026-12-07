@@ -28,7 +28,7 @@ def main():
     spec.loader.exec_module(generator)
     allowed = {row['sql_sha256']:row['sql'] for row in generator.sqlite_pagination_cases()}
     rows = list(map(json.loads,args.input.read_text().splitlines()))
-    if any(row.get('generator')!='navidog-independent-sqlite-pagination-v1' or
+    if any(row.get('generator')!='quesail-independent-sqlite-pagination-v1' or
            row.get('dialect')!='sqlite' or allowed.get(row.get('sql_sha256'))!=row.get('sql') for row in rows):
         parser.error('only exact locally authored SQLite generator cases are accepted')
     local = {}

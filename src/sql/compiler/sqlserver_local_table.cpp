@@ -4,7 +4,7 @@
 #include <unordered_set>
 #include <utility>
 
-namespace navidog::sql::compiler {
+namespace quesail::sql::compiler {
 std::optional<CatalogObjectDefinition> CatalogSnapshot::findSqlServerType(
     const NameResolutionContext &context, const std::vector<std::string> &name) const {
   if (context.dialect != Dialect::SQLServer || name.empty() || name.size() > 2 || !current()) return {};
@@ -394,4 +394,4 @@ BasicSqlServerLocalIndex<NamePart> Parser::sqlServerLocalIndex(const DdlSyntax &
   index.origin.end = previous().range.end;
   return index;
 }
-} // namespace navidog::sql::compiler
+} // namespace quesail::sql::compiler

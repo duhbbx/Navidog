@@ -1,11 +1,11 @@
-#include "navidog/transwarp_catalog.hpp"
-#include "navidog/hive_catalog.hpp"
+#include "quesail/transwarp_catalog.hpp"
+#include "quesail/hive_catalog.hpp"
 #include <QRegularExpression>
 #include <QMap>
 #include <algorithm>
 #include <stdexcept>
 
-namespace navidog {
+namespace quesail {
 namespace {
 using K=DatabaseKind;
 

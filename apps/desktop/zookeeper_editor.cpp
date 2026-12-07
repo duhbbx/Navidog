@@ -3,7 +3,7 @@
 #include "connection_form.hpp"
 #include "database_job.hpp"
 #include "navigation_pane.hpp"
-#include "navidog/zookeeper_commands.hpp"
+#include "quesail/zookeeper_commands.hpp"
 
 #include <QFormLayout>
 #include <QJsonArray>
@@ -11,10 +11,10 @@
 #include <QLabel>
 #include <QVBoxLayout>
 
-void MainWindow::openZooKeeperEditor(const QString& id,const navidog::CatalogNode& node,
+void MainWindow::openZooKeeperEditor(const QString& id,const quesail::CatalogNode& node,
                                     const QString& operation,const std::function<void()>& refreshed) {
-    using namespace navidog;
-    using namespace navidog::ui;
+    using namespace quesail;
+    using namespace quesail::ui;
     auto profile=databaseToolProfile(id,node);
     if (!profile || profile->driver!=DatabaseKind::ZooKeeper || profile->readOnly) return;
     profile->advanced.initialSql.clear();

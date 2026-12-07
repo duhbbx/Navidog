@@ -1,4 +1,4 @@
-#include "navidog/cql_values.hpp"
+#include "quesail/cql_values.hpp"
 
 #include <QHostAddress>
 #include <QRegularExpression>
@@ -6,7 +6,7 @@
 #include <QUuid>
 #include <stdexcept>
 
-namespace navidog {
+namespace quesail {
 namespace {
 [[noreturn]] void fail(const QString& reason) { throw std::runtime_error(reason.toStdString()); }
 

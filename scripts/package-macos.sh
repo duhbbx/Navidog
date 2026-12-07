@@ -2,18 +2,18 @@
 set -euo pipefail
 project_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$project_dir"
-build_dir="${NAVIDOG_BUILD_DIR:-build}"
-package_dir="${NAVIDOG_PACKAGE_DIR:-$project_dir/dist}"
-cmake --build "$build_dir" --target navidog --parallel "${NAVIDOG_JOBS:-6}"
-stage_dir="$package_dir/Navidog.app"
+build_dir="${QUESAIL_BUILD_DIR:-build}"
+package_dir="${QUESAIL_PACKAGE_DIR:-$project_dir/dist}"
+cmake --build "$build_dir" --target quesail --parallel "${QUESAIL_JOBS:-6}"
+stage_dir="$package_dir/Quesail.app"
 if [[ -e "$stage_dir" ]]; then rm -rf -- "$stage_dir"; fi
 mkdir -p "$package_dir"
-ditto "$build_dir/navidog.app" "$stage_dir"
+ditto "$build_dir/quesail.app" "$stage_dir"
 jdbc_bundle="$stage_dir/Contents/Resources/jdbc"
 if [[ -d "$jdbc_bundle" ]]; then
   cmake -E rm -rf "$jdbc_bundle"
 fi
-qtpaths_executable="${NAVIDOG_QTPATHS:-qtpaths}"
+qtpaths_executable="${QUESAIL_QTPATHS:-qtpaths}"
 plugin_dir="$("$qtpaths_executable" --query QT_INSTALL_PLUGINS)"
 qt_lib_dir="$("$qtpaths_executable" --query QT_INSTALL_LIBS)"
 mkdir -p "$stage_dir/Contents/PlugIns/platforms" "$stage_dir/Contents/PlugIns/styles" "$stage_dir/Contents/PlugIns/iconengines" "$stage_dir/Contents/PlugIns/tls"
@@ -21,28 +21,28 @@ for plugin in platforms/libqcocoa.dylib styles/libqmacstyle.dylib iconengines/li
   ditto "$plugin_dir/$plugin" "$stage_dir/Contents/PlugIns/$plugin"
 done
 deploy_args=("-libpath=$qt_lib_dir")
-duckdb_library="$(sed -n 's/^NAVIDOG_DUCKDB_LIBRARY:FILEPATH=//p' "$build_dir/CMakeCache.txt")"
-iotdb_library="$(sed -n 's/^NAVIDOG_IOTDB_LIBRARY:FILEPATH=//p' "$build_dir/CMakeCache.txt")"
-iotdb_root="$(sed -n 's/^NAVIDOG_IOTDB_ROOT:PATH=//p' "$build_dir/CMakeCache.txt")"
+duckdb_library="$(sed -n 's/^QUESAIL_DUCKDB_LIBRARY:FILEPATH=//p' "$build_dir/CMakeCache.txt")"
+iotdb_library="$(sed -n 's/^QUESAIL_IOTDB_LIBRARY:FILEPATH=//p' "$build_dir/CMakeCache.txt")"
+iotdb_root="$(sed -n 's/^QUESAIL_IOTDB_ROOT:PATH=//p' "$build_dir/CMakeCache.txt")"
 if [[ -f "$iotdb_library" ]]; then
   deploy_args+=("-libpath=$(dirname "$iotdb_library")")
 fi
-cassandra_library="$(sed -n 's/^NAVIDOG_CASSANDRA_LIBRARY:FILEPATH=//p' "$build_dir/CMakeCache.txt")"
-cassandra_root="$(sed -n 's/^NAVIDOG_CASSANDRA_ROOT:PATH=//p' "$build_dir/CMakeCache.txt")"
+cassandra_library="$(sed -n 's/^QUESAIL_CASSANDRA_LIBRARY:FILEPATH=//p' "$build_dir/CMakeCache.txt")"
+cassandra_root="$(sed -n 's/^QUESAIL_CASSANDRA_ROOT:PATH=//p' "$build_dir/CMakeCache.txt")"
 if [[ -f "$cassandra_library" ]]; then
   deploy_args+=("-libpath=$(dirname "$cassandra_library")")
 fi
-ignite_library="$(sed -n 's/^NAVIDOG_IGNITE3_LIBRARY:FILEPATH=//p' "$build_dir/CMakeCache.txt")"
-ignite_root="$(sed -n 's/^NAVIDOG_IGNITE3_ROOT:PATH=//p' "$build_dir/CMakeCache.txt")"
+ignite_library="$(sed -n 's/^QUESAIL_IGNITE3_LIBRARY:FILEPATH=//p' "$build_dir/CMakeCache.txt")"
+ignite_root="$(sed -n 's/^QUESAIL_IGNITE3_ROOT:PATH=//p' "$build_dir/CMakeCache.txt")"
 if [[ -f "$ignite_library" ]]; then
   deploy_args+=("-libpath=$(dirname "$ignite_library")")
 fi
-zoo_library="$(sed -n 's/^NAVIDOG_ZOOKEEPER_LIBRARY:FILEPATH=//p' "$build_dir/CMakeCache.txt")"
-zoo_root="$(sed -n 's/^NAVIDOG_ZOOKEEPER_ROOT:PATH=//p' "$build_dir/CMakeCache.txt")"
+zoo_library="$(sed -n 's/^QUESAIL_ZOOKEEPER_LIBRARY:FILEPATH=//p' "$build_dir/CMakeCache.txt")"
+zoo_root="$(sed -n 's/^QUESAIL_ZOOKEEPER_ROOT:PATH=//p' "$build_dir/CMakeCache.txt")"
 if [[ -f "$zoo_library" ]]; then
   deploy_args+=("-libpath=$(dirname "$zoo_library")")
 fi
-kafka_root="$(sed -n 's/^NAVIDOG_RDKAFKA_ROOT:PATH=//p' "$build_dir/CMakeCache.txt")"
+kafka_root="$(sed -n 's/^QUESAIL_RDKAFKA_ROOT:PATH=//p' "$build_dir/CMakeCache.txt")"
 if [[ -n "$kafka_root" ]]; then
   for kafka_lib in "$kafka_root/lib" "$kafka_root/lib64"; do
     if [[ -d "$kafka_lib" ]]; then deploy_args+=("-libpath=$kafka_lib"); fi
@@ -60,20 +60,20 @@ if [[ -d /opt/homebrew/opt/qtsvg/lib ]]; then
   deploy_args+=("-libpath=/opt/homebrew/opt/qtsvg/lib")
 fi
 other_binaries=()
-navidog_binary="$stage_dir/Contents/MacOS/navidog"
+quesail_binary="$stage_dir/Contents/MacOS/quesail"
 if [[ -f "$build_dir/firebird/lib/libfbclient.dylib" ]] &&
-   otool -L "$navidog_binary" | grep -Fq '@rpath/firebird/lib/libfbclient.dylib'; then
+   otool -L "$quesail_binary" | grep -Fq '@rpath/firebird/lib/libfbclient.dylib'; then
   ditto "$build_dir/firebird" "$stage_dir/Contents/Frameworks/firebird"
   build_rpath="$(cd "$build_dir" && pwd -P)"
   for rpath in "$build_rpath" "$build_rpath/firebird/lib"; do
-    if otool -l "$navidog_binary" | grep -F "path $rpath " >/dev/null; then
-      install_name_tool -delete_rpath "$rpath" "$navidog_binary"
+    if otool -l "$quesail_binary" | grep -F "path $rpath " >/dev/null; then
+      install_name_tool -delete_rpath "$rpath" "$quesail_binary"
     fi
   done
 fi
-obclient="$stage_dir/Contents/Frameworks/libnavidog-obclient.dylib"
+obclient="$stage_dir/Contents/Frameworks/libquesail-obclient.dylib"
 if [[ -f "$obclient" ]]; then
-  install_name_tool -id "@loader_path/libnavidog-obclient.dylib" "$obclient"
+  install_name_tool -id "@loader_path/libquesail-obclient.dylib" "$obclient"
   other_binaries+=("-executable=$obclient")
 fi
 macdeployqt "$stage_dir" -no-plugins -verbose=1 ${other_binaries[@]+"${other_binaries[@]}"} \
@@ -82,9 +82,9 @@ macdeployqt "$stage_dir" -no-plugins -verbose=1 ${other_binaries[@]+"${other_bin
   "-executable=$stage_dir/Contents/PlugIns/iconengines/libqsvgicon.dylib" \
   "-executable=$stage_dir/Contents/PlugIns/tls/libqsecuretransportbackend.dylib" \
   "${deploy_args[@]}"
-if grep -q '^NAVIDOG_WITH_JDBC:BOOL=ON$' "$build_dir/CMakeCache.txt"; then
+if grep -q '^QUESAIL_WITH_JDBC:BOOL=ON$' "$build_dir/CMakeCache.txt"; then
   mkdir -p "$jdbc_bundle"
-  ditto "$build_dir/jdbc/navidog-jdbc-bridge.jar" "$jdbc_bundle/navidog-jdbc-bridge.jar"
+  ditto "$build_dir/jdbc/quesail-jdbc-bridge.jar" "$jdbc_bundle/quesail-jdbc-bridge.jar"
 fi
 mkdir -p "$stage_dir/Contents/Resources/translations"
 ditto "$("$qtpaths_executable" --query QT_INSTALL_TRANSLATIONS)/qtbase_zh_CN.qm" "$stage_dir/Contents/Resources/translations/qtbase_zh_CN.qm"
@@ -93,8 +93,8 @@ if [[ -f "docs/release-$version.md" ]]; then
   ditto "docs/release-$version.md" "$stage_dir/Contents/Resources/release-notes.md"
 fi
 mkdir -p "$stage_dir/Contents/Resources/licenses"
-ditto LICENSE "$stage_dir/Contents/Resources/licenses/Navidog-LICENSE"
-ditto NOTICE "$stage_dir/Contents/Resources/licenses/Navidog-NOTICE"
+ditto LICENSE "$stage_dir/Contents/Resources/licenses/Quesail-LICENSE"
+ditto NOTICE "$stage_dir/Contents/Resources/licenses/Quesail-NOTICE"
 ditto resources/database-icons/LICENSE "$stage_dir/Contents/Resources/licenses/DBX-database-icons-LICENSE"
 ditto resources/database-icons/NOTICE "$stage_dir/Contents/Resources/licenses/DBX-database-icons-NOTICE"
 ditto resources/navigation-icons/LICENSE "$stage_dir/Contents/Resources/licenses/Lucide-LICENSE"
@@ -141,13 +141,13 @@ if [[ -d "$mongoc_config" ]]; then
     fi
   done
 fi
-clickhouse_source="$(sed -n 's/^FETCHCONTENT_SOURCE_DIR_NAVIDOG_CLICKHOUSE:PATH=//p' "$build_dir/CMakeCache.txt")"
-if [[ -z "$clickhouse_source" ]]; then clickhouse_source="$build_dir/_deps/navidog_clickhouse-src"; fi
+clickhouse_source="$(sed -n 's/^FETCHCONTENT_SOURCE_DIR_QUESAIL_CLICKHOUSE:PATH=//p' "$build_dir/CMakeCache.txt")"
+if [[ -z "$clickhouse_source" ]]; then clickhouse_source="$build_dir/_deps/quesail_clickhouse-src"; fi
 if [[ -f "$clickhouse_source/LICENSE" ]]; then
   ditto "$clickhouse_source/LICENSE" "$stage_dir/Contents/Resources/licenses/ClickHouse-Cpp-LICENSE"
 fi
 find "$build_dir" -path '*/odpi-*/LICENSE*' -type f -maxdepth 6 -exec cp {} "$stage_dir/Contents/Resources/licenses/" \;
-mysql_client_root="$(sed -n 's/^NAVIDOG_MYSQL_CLIENT_ROOT:PATH=//p' "$build_dir/CMakeCache.txt")"
+mysql_client_root="$(sed -n 's/^QUESAIL_MYSQL_CLIENT_ROOT:PATH=//p' "$build_dir/CMakeCache.txt")"
 if [[ -n "$mysql_client_root" && -f "$mysql_client_root/LICENSE" ]]; then
   mkdir -p "$stage_dir/Contents/Resources/licenses/mysql-client"
   ditto "$mysql_client_root/LICENSE" "$stage_dir/Contents/Resources/licenses/mysql-client/LICENSE"
@@ -155,7 +155,7 @@ if [[ -n "$mysql_client_root" && -f "$mysql_client_root/LICENSE" ]]; then
     if [[ -f "$mysql_client_root/$notice" ]]; then ditto "$mysql_client_root/$notice" "$stage_dir/Contents/Resources/licenses/mysql-client/$notice"; fi
   done
 fi
-ob_root="$(sed -n 's/^NAVIDOG_OCEANBASE_CLIENT_ROOT:PATH=//p' "$build_dir/CMakeCache.txt")"
+ob_root="$(sed -n 's/^QUESAIL_OCEANBASE_CLIENT_ROOT:PATH=//p' "$build_dir/CMakeCache.txt")"
 if [[ -f "$obclient" && -n "$ob_root" ]]; then
   mkdir -p "$stage_dir/Contents/Resources/licenses/oceanbase-client"
   for license_item in COPYING.LIB source-url.txt; do
@@ -164,7 +164,7 @@ if [[ -f "$obclient" && -n "$ob_root" ]]; then
     fi
   done
 fi
-go_executable="$(sed -n 's/^NAVIDOG_GO_EXECUTABLE:FILEPATH=//p' "$build_dir/CMakeCache.txt")"
+go_executable="$(sed -n 's/^QUESAIL_GO_EXECUTABLE:FILEPATH=//p' "$build_dir/CMakeCache.txt")"
 install_go_worker() {
   local name="$1" sources="$2" label="$3"
   [[ -x "$go_executable" && -x "$build_dir/$name" ]] || return 0
@@ -180,7 +180,7 @@ install_go_worker() {
     cd "$sources"
     GOTOOLCHAIN=local "$go_executable" list -m -f '{{if .Dir}}{{.Path}} {{.Dir}}{{end}}' all |
       while IFS=' ' read -r module root; do
-        if [[ "$module" == navidog.local/* || "$module" == navidog/* || -z "$root" ]]; then continue; fi
+        if [[ "$module" == quesail.local/* || "$module" == quesail/* || -z "$root" ]]; then continue; fi
         local notice module_name="${module//\//-}"
         for notice in LICENSE NOTICE PATENTS; do
           if [[ -f "$root/$notice" ]]; then ditto "$root/$notice" "$licenses/$label-$module_name-$notice"; fi
@@ -188,23 +188,23 @@ install_go_worker() {
       done
   )
 }
-if [[ "$(sed -n 's/^NAVIDOG_WITH_NEBULA:BOOL=//p' "$build_dir/CMakeCache.txt")" == ON ]]; then
-  install_go_worker navidog-nebula-worker apps/tools/nebula_worker Nebula-Worker
+if [[ "$(sed -n 's/^QUESAIL_WITH_NEBULA:BOOL=//p' "$build_dir/CMakeCache.txt")" == ON ]]; then
+  install_go_worker quesail-nebula-worker apps/tools/nebula_worker Nebula-Worker
 fi
-if [[ "$(sed -n 's/^NAVIDOG_WITH_SERVICEBUS_AMQP:BOOL=//p' "$build_dir/CMakeCache.txt")" == ON ]]; then
-  install_go_worker navidog-servicebus-worker apps/tools/servicebus_worker ServiceBus-Worker
+if [[ "$(sed -n 's/^QUESAIL_WITH_SERVICEBUS_AMQP:BOOL=//p' "$build_dir/CMakeCache.txt")" == ON ]]; then
+  install_go_worker quesail-servicebus-worker apps/tools/servicebus_worker ServiceBus-Worker
 fi
 codesign --force --deep --sign - "$stage_dir"
 codesign --verify --deep --strict "$stage_dir"
-if [[ "${NAVIDOG_PACKAGE_SMOKE_TEST:-1}" == 1 ]]; then
-  "$stage_dir/Contents/MacOS/navidog" --version
-  "$stage_dir/Contents/MacOS/navidog" --verify-app-icon
+if [[ "${QUESAIL_PACKAGE_SMOKE_TEST:-1}" == 1 ]]; then
+  "$stage_dir/Contents/MacOS/quesail" --version
+  "$stage_dir/Contents/MacOS/quesail" --verify-app-icon
   if [[ -x "$build_dir/jdbc/runtime/bin/java" ]]; then
     "$build_dir/jdbc/runtime/bin/java" -version
   fi
 fi
 
-case "$(lipo -archs "$stage_dir/Contents/MacOS/navidog")" in
+case "$(lipo -archs "$stage_dir/Contents/MacOS/quesail")" in
   arm64) edition=Arm ;;
   x86_64) edition=Intel ;;
   *) edition=Universal ;;
@@ -213,12 +213,12 @@ case "$edition" in
   Arm) python3 scripts/package-driver-components.py "$build_dir" "$package_dir" macos-arm64 ;;
   Intel) python3 scripts/package-driver-components.py "$build_dir" "$package_dir" macos-x86_64 ;;
 esac
-artifact="$package_dir/Navidog-$version-macOS-$edition"
+artifact="$package_dir/Quesail-$version-macOS-$edition"
 ditto -c -k --keepParent "$stage_dir" "$artifact-Portable.zip"
 sign_args=()
-if [[ -n "${NAVIDOG_PKG_SIGN_IDENTITY:-}" ]]; then
-  sign_args=(--sign "$NAVIDOG_PKG_SIGN_IDENTITY")
+if [[ -n "${QUESAIL_PKG_SIGN_IDENTITY:-}" ]]; then
+  sign_args=(--sign "$QUESAIL_PKG_SIGN_IDENTITY")
 fi
 productbuild ${sign_args[@]+"${sign_args[@]}"} --component "$stage_dir" /Applications "$artifact-Setup.pkg"
 payload="$(pkgutil --payload-files "$artifact-Setup.pkg")"
-[[ "$payload" == *Navidog.app/Contents/MacOS/navidog* ]]
+[[ "$payload" == *Quesail.app/Contents/MacOS/quesail* ]]

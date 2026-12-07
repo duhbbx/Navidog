@@ -1,21 +1,21 @@
-#include "navidog/materialize.hpp"
-#include "navidog/questdb.hpp"
-#include "navidog/tdengine.hpp"
-#include "navidog/iotdb.hpp"
-#include "navidog/cnosdb.hpp"
-#include "navidog/kwdb.hpp"
-#include "navidog/analytical_jdbc.hpp"
-#include "navidog/olap_workbench.hpp"
+#include "quesail/materialize.hpp"
+#include "quesail/questdb.hpp"
+#include "quesail/tdengine.hpp"
+#include "quesail/iotdb.hpp"
+#include "quesail/cnosdb.hpp"
+#include "quesail/kwdb.hpp"
+#include "quesail/analytical_jdbc.hpp"
+#include "quesail/olap_workbench.hpp"
 #include "clickhouse_table.hpp"
 #include "databend_table.hpp"
-#include "navidog/spanner.hpp"
-#include "navidog/bigquery.hpp"
-#include "navidog/warehouse_data_edit.hpp"
+#include "quesail/spanner.hpp"
+#include "quesail/bigquery.hpp"
+#include "quesail/warehouse_data_edit.hpp"
 #include "data_generation_internal.hpp"
 #include "generation_rules.hpp"
-#include "navidog/data_edit.hpp"
-#include "navidog/manticore.hpp"
-#include "navidog/access.hpp"
+#include "quesail/data_edit.hpp"
+#include "quesail/manticore.hpp"
+#include "quesail/access.hpp"
 #include <QUuid>
 #include <QDate>
 #include <QDateTime>
@@ -32,7 +32,7 @@
 #include <cmath>
 #include <limits>
 
-namespace navidog {
+namespace quesail {
 namespace {
 using K = DatabaseKind;
 using generation::Family;

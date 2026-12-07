@@ -7,7 +7,7 @@
 #include <limits>
 #include <unordered_map>
 
-namespace navidog::sql::compiler {
+namespace quesail::sql::compiler {
 
 std::optional<Statement> AthenaParser::dialectStatement() {
   if (at("MSCK")) return repairTable();
@@ -460,4 +460,4 @@ void validateAthenaUnload(Compilation &c, const ModelStatement &query, const Tab
   }
 }
 
-} // namespace navidog::sql::compiler
+} // namespace quesail::sql::compiler

@@ -2,7 +2,7 @@
 #include <charconv>
 #include <limits>
 
-namespace navidog::sql::compiler {
+namespace quesail::sql::compiler {
 
 void TdengineParser::tableStorePrefix(DdlSyntax &ddl) {
   if (at("STABLE")) ddl.tdengineSuperTable = true;
@@ -191,4 +191,4 @@ void IoTDbTableParser::pagination(SelectStatement &query) {
   limitOffset(query, false, true);
 }
 
-} // namespace navidog::sql::compiler
+} // namespace quesail::sql::compiler

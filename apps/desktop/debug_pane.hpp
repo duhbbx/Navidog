@@ -1,5 +1,5 @@
 #pragma once
-#include "navidog/debugger.hpp"
+#include "quesail/debugger.hpp"
 #include <QJsonObject>
 #include <QWidget>
 class SqlEditor;
@@ -20,14 +20,14 @@ class DebugPane final : public QWidget {
     Q_OBJECT
   public:
     explicit DebugPane(SqlEditor *source, QWidget *parent = nullptr);
-    void setContext(const navidog::ConnectionProfile &,
-                    const navidog::SourceDefinition &);
-    void activate(const navidog::ConnectionProfile &,
-                  const navidog::SourceDefinition &);
+    void setContext(const quesail::ConnectionProfile &,
+                    const quesail::SourceDefinition &);
+    void activate(const quesail::ConnectionProfile &,
+                  const quesail::SourceDefinition &);
     bool active() const;
     void stop();
     void showAssistance();
-    void activateMySqlTestCopy(navidog::ConnectionProfile);
+    void activateMySqlTestCopy(quesail::ConnectionProfile);
     QJsonObject sessionState() const;
     void restoreState(const QJsonObject &);
     void showGuide();
@@ -49,13 +49,13 @@ class DebugPane final : public QWidget {
   private:
     SqlEditor *source_, *code_;
     DebugController *controller_;
-    navidog::ConnectionProfile profile_;
-    std::optional<navidog::ConnectionProfile> mysqlTestProfile_;
-    navidog::SourceDefinition definition_;
-    navidog::DebugCapabilities capabilities_;
-    navidog::DebugStart start_;
-    navidog::DebugSnapshot snapshot_;
-    QVector<navidog::DebugBreakpoint> breakpoints_;
+    quesail::ConnectionProfile profile_;
+    std::optional<quesail::ConnectionProfile> mysqlTestProfile_;
+    quesail::SourceDefinition definition_;
+    quesail::DebugCapabilities capabilities_;
+    quesail::DebugStart start_;
+    quesail::DebugSnapshot snapshot_;
+    QVector<quesail::DebugBreakpoint> breakpoints_;
     QStringList watches_;
     QString runId_;
     bool suppressAssistance_ = false, guideSeen_ = false, updating_ = false;
@@ -78,7 +78,7 @@ class DebugPane final : public QWidget {
     void start();
     void startMySqlTestCopy();
     bool supportsMySqlTestCopy() const;
-    void applySnapshot(const navidog::DebugSnapshot &);
+    void applySnapshot(const quesail::DebugSnapshot &);
     void updateControls();
     void renderBreakpoints();
     void toggleBreakpoint(int, bool disable = false);

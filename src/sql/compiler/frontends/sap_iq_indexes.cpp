@@ -4,7 +4,7 @@
 #include <set>
 #include <tuple>
 
-namespace navidog::sql::compiler {
+namespace quesail::sql::compiler {
 namespace {
 using IndexKind = SapIqIndexKind;
 constexpr std::array<std::pair<std::string_view, IndexKind>, 9> indexKinds{{
@@ -163,4 +163,4 @@ void validateSapIqIndex(Compilation &c, const ModelStatement &query) {
   }
 }
 
-} // namespace navidog::sql::compiler
+} // namespace quesail::sql::compiler

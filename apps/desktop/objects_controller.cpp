@@ -9,30 +9,30 @@
 #include <QTabWidget>
 #include <algorithm>
 ObjectsPane *
-MainWindow::createObjectsPane(const navidog::ConnectionProfile &profile,
-                              const navidog::CatalogNode &folder) {
+MainWindow::createObjectsPane(const quesail::ConnectionProfile &profile,
+                              const quesail::CatalogNode &folder) {
   auto *pane = new ObjectsPane;
   pane->setContext(profile, folder);
   connect(pane, &ObjectsPane::connectionRequested, this, [this, pane](const QString &id) {
     if (!id.isEmpty() && id != pane->profileId)
       changeObjectBrowserContext(pane, id, {});
   });
-  connect(pane, &ObjectsPane::scopeRequested, this, [this, pane](const navidog::CatalogNode &scope) {
+  connect(pane, &ObjectsPane::scopeRequested, this, [this, pane](const quesail::CatalogNode &scope) {
     changeObjectBrowserContext(pane, pane->profileId, scope);
   });
-  const int index = addWorkspaceTab(pane, "对象", navidog::ui::objectIcon(folder.kind, true));
+  const int index = addWorkspaceTab(pane, "对象", quesail::ui::objectIcon(folder.kind, true));
   tabs_->setTabToolTip(index, profile.name + " · " + folder.name);
   connect(pane, &ObjectsPane::contextRequested, this,
-          [this, pane](const navidog::CatalogNode &node, const QPoint &global) {
+          [this, pane](const quesail::CatalogNode &node, const QPoint &global) {
             if (auto *item = navigation_->catalogItem(pane->profileId, node))
               navigation_->showContextMenu(item, global);
           });
-  connect(&service_, &navidog::QueryService::objectDetailsCompleted,
+  connect(&service_, &quesail::QueryService::objectDetailsCompleted,
           pane, &ObjectsPane::showDetails);
   connect(pane, &ObjectsPane::detailsRequested, this,
-          [this, pane](const navidog::CatalogNode &node, const QString &request) {
+          [this, pane](const quesail::CatalogNode &node, const QString &request) {
             const QPointer<ObjectsPane> guarded(pane);
-            navidog::CatalogObjectDetails unavailable;
+            quesail::CatalogObjectDetails unavailable;
             if (service_.busy()) {
               unavailable.error = "请等待当前数据库操作完成，再刷新定义。";
             } else {
@@ -50,7 +50,7 @@ MainWindow::createObjectsPane(const navidog::ConnectionProfile &profile,
             guarded->showDetails(request, unavailable);
           });
   connect(pane, &ObjectsPane::actionRequested, this,
-          [this, pane](const QString &action, const navidog::CatalogNode &node) {
+          [this, pane](const QString &action, const quesail::CatalogNode &node) {
             if (service_.busy()) {
               status_->setText("请等待当前操作完成");
               return;
@@ -82,7 +82,7 @@ MainWindow::createObjectsPane(const navidog::ConnectionProfile &profile,
               else
                 openSource(item, true);
             } else if (action == "open") {
-              if (table || navidog::isSourceRelation(node.kind) || node.kind == "redisKey" || node.kind == "mongoCollection")
+              if (table || quesail::isSourceRelation(node.kind) || node.kind == "redisKey" || node.kind == "mongoCollection")
                 openObject(item, false);
               else if (node.kind == "tableGroup")
                 openObjects(item);
@@ -90,7 +90,7 @@ MainWindow::createObjectsPane(const navidog::ConnectionProfile &profile,
                 openObject(item, true);
             } else if (action == "delete") {
               if (table)
-                tableTaskDialog(item, navidog::TableAction::Drop);
+                tableTaskDialog(item, quesail::TableAction::Drop);
               else
                 dropSource(item);
             }
@@ -101,7 +101,7 @@ MainWindow::createObjectsPane(const navidog::ConnectionProfile &profile,
 void MainWindow::openObjects(QTreeWidgetItem *item, bool activate) {
   if (!item)
     return;
-  auto node = item->data(0, Qt::UserRole + 2).value<navidog::CatalogNode>();
+  auto node = item->data(0, Qt::UserRole + 2).value<quesail::CatalogNode>();
   if (node.kind == "redisKeys" || node.kind == "redisDatabase" || node.kind == "redisQuery") {
     if (activate) {
       const auto id = item->data(0, Qt::UserRole).toString();
@@ -132,7 +132,7 @@ void MainWindow::openObjects(QTreeWidgetItem *item, bool activate) {
 }
 
 void MainWindow::changeObjectBrowserContext(ObjectsPane *pane, const QString &id,
-                                            const navidog::CatalogNode &scope) {
+                                            const quesail::CatalogNode &scope) {
   const auto profile = std::find_if(profiles_.begin(), profiles_.end(),
                                    [&](const auto &entry) { return entry.id == id; });
   if (profile == profiles_.end()) {
@@ -144,7 +144,7 @@ void MainWindow::changeObjectBrowserContext(ObjectsPane *pane, const QString &id
     folder.kind = "tables";
     folder.name = "表";
   }
-  folder.database = navidog::usesSchemaAtConnection(profile->driver) ? QString{} : scope.database;
+  folder.database = quesail::usesSchemaAtConnection(profile->driver) ? QString{} : scope.database;
   folder.schema = scope.schema;
   folder.object.clear();
   folder.key.clear();
@@ -160,7 +160,7 @@ void MainWindow::refreshObjectBrowser(ObjectsPane *pane, bool load) {
   if (!item && (load || pane->waitingForFolder) && profile != profiles_.end() &&
       pane->folder.database.isEmpty() && pane->folder.schema.isEmpty() && !scopes.isEmpty()) {
     const auto preferred = std::find_if(scopes.begin(), scopes.end(), [&](const auto &scope) {
-      if (navidog::usesSchemaAtConnection(profile->driver))
+      if (quesail::usesSchemaAtConnection(profile->driver))
         return !profile->user.isEmpty() && scope.schema == profile->user;
       return !profile->database.isEmpty() && scope.database == profile->database && scope.schema.isEmpty();
     });
@@ -169,25 +169,25 @@ void MainWindow::refreshObjectBrowser(ObjectsPane *pane, bool load) {
       return;
     }
   }
-  QVector<navidog::CatalogNode> nodes;
+  QVector<quesail::CatalogNode> nodes;
   bool truncated = false;
   bool loaded = false;
   if (item && profile != profiles_.end()) {
-    const auto node = item->data(0, Qt::UserRole + 2).value<navidog::CatalogNode>();
+    const auto node = item->data(0, Qt::UserRole + 2).value<quesail::CatalogNode>();
     pane->setContext(*profile, node);
     for (int i = 0; i < item->childCount(); ++i) {
       auto *child = item->child(i);
       if (child->data(0, Qt::UserRole + 2).isValid())
-        nodes << child->data(0, Qt::UserRole + 2).value<navidog::CatalogNode>();
+        nodes << child->data(0, Qt::UserRole + 2).value<quesail::CatalogNode>();
       else if (!NavigationPane::isConnectionGroup(child))
         truncated = true;
     }
     loaded = item->data(0, Qt::UserRole + 3).toBool() || node.kind == "tableGroup";
   }
-  QVector<navidog::ConnectionProfile> entries;
+  QVector<quesail::ConnectionProfile> entries;
   for (const auto &entry : profiles_)
     if (entry.id == pane->profileId ||
-        (entry.driver != navidog::DatabaseKind::Ssh && !navidog::isCommandDatabase(entry.driver)))
+        (entry.driver != quesail::DatabaseKind::Ssh && !quesail::isCommandDatabase(entry.driver)))
       entries << entry;
   pane->setNodes(nodes, loaded, truncated);
   const bool showCurrent = profile == profiles_.end() || showNamespaceChoice(
@@ -231,8 +231,8 @@ void MainWindow::refreshObjectsPanes() {
 }
 
 void MainWindow::handleNavigationCatalog(const QString &profileId,
-                                         const navidog::CatalogNode &loadedNode,
-                                         const navidog::CatalogResult &result) {
+                                         const quesail::CatalogNode &loadedNode,
+                                         const quesail::CatalogResult &result) {
   cacheQueryCatalog(profileId, loadedNode, result);
   const auto profile = std::find_if(profiles_.cbegin(), profiles_.cend(),
                                     [&](const auto &entry) { return entry.id == profileId; });

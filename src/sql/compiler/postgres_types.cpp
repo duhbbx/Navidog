@@ -1,7 +1,7 @@
 #include "parser.hpp"
-#include "navidog/sql/compiler/dialect_features.hpp"
+#include "quesail/sql/compiler/dialect_features.hpp"
 
-namespace navidog::sql::compiler {
+namespace quesail::sql::compiler {
 void Parser::postgresCreateType(DdlSyntax &type) {
   if (!eat("AS"))
     fail("CREATE TYPE supports composite attributes and ENUM labels in this grammar",
@@ -170,4 +170,4 @@ void Parser::postgresAlterType(DdlSyntax &ddl) {
   } while (eat(","));
   ddl.postgresTypeAlter = std::make_shared<Alter>(std::move(changes));
 }
-} // namespace navidog::sql::compiler
+} // namespace quesail::sql::compiler

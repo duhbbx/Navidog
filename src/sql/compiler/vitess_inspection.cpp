@@ -5,7 +5,7 @@
 #include <initializer_list>
 #include <iterator>
 
-namespace navidog::sql::compiler {
+namespace quesail::sql::compiler {
 namespace {
 
 enum class ShowTarget { None, Route, Table, Migration };
@@ -253,4 +253,4 @@ TableDefinition vitessExplainOutput(VitessExplainMode mode) {
   return output;
 }
 
-} // namespace navidog::sql::compiler
+} // namespace quesail::sql::compiler

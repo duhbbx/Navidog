@@ -4,7 +4,7 @@
 #include <variant>
 #include <map>
 
-namespace navidog::sql::compiler {
+namespace quesail::sql::compiler {
 void Parser::duckDbWildcardModifiers(Projection &projection, bool nested) {
   struct Target {
     std::vector<std::string> name;
@@ -300,4 +300,4 @@ std::optional<bool> duckDbColumnLambdaMatches(const ModelStatement &query, ExprI
   if (std::holds_alternative<std::monostate>(*result)) return false;
   return {};
 }
-} // namespace navidog::sql::compiler
+} // namespace quesail::sql::compiler

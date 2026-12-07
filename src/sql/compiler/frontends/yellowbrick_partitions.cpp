@@ -5,7 +5,7 @@
 #include <limits>
 #include <unordered_set>
 
-namespace navidog::sql::compiler {
+namespace quesail::sql::compiler {
 
 void YellowbrickParser::tablePartitions(BasicYellowbrickLayout<NamePart> &layout) {
   if (!eat("PARTITION")) return;
@@ -291,4 +291,4 @@ void validateYellowbrickPartitions(Compilation &c, const ModelStatement &query, 
   }
 }
 
-} // namespace navidog::sql::compiler
+} // namespace quesail::sql::compiler

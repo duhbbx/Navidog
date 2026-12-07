@@ -1,6 +1,6 @@
-#include "navidog/database.hpp"
-#include "navidog/catalog.hpp"
-#include "navidog/nats_commands.hpp"
+#include "quesail/database.hpp"
+#include "quesail/catalog.hpp"
+#include "quesail/nats_commands.hpp"
 #include "collector.hpp"
 
 #include <QDeadlineTimer>
@@ -14,7 +14,7 @@
 #include <limits>
 #include <nats/nats.h>
 
-namespace navidog {
+namespace quesail {
 namespace {
 using native::fail;
 

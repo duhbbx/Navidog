@@ -1,4 +1,4 @@
-# Navidog 0.57.89
+# Quesail 0.57.89
 
 - QuestDB `SAMPLE BY` recognizes explicit timestamp designation and diagnoses proven missing or descending timestamps in derived inputs.
 - The analyzer checks `FILL(NONE)` combinations and counts a lower bound of distinct aggregate fill slots. `PREV(...)` retains its source argument in the AST and IR.

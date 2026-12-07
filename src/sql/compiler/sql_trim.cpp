@@ -1,7 +1,7 @@
 #include "parser.hpp"
-#include "navidog/sql/compiler/dialect_features.hpp"
+#include "quesail/sql/compiler/dialect_features.hpp"
 
-namespace navidog::sql::compiler {
+namespace quesail::sql::compiler {
 
 ExprId Parser::sqlTrim(std::size_t begin) {
   const auto profile = context_.model.sourceProfile();
@@ -50,4 +50,4 @@ ExprId Parser::sqlTrim(std::size_t begin) {
   return node({ExprKind::SqlTrim, {begin, previous().range.end}, direction, {}, std::move(operands)});
 }
 
-} // namespace navidog::sql::compiler
+} // namespace quesail::sql::compiler

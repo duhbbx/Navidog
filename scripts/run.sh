@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 project_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
-qt_prefix="${NAVIDOG_QT_PREFIX:-}"
+qt_prefix="${QUESAIL_QT_PREFIX:-}"
 if [[ -z "$qt_prefix" ]] && command -v qtpaths >/dev/null 2>&1; then
   qt_prefix="$(qtpaths --query QT_INSTALL_PREFIX)"
 fi
@@ -15,7 +15,7 @@ fi
 cmake "${cmake_args[@]}"
 cmake --build "$project_dir/build" --parallel
 if [[ "$(uname -s)" == "Darwin" ]]; then
-  open -n "$project_dir/build/navidog.app" --args "$@"
+  open -n "$project_dir/build/quesail.app" --args "$@"
 else
-  exec "$project_dir/build/navidog" "$@"
+  exec "$project_dir/build/quesail" "$@"
 fi

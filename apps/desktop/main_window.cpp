@@ -1,10 +1,10 @@
-#include "navidog/database_tools.hpp"
-#include "navidog/package_design.hpp"
-#include "navidog/database_sql.hpp"
-#include "navidog/sequence_design.hpp"
-#include "navidog/vector_service.hpp"
+#include "quesail/database_tools.hpp"
+#include "quesail/package_design.hpp"
+#include "quesail/database_sql.hpp"
+#include "quesail/sequence_design.hpp"
+#include "quesail/vector_service.hpp"
 #include "main_window.hpp"
-#include "navidog/query_data_source.hpp"
+#include "quesail/query_data_source.hpp"
 #include "query_snippet_controller.hpp"
 #include "mysql_accounts_pane.hpp"
 #include "server_accounts_pane.hpp"
@@ -19,9 +19,9 @@
 #include "er_pane.hpp"
 #include "metadata_controller.hpp"
 #include "namespace_dialog.hpp"
-#include "navidog/credentials.hpp"
-#include "navidog/database.hpp"
-#include "navidog/local_store.hpp"
+#include "quesail/credentials.hpp"
+#include "quesail/database.hpp"
+#include "quesail/local_store.hpp"
 #include "navigation_pane.hpp"
 #include "objects_pane.hpp"
 #include "query_pane.hpp"
@@ -33,7 +33,7 @@
 #include "ssh_pane.hpp"
 #include "redis_browser_pane.hpp"
 #include "redis_workspace_tools.hpp"
-#include "navidog/ssh_tunnel.hpp"
+#include "quesail/ssh_tunnel.hpp"
 #include "debug_pane.hpp"
 #include "sql_formatting.hpp"
 #include "startup_timing.hpp"
@@ -86,7 +86,7 @@
 
 namespace {
 QString sampleQuery() {
-    return "-- Navidog 示例库 · 100,000 条订单\n"
+    return "-- Quesail 示例库 · 100,000 条订单\n"
            "-- 选中一条 SQL 运行，或运行当前编辑器全部内容\n\n"
            "SELECT\n    o.order_no,\n    c.name AS customer,\n    c.city,\n    "
            "o.status,\n"
@@ -95,13 +95,13 @@ QString sampleQuery() {
            "WHERE o.status = 'paid'\nORDER BY o.id DESC\nLIMIT 100;";
 }
 QToolButton *button(const QString &text, const QString &objectName = {}) {
-    return new navidog::ui::Button(text, objectName);
+    return new quesail::ui::Button(text, objectName);
 }
 } // namespace
 
 MainWindow::MainWindow(const QString &dataDirectory, QWidget *parent,
                        StartupTiming *startup, bool autoConnectOnStartup)
-    : QMainWindow(parent), store_(navidog::localStorePath(dataDirectory)),
+    : QMainWindow(parent), store_(quesail::localStorePath(dataDirectory)),
       service_(this), dataDirectory_(dataDirectory), startupTiming_(startup),
       autoConnectOnStartup_(autoConnectOnStartup) {
 
@@ -117,41 +117,41 @@ MainWindow::MainWindow(const QString &dataDirectory, QWidget *parent,
     QString preferencesWarning;
     try {
         preferences_ =
-            loadApplicationSettings(navidog::localStorePath(dataDirectory_));
+            loadApplicationSettings(quesail::localStorePath(dataDirectory_));
     } catch (const std::exception &e) {
         preferencesWarning = QString::fromUtf8(e.what());
     }
 
-    navidog::ui::setExportDirectory(*this, preferences_.exportDirectory);
+    quesail::ui::setExportDirectory(*this, preferences_.exportDirectory);
     setSqlTextAppearance(*this, preferences_.editorFontFamily,
         preferences_.editorFontSize, preferences_.editorIndentWidth);
-    setSqlPreviewFormattingPath(*this, navidog::localStorePath(dataDirectory_));
+    setSqlPreviewFormattingPath(*this, quesail::localStorePath(dataDirectory_));
     mark("application_settings");
 
     // 设置界面的宽高
-    setWindowTitle("Navidog — 数据库工作台");
+    setWindowTitle("Quesail — 数据库工作台");
     setMinimumSize(980, 680);
     resize(1380, 900);
 
     // 设置主题
-    navidog::ui::applyTheme(this);
+    quesail::ui::applyTheme(this);
     auto *root = new QWidget;
     auto *rootLayout = new QVBoxLayout(root);
     rootLayout->setContentsMargins(0, 0, 0, 0);
     rootLayout->setSpacing(0);
-    quickEntries_ = new navidog::ui::QuickEntryBar(root);
+    quickEntries_ = new quesail::ui::QuickEntryBar(root);
     rootLayout->addWidget(quickEntries_);
 
     auto *split = new QSplitter(Qt::Horizontal);
     split->setObjectName("workspaceSplitter");
     split->setChildrenCollapsible(false);
     navigation_ = new NavigationPane(
-        service_, profiles_, store_, navidog::localStorePath(dataDirectory_),
+        service_, profiles_, store_, quesail::localStorePath(dataDirectory_),
         tableSettings_,
         [this](const QJsonObject &settings) {
             return saveTableSettings(settings);
         },
-        [this](navidog::ConnectionProfile &profile) {
+        [this](quesail::ConnectionProfile &profile) {
             return promptPassword(profile);
         },
         split);
@@ -169,20 +169,20 @@ MainWindow::MainWindow(const QString &dataDirectory, QWidget *parent,
     work->setSpacing(0);
     // Profile registry is not a shared toolbar: each query tab owns its context
     // controls.
-    connection_ = new navidog::ui::Select(this);
+    connection_ = new quesail::ui::Select(this);
     connection_->setObjectName("profileRegistry");
     connection_->hide();
-    tabs_ = new navidog::ui::WorkspaceTabs;
+    tabs_ = new quesail::ui::WorkspaceTabs;
     tabs_->setObjectName("queryTabs");
     tabs_->applyPreferences(preferences_.workspaceTabs);
-    connect(tabs_, &navidog::ui::WorkspaceTabs::newQueryRequested, this, [this] { newQuery(); });
+    connect(tabs_, &quesail::ui::WorkspaceTabs::newQueryRequested, this, [this] { newQuery(); });
     auto *findTab = new QShortcut(QKeySequence("Ctrl+P"), this);
     connect(findTab, &QShortcut::activated, tabs_, [this] { tabs_->showTabPicker(); });
     metadata_ = std::make_unique<MetadataController>(
-        service_, *tabs_, profiles_, navidog::localStorePath(dataDirectory_),
+        service_, *tabs_, profiles_, quesail::localStorePath(dataDirectory_),
         preferences_.autoMetadata);
     work->addWidget(tabs_);
-    using HoverDetails = navidog::ui::HoverDetails;
+    using HoverDetails = quesail::ui::HoverDetails;
     auto* tabBar = tabs_->tabBar();
     auto* tabDetails = new HoverDetails(*tabBar, HoverDetails::Placement::Below,
         [this, tabBar](const QPoint& point) -> HoverDetails::Content {
@@ -212,18 +212,18 @@ MainWindow::MainWindow(const QString &dataDirectory, QWidget *parent,
         if (!target)
             return;
         tabDetails->hide();
-        using Icon = navidog::ui::QuickActionIcon;
+        using Icon = quesail::ui::QuickActionIcon;
         QMenu menu(tabBar);
         if (QPointer<SshPane> pane(dynamic_cast<SshPane*>(target.data())); pane) {
             menu.setObjectName("sshWorkspaceTabMenu");
-            navidog::ui::addIconAction(menu, Icon::Copy, "复制会话", this, [this, id = pane->profileId] {
+            quesail::ui::addIconAction(menu, Icon::Copy, "复制会话", this, [this, id = pane->profileId] {
                 openSshWorkspace(id);
             })->setObjectName("sshDuplicateSession");
-            auto* reconnect = navidog::ui::addIconAction(menu, Icon::Refresh, "重连", this, [pane] {
+            auto* reconnect = quesail::ui::addIconAction(menu, Icon::Refresh, "重连", this, [pane] {
                 if (pane) pane->reconnectHost();
             });
             reconnect->setEnabled(!pane->active());
-            auto* disconnect = navidog::ui::addIconAction(menu, Icon::Disconnect, "断开连接", this, [pane] {
+            auto* disconnect = quesail::ui::addIconAction(menu, Icon::Disconnect, "断开连接", this, [pane] {
                 if (pane) pane->disconnectHost();
             });
             disconnect->setObjectName("sshDisconnectSession");
@@ -236,12 +236,12 @@ MainWindow::MainWindow(const QString &dataDirectory, QWidget *parent,
             menu.setObjectName("workspaceTabMenu");
         }
         const bool pinned = tabs_->isPinned(index);
-        navidog::ui::addIconAction(menu, Icon::Protection, pinned ? "取消固定" : "固定标签页", this,
+        quesail::ui::addIconAction(menu, Icon::Protection, pinned ? "取消固定" : "固定标签页", this,
             [this, target, pinned] {
                 if (target) tabs_->setPinned(tabs_->indexOf(target), !pinned);
             })->setObjectName("pinWorkspaceTab");
         menu.addSeparator();
-        auto* close = navidog::ui::addIconAction(menu, Icon::Close, "关闭标签页", this, [this, target] {
+        auto* close = quesail::ui::addIconAction(menu, Icon::Close, "关闭标签页", this, [this, target] {
             if (target) requestCloseWorkspaceTab(target);
         });
         close->setObjectName(dynamic_cast<SshPane*>(target.data()) ? "sshCloseSessionTab" : "closeCurrentWorkspaceTab");
@@ -257,7 +257,7 @@ MainWindow::MainWindow(const QString &dataDirectory, QWidget *parent,
         }
         const auto addBatch = [this, &menu](const QString& label, const char* name,
                                           const QVector<QPointer<WorkspacePane>>& panes) {
-            auto* action = navidog::ui::addIconAction(menu, Icon::Close, label, this, [this, panes] {
+            auto* action = quesail::ui::addIconAction(menu, Icon::Close, label, this, [this, panes] {
                 closeWorkspacePanes(panes);
             });
             action->setObjectName(name);
@@ -281,24 +281,24 @@ MainWindow::MainWindow(const QString &dataDirectory, QWidget *parent,
     connectionsLayout->setContentsMargins(0, 0, 0, 0);
     connectionsLayout->setSpacing(5);
     auto* connectionsIcon = new QLabel;
-    connectionsIcon->setPixmap(navidog::ui::quickActionIcon(navidog::ui::QuickActionIcon::Plug, false)
+    connectionsIcon->setPixmap(quesail::ui::quickActionIcon(quesail::ui::QuickActionIcon::Plug, false)
                                    .pixmap(QSize(15, 15)));
     connectionsLayout->addWidget(connectionsIcon);
     connectionCount_ = new QLabel;
     connectionsLayout->addWidget(connectionCount_);
     statusBar()->addPermanentWidget(connectionsStatus);
-    tasks_ = new navidog::BackgroundTasks(this);
-    taskCenter_ = new navidog::ui::TaskCenter(*tasks_, *statusBar(), *this);
+    tasks_ = new quesail::BackgroundTasks(this);
+    taskCenter_ = new quesail::ui::TaskCenter(*tasks_, *statusBar(), *this);
     statusBar()->setSizeGripEnabled(false);
     connectionController_ = new ConnectionController(
-        service_, store_, profiles_, navidog::localStorePath(dataDirectory_),
+        service_, store_, profiles_, quesail::localStorePath(dataDirectory_),
         {[this] { return navigation_->connectionGroups(); },
          [this] {
              return workspaceCloseFlow_ || !pendingCloseTabs_.isEmpty() ||
                     !pendingEditAfterClose_.isEmpty();
          },
          [this](const QString &id) { return confirmConnectionTabClosure(id); },
-         [this](navidog::DatabaseKind driver, std::function<void(QString)> resume) {
+         [this](quesail::DatabaseKind driver, std::function<void(QString)> resume) {
              openDriverManager(driver, std::move(resume));
          }},
         this);
@@ -306,13 +306,13 @@ MainWindow::MainWindow(const QString &dataDirectory, QWidget *parent,
     connect(connectionController_, &ConnectionController::connectionSaved, this,
             &MainWindow::handleConnectionSaved);
     connect(connectionController_, &ConnectionController::connectionsImported, this,
-            [this](QVector<navidog::ConnectionGroup> groups) {
+            [this](QVector<quesail::ConnectionGroup> groups) {
                 navigation_->setConnectionGroups(std::move(groups));
                 const auto current = connection_->currentData();
                 const QSignalBlocker blocker(connection_);
                 connection_->clear();
                 for (const auto& profile : std::as_const(profiles_))
-                    if (profile.driver != navidog::DatabaseKind::Ssh)
+                    if (profile.driver != quesail::DatabaseKind::Ssh)
                         connection_->addItem(profile.name, profile.id);
                 connection_->setCurrentIndex(connection_->findData(current));
                 syncConnections();
@@ -321,18 +321,18 @@ MainWindow::MainWindow(const QString &dataDirectory, QWidget *parent,
     connect(connectionController_, &ConnectionController::statusChanged, status_,
             &QLabel::setText);
     editorSqlTools_ = std::make_unique<EditorSqlTools>(
-        profiles_, *metadata_, preferences_, navidog::localStorePath(dataDirectory_));
-    snippets_ = new QuerySnippetController(navidog::localStorePath(dataDirectory_),*navigation_,this);
+        profiles_, *metadata_, preferences_, quesail::localStorePath(dataDirectory_));
+    snippets_ = new QuerySnippetController(quesail::localStorePath(dataDirectory_),*navigation_,this);
     connect(snippets_,&QuerySnippetController::queryRequested,this,[this](const QString &sql,const QString &profile,const QString &db){newQuery(sql,profile,db);});
     connect(snippets_,&QuerySnippetController::errorOccurred,this,&MainWindow::showError);
     connect(snippets_, &QuerySnippetController::paneRequested, this, [this](QuerySnippetPane *pane) {
         if (tabs_->indexOf(pane) < 0) {
             const auto profile = std::find_if(profiles_.cbegin(), profiles_.cend(),
                 [pane](const auto &profile) { return profile.id == pane->profileId; });
-            if (profile != profiles_.cend() && navidog::isMySqlFamily(profile->driver))
+            if (profile != profiles_.cend() && quesail::isMySqlFamily(profile->driver))
                 pane->sqlEditor()->setDatabaseContext(*profile, pane->database);
             pane->setSqlTools(*editorSqlTools_);
-            addWorkspaceTab(pane, pane->tabTitle(), navidog::ui::objectIcon("querySnippet"));
+            addWorkspaceTab(pane, pane->tabTitle(), quesail::ui::objectIcon("querySnippet"));
             metadata_->updateContext(*pane);
             connect(pane, &QuerySnippetPane::formatRequested, this, &MainWindow::formatCurrent);
             connect(pane, &QuerySnippetPane::changed, this, [this, pane] {
@@ -355,12 +355,12 @@ MainWindow::MainWindow(const QString &dataDirectory, QWidget *parent,
                     (!pane.schemaContext->property("schemaSelectable").toBool() ||
                      changeQueryContext(&pane, QueryContextPart::Schema));
          },
-         [this](const navidog::ConnectionProfile &profile, const QueryPane &pane) {
+         [this](const quesail::ConnectionProfile &profile, const QueryPane &pane) {
              if (pane.hasActiveTransaction() || pane.sessionContextChanged)
-                 return navidog::MetadataSnapshotPtr{};
+                 return quesail::MetadataSnapshotPtr{};
              return metadata_->snapshot(profile, pane.database, pane.schema);
          },
-         [path = navidog::localStorePath(dataDirectory_)](const QString &profile,const QString &database,const QString &sql) {
+         [path = quesail::localStorePath(dataDirectory_)](const QString &profile,const QString &database,const QString &sql) {
              return expandStoredQuerySnippets(path,profile,database,sql);
          }},
         preferences_.querySafety, this);
@@ -383,14 +383,14 @@ MainWindow::MainWindow(const QString &dataDirectory, QWidget *parent,
         navigation_->setConnectionGroups(std::move(workspace.groups));
         bool migrated = false;
         for (auto &p : profiles_)
-            if (p.credentialSource == navidog::CredentialSource::LocalDocker) {
-                p.credentialSource = navidog::CredentialSource::Prompt;
+            if (p.credentialSource == quesail::CredentialSource::LocalDocker) {
+                p.credentialSource = quesail::CredentialSource::Prompt;
                 p.credentialContainer.clear();
                 p.credentialVariable.clear();
                 migrated = true;
             }
         for (auto &p : profiles_)
-            migrated = navidog::useSessionCredentialsOnly(p) || migrated;
+            migrated = quesail::useSessionCredentialsOnly(p) || migrated;
         if (migrated)
             store_.saveWorkspace({profiles_, navigation_->connectionGroups()});
         profilesLoaded = true;
@@ -402,19 +402,19 @@ MainWindow::MainWindow(const QString &dataDirectory, QWidget *parent,
     const bool prepareDemo = profilesLoaded && autoConnectOnStartup_;
     if (prepareDemo) {
         try {
-            const auto path = navidog::ensureDemoDatabase(dataDirectory);
+            const auto path = quesail::ensureDemoDatabase(dataDirectory);
             bool found = false;
             for (auto &p : profiles_)
                 if (p.id == "harbor-demo") {
                     p.database = path;
                     if (p.name == "Harbor 示例库")
-                        p.name = "Navidog 示例库";
+                        p.name = "Quesail 示例库";
                     found = true;
                 }
             if (!found) {
-                navidog::ConnectionProfile p;
+                quesail::ConnectionProfile p;
                 p.id = "harbor-demo";
-                p.name = "Navidog 示例库";
+                p.name = "Quesail 示例库";
                 p.database = path;
                 profiles_.prepend(p);
                 store_.save(profiles_);
@@ -426,8 +426,8 @@ MainWindow::MainWindow(const QString &dataDirectory, QWidget *parent,
 
     mark(prepareDemo ? "demo_database" : "demo_database_skipped");
     try {
-        auto bytes = navidog::localDocument(
-            navidog::localStorePath(dataDirectory_), "table-views",
+        auto bytes = quesail::localDocument(
+            quesail::localStorePath(dataDirectory_), "table-views",
             QDir(dataDirectory_).filePath("table-settings.json"));
         if (bytes) {
             auto doc = QJsonDocument::fromJson(*bytes);
@@ -441,7 +441,7 @@ MainWindow::MainWindow(const QString &dataDirectory, QWidget *parent,
     }
     mark("table_view_settings");
     for (const auto &p : profiles_)
-        if (p.driver != navidog::DatabaseKind::Ssh)
+        if (p.driver != quesail::DatabaseKind::Ssh)
             connection_->addItem(p.name, p.id);
     connection_->setCurrentIndex(connection_->findData("harbor-demo"));
     connect(navigation_, &NavigationPane::selectionChanged, this,
@@ -463,20 +463,20 @@ MainWindow::MainWindow(const QString &dataDirectory, QWidget *parent,
     connect(navigation_, &NavigationPane::tableChildRequested, this,
             [this](QTreeWidgetItem *item) {
                 const auto id = item->data(0, Qt::UserRole).toString();
-                const auto node = item->data(0, Qt::UserRole + 2).value<navidog::CatalogNode>();
+                const auto node = item->data(0, Qt::UserRole + 2).value<quesail::CatalogNode>();
                 const auto profile = std::find_if(profiles_.cbegin(), profiles_.cend(),
                     [&](const auto &entry) { return entry.id == id; });
                 if (profile == profiles_.cend()) return;
-                const bool duckDbChild = profile->driver == navidog::DatabaseKind::DuckDb &&
+                const bool duckDbChild = profile->driver == quesail::DatabaseKind::DuckDb &&
                     (node.kind == "column" || node.kind == "index");
-                const bool designerChild = (navidog::usesGaussJdbc(profile->driver) ||
-                    profile->driver == navidog::DatabaseKind::Firebird || navidog::isDistributedPostgres(profile->driver)) &&
+                const bool designerChild = (quesail::usesGaussJdbc(profile->driver) ||
+                    profile->driver == quesail::DatabaseKind::Firebird || quesail::isDistributedPostgres(profile->driver)) &&
                     QStringList{"column","index","primaryKey","foreignKey","check"}.contains(node.kind);
                 if (duckDbChild || designerChild) {
                     editTableChild(item);
-                } else if (navidog::usesExtendedCatalog(profile->driver) ||
-                           navidog::usesGaussJdbc(profile->driver) ||
-                           navidog::isMongoFamily(profile->driver)) {
+                } else if (quesail::usesExtendedCatalog(profile->driver) ||
+                           quesail::usesGaussJdbc(profile->driver) ||
+                           quesail::isMongoFamily(profile->driver)) {
                     if (node.kind != "column") openObject(item, true);
                 } else {
                     editTableChild(item);
@@ -499,8 +499,8 @@ MainWindow::MainWindow(const QString &dataDirectory, QWidget *parent,
     connect(navigation_, &NavigationPane::errorOccurred, this,
             &MainWindow::showError);
     connect(
-        &service_, &navidog::QueryService::catalogCompleted, this,
-        [this](const QString &request, const navidog::CatalogResult &result) {
+        &service_, &quesail::QueryService::catalogCompleted, this,
+        [this](const QString &request, const quesail::CatalogResult &result) {
             if (queryCatalogRequests_.contains(request)) {
                 refreshWorkspaceActivity();
                 handleQueryCatalog(request, result);
@@ -508,7 +508,7 @@ MainWindow::MainWindow(const QString &dataDirectory, QWidget *parent,
         });
     navigation_->rebuild();
     mark("connection_tree");
-    using QuickEntryBar = navidog::ui::QuickEntryBar;
+    using QuickEntryBar = quesail::ui::QuickEntryBar;
     connect(quickEntries_, &QuickEntryBar::newConnectionRequested, this,
             &MainWindow::addConnection);
     connect(quickEntries_, &QuickEntryBar::newQueryRequested, this,
@@ -556,13 +556,13 @@ MainWindow::MainWindow(const QString &dataDirectory, QWidget *parent,
             QTimer::singleShot(0, this,
                                &MainWindow::finishPendingWorkspaceClose);
     });
-    connect(&service_, &navidog::QueryService::sessionCountChanged, this,
+    connect(&service_, &quesail::QueryService::sessionCountChanged, this,
             [this](int count) {
                 connectionCount_->setText(QString("%1 个连接 · %2 个会话")
                                               .arg(profiles_.size())
                                               .arg(count));
             });
-    connect(&service_, &navidog::QueryService::connectionStatesChanged, this,
+    connect(&service_, &quesail::QueryService::connectionStatesChanged, this,
             [this] {
                 refreshConnectionStates();
                 refreshWorkspaceActivity();
@@ -574,10 +574,10 @@ MainWindow::MainWindow(const QString &dataDirectory, QWidget *parent,
                         status_->setText("连接已关闭");
                 }
             });
-    connect(&service_, &navidog::QueryService::namespaceOptionsCompleted, this,
+    connect(&service_, &quesail::QueryService::namespaceOptionsCompleted, this,
             &MainWindow::refreshWorkspaceActivity);
-    connect(&service_, &navidog::QueryService::namespaceCompleted, this,
-            [this](const QString &id, const navidog::NamespaceResult &result) {
+    connect(&service_, &quesail::QueryService::namespaceCompleted, this,
+            [this](const QString &id, const quesail::NamespaceResult &result) {
                 refreshWorkspaceActivity();
                 if (!namespaceDeletion_ || namespaceDeletion_->request != id)
                     return;
@@ -588,7 +588,7 @@ MainWindow::MainWindow(const QString &dataDirectory, QWidget *parent,
                 if (result.applied) {
                     navigation_->queueRefresh(operation.profile.id);
                     status_->setText(QString("已删除 %1").arg(operation.name));
-                } else if (result.partial && operation.profile.driver == navidog::DatabaseKind::Firebird) {
+                } else if (result.partial && operation.profile.driver == quesail::DatabaseKind::Firebird) {
                     navigation_->queueRefresh(operation.profile.id);
                     status_->setText("请核对 Firebird 文件状态");
                     if (!operation.dialog) showError("Firebird 删除时遇到文件错误", result.error);
@@ -599,17 +599,17 @@ MainWindow::MainWindow(const QString &dataDirectory, QWidget *parent,
                     if (!operation.dialog) showError("删除数据库对象失败", result.error);
                 }
             });
-    connect(&service_, &navidog::QueryService::objectDetailsCompleted, this,
+    connect(&service_, &quesail::QueryService::objectDetailsCompleted, this,
             &MainWindow::refreshWorkspaceActivity);
-    connect(&service_, &navidog::QueryService::objectChangeCompleted, this,
+    connect(&service_, &quesail::QueryService::objectChangeCompleted, this,
             &MainWindow::refreshWorkspaceActivity);
-    connect(&service_, &navidog::QueryService::tableTaskCompleted, this,
+    connect(&service_, &quesail::QueryService::tableTaskCompleted, this,
             &MainWindow::refreshWorkspaceActivity);
     auto *startupConnections = new QTimer(this);
     startupConnections->setInterval(350);
     QStringList startupIds;
     for (const auto &p : profiles_)
-        if (autoConnectOnStartup_ && p.advanced.autoConnect && p.driver != navidog::DatabaseKind::Ssh)
+        if (autoConnectOnStartup_ && p.advanced.autoConnect && p.driver != quesail::DatabaseKind::Ssh)
             startupIds << p.id;
     connect(startupConnections, &QTimer::timeout, this,
             [this, startupConnections, ids = startupIds]() mutable {
@@ -627,18 +627,18 @@ MainWindow::MainWindow(const QString &dataDirectory, QWidget *parent,
                 if (profile == profiles_.end())
                     return;
                 bool credentials =
-                    profile->driver == navidog::DatabaseKind::SQLite ||
+                    profile->driver == quesail::DatabaseKind::SQLite ||
                     profile->savePassword ||
                     profile->credentialSource ==
-                        navidog::CredentialSource::Passwordless ||
-                    (profile->driver == navidog::DatabaseKind::Oracle &&
+                        quesail::CredentialSource::Passwordless ||
+                    (profile->driver == quesail::DatabaseKind::Oracle &&
                      profile->oracle.externalAuthentication);
                 if (!credentials ||
                     (profile->ssh.enabled && !profile->ssh.savePassword &&
                      (profile->ssh.authentication ==
-                          navidog::SshAuthentication::Password ||
+                          quesail::SshAuthentication::Password ||
                       profile->ssh.authentication ==
-                          navidog::SshAuthentication::PasswordAndKey))) {
+                          quesail::SshAuthentication::PasswordAndKey))) {
                     status_->setText(profile->name +
                                      " 需要手动输入凭据，已跳过自动连接");
                     return;
@@ -652,8 +652,8 @@ MainWindow::MainWindow(const QString &dataDirectory, QWidget *parent,
     setupMenus();
     updateWorkspaceActions();
     connect(
-        &service_, &navidog::QueryService::sourceDesignCompleted, this,
-        [this](const QString &id, const navidog::SourceDesignResult &result) {
+        &service_, &quesail::QueryService::sourceDesignCompleted, this,
+        [this](const QString &id, const quesail::SourceDesignResult &result) {
             auto *pane = sourcePane_.data();
             if (!pane || pane->requestId != id) {
                 refreshWorkspaceActivity();
@@ -667,7 +667,7 @@ MainWindow::MainWindow(const QString &dataDirectory, QWidget *parent,
                 // New packages are submitted as CREATE. Retrying cannot replace
                 // an object even when the first outcome was uncertain.
                 pane->needsReload |= result.partial &&
-                    (pane->baseline.exists || !navidog::isPackageObject(pane->node.kind));
+                    (pane->baseline.exists || !quesail::isPackageObject(pane->node.kind));
                 if(saved && result.partial && !pane->baseline.exists)
                     pane->markPackageCreationUncertain();
                 auto message =
@@ -706,12 +706,12 @@ MainWindow::MainWindow(const QString &dataDirectory, QWidget *parent,
                         ? (saved ? "当前成员源码已保存，并已编译所属类。" : "已读取当前类成员的源码体；参数与成员属性由所属类维护。")
                     : saved ? "对象定义已保存"
                             : "完整定义已读取");
-                if(!saved && pane->profile.driver==navidog::DatabaseKind::MariaDB &&
-                   navidog::isPackageObject(pane->node.kind) && pane->node.kind!="packageBody")
+                if(!saved && pane->profile.driver==quesail::DatabaseKind::MariaDB &&
+                   quesail::isPackageObject(pane->node.kind) && pane->node.kind!="packageBody")
                     pane->message->setText(pane->message->text()+"\nMariaDB 替换包头会删除包体。保存前会完整读取并保留包体草稿，保存包头后需要重新保存包体。");
-                else if(!saved && navidog::isPackageObject(pane->node.kind) && pane->node.kind!="packageBody")
+                else if(!saved && quesail::isPackageObject(pane->node.kind) && pane->node.kind!="packageBody")
                     pane->message->setText(pane->message->text()+"\n保存包头前会完整备份包体；若服务器移除包体，将恢复为草稿以便重新创建。");
-                if(!saved && pane->profile.driver==navidog::DatabaseKind::GBase8s && navidog::isPackageObject(pane->node.kind))
+                if(!saved && pane->profile.driver==quesail::DatabaseKind::GBase8s && quesail::isPackageObject(pane->node.kind))
                     pane->message->setText(pane->message->text()+"\nGBase 8s 包 DDL 需要以所属用户连接，JDBC URL 需启用 DELIMIDENT=y。");
                 if(result.definition.creationContext["wrapped"].toBool())
                     pane->message->setText(pane->message->text()+"\n这是 Oracle WRAPPED 编码定义，可复制或导出；修改逻辑时请使用原始未包装源码替换完整定义。");
@@ -721,7 +721,7 @@ MainWindow::MainWindow(const QString &dataDirectory, QWidget *parent,
             }
             if(saved && (result.applied || result.partial) && !result.dependentDrafts.isEmpty())
                 recoverPackageBodyDrafts(pane,result.dependentDrafts);
-            if(saved && result.applied && navidog::isSourceRelation(result.definition.node.kind)) {
+            if(saved && result.applied && quesail::isSourceRelation(result.definition.node.kind)) {
                 for(int i=0;i<tabs_->count();++i)
                     if(auto* data=qobject_cast<DataPane*>(tabs_->widget(i));data && data->matchesTable(pane->profileId,result.definition.node))
                         data->invalidateTable();
@@ -732,7 +732,7 @@ MainWindow::MainWindow(const QString &dataDirectory, QWidget *parent,
                 QTimer::singleShot(0, this, [this, profileId, node] {
                     if (node.kind=="view" || !service_.busy())
                         navigation_->refreshFolder(profileId, node,
-                                                   navidog::isPackageObject(node.kind)?QString("packages"):node.kind + "s");
+                                                   quesail::isPackageObject(node.kind)?QString("packages"):node.kind + "s");
                 });
             }
             if (tabs_->count() == 0)
@@ -740,7 +740,7 @@ MainWindow::MainWindow(const QString &dataDirectory, QWidget *parent,
             emit queryFinished();
         });
     // A cancelled read can finish after its data tab has closed.
-    connect(&service_, &navidog::QueryService::dataPageCompleted, this,
+    connect(&service_, &quesail::QueryService::dataPageCompleted, this,
             &MainWindow::refreshWorkspaceActivity, Qt::QueuedConnection);
     auto *runShortcut = new QShortcut(QKeySequence("Ctrl+Return"), this);
     connect(runShortcut, &QShortcut::activated, this, &MainWindow::runCurrent);
@@ -784,8 +784,8 @@ int MainWindow::addWorkspaceTab(WorkspacePane *pane, const QString &title, const
             preferences_.editorWordWrap, preferences_.editorCompletion,
             preferences_.completionMinPrefix);
     }
-    using Icon = navidog::ui::QuickActionIcon;
-    using Kind = navidog::WorkspaceTabKind;
+    using Icon = quesail::ui::QuickActionIcon;
+    using Kind = quesail::WorkspaceTabKind;
     const auto defaultIcon = [pane] {
         switch (pane->kind) {
         case Kind::Preview:
@@ -802,14 +802,14 @@ int MainWindow::addWorkspaceTab(WorkspacePane *pane, const QString &title, const
         }
         return Icon::Document;
     };
-    const auto index = tabs_->insertWorkspace(pane, icon.isNull() ? navidog::ui::quickActionIcon(defaultIcon(), false) : icon,
+    const auto index = tabs_->insertWorkspace(pane, icon.isNull() ? quesail::ui::quickActionIcon(defaultIcon(), false) : icon,
                                      title);
     refreshSqlTextAppearances(*pane);
     return index;
 }
 void MainWindow::newQuery(const QString &sql, const QString &explicitProfile,
                           const QString &explicitDatabase,
-                          navidog::WorkspaceTabKind kind,
+                          quesail::WorkspaceTabKind kind,
                           const QString &explicitSchema, bool forceSqlEditor) {
     auto id = explicitProfile.isEmpty() ? connection_->currentData().toString()
                                         : explicitProfile;
@@ -821,7 +821,7 @@ void MainWindow::newQuery(const QString &sql, const QString &explicitProfile,
             for (auto *ancestor = item; ancestor;
                  ancestor = ancestor->parent()) {
                 auto n = ancestor->data(0, Qt::UserRole + 2)
-                             .value<navidog::CatalogNode>();
+                             .value<quesail::CatalogNode>();
                 if (database.isEmpty())
                     database = n.database;
                 if (schema.isEmpty())
@@ -834,13 +834,13 @@ void MainWindow::newQuery(const QString &sql, const QString &explicitProfile,
         }
     }
     if (std::any_of(profiles_.cbegin(), profiles_.cend(), [&](const auto &p) {
-        return p.id == id && p.driver == navidog::DatabaseKind::Ssh;
+        return p.id == id && p.driver == quesail::DatabaseKind::Ssh;
     })) {
         id = connection_->currentData().toString();
         database.clear();
         schema.clear();
     }
-    if (!forceSqlEditor && kind == navidog::WorkspaceTabKind::Query && sql.isEmpty() &&
+    if (!forceSqlEditor && kind == quesail::WorkspaceTabKind::Query && sql.isEmpty() &&
         openRedisConsole(id, database, sql))
         return;
     auto *pane = new QueryPane(profiles_, kind);
@@ -851,7 +851,7 @@ void MainWindow::newQuery(const QString &sql, const QString &explicitProfile,
     pane->profileId = id;
     pane->database = database;
     pane->connection->setCurrentIndex(pane->connection->findData(id));
-    pane->connection->setEnabled(kind == navidog::WorkspaceTabKind::Query);
+    pane->connection->setEnabled(kind == quesail::WorkspaceTabKind::Query);
     pane->schema = schema;
     configureQueryContext(pane);
     connect(pane, &QueryPane::namespaceListRequested, this,
@@ -863,7 +863,7 @@ void MainWindow::newQuery(const QString &sql, const QString &explicitProfile,
     snippets_->bind(*pane);
     connect(pane, &QueryPane::formatRequested, this, &MainWindow::formatCurrent);
     connect(pane, &QueryPane::exportRequested, this, &MainWindow::exportCurrent);
-    connect(pane,&QueryPane::editResultRecordRequested,this,[this,pane](const navidog::CatalogNode& node,const QString& operation) {
+    connect(pane,&QueryPane::editResultRecordRequested,this,[this,pane](const quesail::CatalogNode& node,const QString& operation) {
         const auto refresh=[guard=QPointer<QueryPane>(pane)] {
             if (guard) guard->invalidateResultEditing();
         };
@@ -875,32 +875,32 @@ void MainWindow::newQuery(const QString &sql, const QString &explicitProfile,
         else openEtcdKeyEditor(pane->profileId,node,operation,refresh);
     });
     connect(pane,&QueryPane::openNacosHistoryVersionRequested,this,
-        [this,pane](const navidog::CatalogNode& node,const QString& version) {
+        [this,pane](const quesail::CatalogNode& node,const QString& version) {
             const QJsonObject command{{"operation","historyVersion"},{"namespaceId",node.database},
                 {"groupName",node.schema},{"dataId",node.object},{"historyId",version}};
             newQuery(QString::fromUtf8(QJsonDocument(command).toJson(QJsonDocument::Indented)),pane->profileId,node.database);
             runCurrent();
         });
     connect(pane, &QueryPane::editSourceTableRequested, this,
-            [this, pane](const navidog::QueryDataSource &source) {
+            [this, pane](const quesail::QueryDataSource &source) {
                 const auto profile = std::find_if(profiles_.cbegin(), profiles_.cend(),
                     [&](const auto& p) { return p.id == pane->profileId; });
                 if (profile == profiles_.cend() || profile->readOnly ||
-                    (!navidog::supportsDataEditing(profile->driver) && profile->driver != navidog::DatabaseKind::QuestDb &&
-                     profile->driver != navidog::DatabaseKind::Tdengine && profile->driver!=navidog::DatabaseKind::IoTDb && profile->driver!=navidog::DatabaseKind::CnosDb) ||
+                    (!quesail::supportsDataEditing(profile->driver) && profile->driver != quesail::DatabaseKind::QuestDb &&
+                     profile->driver != quesail::DatabaseKind::Tdengine && profile->driver!=quesail::DatabaseKind::IoTDb && profile->driver!=quesail::DatabaseKind::CnosDb) ||
                     service_.operationBusy())
                     return;
                 if (source.editableSnapshot) {
                     auto authenticated = connectionController_->authenticatedProfile(pane->profileId);
-                    if (!authenticated || authenticated->readOnly || !navidog::supportsCachedQueryEditing(authenticated->driver))
+                    if (!authenticated || authenticated->readOnly || !quesail::supportsCachedQueryEditing(authenticated->driver))
                         return;
                     const auto& table = source.editableSnapshot->table;
-                    const auto target = navidog::scopeDatabase(std::move(*authenticated), table.node);
+                    const auto target = quesail::scopeDatabase(std::move(*authenticated), table.node);
                     if (editCachedQueryRows(pane, service_, target, table, pane->primaryCachedResult(),source.editableSnapshot->versions))
                         pane->invalidateResultEditing();
                     return;
                 }
-                navidog::CatalogNode node;
+                quesail::CatalogNode node;
                 node.kind = "table";
                 node.database = source.database;
                 node.schema = source.schema;
@@ -910,24 +910,24 @@ void MainWindow::newQuery(const QString &sql, const QString &explicitProfile,
     auto profile = std::find_if(profiles_.begin(), profiles_.end(),
                                 [&](const auto &p) { return p.id == id; });
     const auto defaultSql =
-        profile != profiles_.end() && profile->driver==navidog::DatabaseKind::ZooKeeper ? R"({"operation":"children"})" :
-        profile != profiles_.end() && profile->driver==navidog::DatabaseKind::Kafka ? R"({"operation":"topics"})" :
-        profile != profiles_.end() && profile->driver==navidog::DatabaseKind::Pulsar ? R"({"operation":"tenants"})" :
-        profile != profiles_.end() && profile->driver==navidog::DatabaseKind::RocketMq ? R"({"op":"topics"})" :
-        profile != profiles_.end() && profile->driver==navidog::DatabaseKind::Nacos ? R"({"operation":"configs"})" :
-        profile != profiles_.end() && profile->driver==navidog::DatabaseKind::Consul ? R"({"operation":"keys"})" :
-        profile != profiles_.end() && navidog::isEtcd(profile->driver) ? R"({"operation":"prefix"})" :
-        profile != profiles_.end() && profile->driver==navidog::DatabaseKind::RabbitMq ? R"({"resource":"overview"})" :
-        profile != profiles_.end() && navidog::isRedisFamily(profile->driver) ? "PING" :
-        profile != profiles_.end() && navidog::isMongoFamily(profile->driver) ? "{\"ping\":1}" :
-        profile != profiles_.end() && (navidog::usesOracleSql(profile->driver) || profile->driver==navidog::DatabaseKind::Dameng)
+        profile != profiles_.end() && profile->driver==quesail::DatabaseKind::ZooKeeper ? R"({"operation":"children"})" :
+        profile != profiles_.end() && profile->driver==quesail::DatabaseKind::Kafka ? R"({"operation":"topics"})" :
+        profile != profiles_.end() && profile->driver==quesail::DatabaseKind::Pulsar ? R"({"operation":"tenants"})" :
+        profile != profiles_.end() && profile->driver==quesail::DatabaseKind::RocketMq ? R"({"op":"topics"})" :
+        profile != profiles_.end() && profile->driver==quesail::DatabaseKind::Nacos ? R"({"operation":"configs"})" :
+        profile != profiles_.end() && profile->driver==quesail::DatabaseKind::Consul ? R"({"operation":"keys"})" :
+        profile != profiles_.end() && quesail::isEtcd(profile->driver) ? R"({"operation":"prefix"})" :
+        profile != profiles_.end() && profile->driver==quesail::DatabaseKind::RabbitMq ? R"({"resource":"overview"})" :
+        profile != profiles_.end() && quesail::isRedisFamily(profile->driver) ? "PING" :
+        profile != profiles_.end() && quesail::isMongoFamily(profile->driver) ? "{\"ping\":1}" :
+        profile != profiles_.end() && (quesail::usesOracleSql(profile->driver) || profile->driver==quesail::DatabaseKind::Dameng)
             ? "SELECT 1 FROM dual" : "SELECT 1;";
     pane->editor->setPlainText(sql.isEmpty() ? defaultSql : sql);
-    const auto namespaceName = profile != profiles_.end() && profile->driver == navidog::DatabaseKind::Dameng
+    const auto namespaceName = profile != profiles_.end() && profile->driver == quesail::DatabaseKind::Dameng
         ? pane->schema : database;
     auto label = namespaceName.isEmpty() ? QString("查询 %1").arg(tabs_->count() + 1)
                                         : namespaceName + " · 查询";
-    if (profile != profiles_.end() && navidog::isRedisFamily(profile->driver)) {
+    if (profile != profiles_.end() && quesail::isRedisFamily(profile->driver)) {
         const auto selected = database.isEmpty() ? profile->database : database;
         label = QString("db%1 · 查询").arg(selected.isEmpty() ? QStringLiteral("0") : selected);
     }
@@ -986,7 +986,7 @@ void MainWindow::refreshConnectionStates() {
 
 void MainWindow::closeConnection(QTreeWidgetItem *item) {
     if (!item || navigation_->dialogOpen() ||
-        item->data(0, Qt::UserRole + 2).value<navidog::CatalogNode>().kind !=
+        item->data(0, Qt::UserRole + 2).value<quesail::CatalogNode>().kind !=
             "connection")
         return;
     const auto id = item->data(0, Qt::UserRole).toString();
@@ -1004,7 +1004,7 @@ void MainWindow::closeConnection(QTreeWidgetItem *item) {
     const auto dialogClosed =
         qScopeGuard([this] { navigation_->setDialogOpen(false); });
     if (service_.isConnected(id) &&
-        navidog::ui::MessageDialog::question(this, "关闭连接",
+        quesail::ui::MessageDialog::question(this, "关闭连接",
                               "关闭此连接的所有会话？未提交的 SQL "
                               "事务会回滚，查询文本和本地编辑草稿会保留。",
                               QMessageBox::Yes | QMessageBox::Cancel,
@@ -1028,40 +1028,40 @@ void MainWindow::closeConnection(QTreeWidgetItem *item) {
     refreshWorkspaceActivity();
 }
 void MainWindow::openObject(QTreeWidgetItem *item, bool definition) {
-    auto node = item->data(0, Qt::UserRole + 2).value<navidog::CatalogNode>();
+    auto node = item->data(0, Qt::UserRole + 2).value<quesail::CatalogNode>();
     auto id = item->data(0, Qt::UserRole).toString();
     for (const auto &p : profiles_)
         if (p.id == id) {
-            if (node.kind=="redisKey" && navidog::isRedisFamily(p.driver)) {
+            if (node.kind=="redisKey" && quesail::isRedisFamily(p.driver)) {
                 openRedisKey(id,node);
                 return;
             }
-            if (p.driver == navidog::DatabaseKind::TimescaleDb && node.kind == "timescaleHypertable") {
+            if (p.driver == quesail::DatabaseKind::TimescaleDb && node.kind == "timescaleHypertable") {
                 node.kind="table";
                 node.tableProperties["timescaleHypertable"]=true;
-            } else if (p.driver == navidog::DatabaseKind::TimescaleDb && node.kind == "timescaleAggregate") {
+            } else if (p.driver == quesail::DatabaseKind::TimescaleDb && node.kind == "timescaleAggregate") {
                 node.kind="materializedView";
                 node.tableProperties["timescaleContinuous"]=true;
             }
-            if(navidog::isPackageObject(node.kind)){openSource(item,true);return;}
-            if(((p.driver==navidog::DatabaseKind::SQLite || p.driver==navidog::DatabaseKind::PrestoSql) && node.kind=="builtin") || (navidog::isRoutineObject(node.kind) && !navidog::supportsSourceDesign(p.driver,node) && navidog::supportsObjectProperties(p.driver,node.kind))) {
+            if(quesail::isPackageObject(node.kind)){openSource(item,true);return;}
+            if(((p.driver==quesail::DatabaseKind::SQLite || p.driver==quesail::DatabaseKind::PrestoSql) && node.kind=="builtin") || (quesail::isRoutineObject(node.kind) && !quesail::supportsSourceDesign(p.driver,node) && quesail::supportsObjectProperties(p.driver,node.kind))) {
                 showObjectProperties(id,node);return;
             }
             if (node.kind == "tablespace") {
                 showObjectProperties(id, node);
                 return;
             }
-            if (p.driver==navidog::DatabaseKind::Materialize && (node.kind=="streamSource" || node.kind=="streamSink")) {
+            if (p.driver==quesail::DatabaseKind::Materialize && (node.kind=="streamSource" || node.kind=="streamSink")) {
                 if (node.kind=="streamSink" || definition) openSource(item,true);
                 else if (!service_.operationBusy()) createDataPane(p,node)->requestRefresh();
                 return;
             }
-            if (p.driver==navidog::DatabaseKind::RisingWave && node.kind=="streamSource") {
+            if (p.driver==quesail::DatabaseKind::RisingWave && node.kind=="streamSource") {
                 if (definition) openSource(item,true);
                 else showObjectProperties(id,node);
                 return;
             }
-            if (p.driver==navidog::DatabaseKind::RisingWave && node.kind=="streamSink") {
+            if (p.driver==quesail::DatabaseKind::RisingWave && node.kind=="streamSink") {
                 showObjectProperties(id,node);
                 return;
             }
@@ -1070,36 +1070,36 @@ void MainWindow::openObject(QTreeWidgetItem *item, bool definition) {
                 else sequenceDialog(id,node,true);
                 return;
             }
-            const bool sparkObjects = p.driver != navidog::DatabaseKind::Kyuubi ||
+            const bool sparkObjects = p.driver != quesail::DatabaseKind::Kyuubi ||
                 node.tableProperties.value("kyuubiSparkCatalog").toBool();
             const bool opensData = !definition && sparkObjects &&
                 (node.kind == "table" || node.kind == "view" || node.kind == "materializedView" ||
-                 (p.driver==navidog::DatabaseKind::IoTDb && node.kind=="iotdbDevice") ||
-                 (p.driver==navidog::DatabaseKind::CnosDb && node.kind=="cnosStream")) &&
-                navidog::supportsDataBrowsing(p.driver);
+                 (p.driver==quesail::DatabaseKind::IoTDb && node.kind=="iotdbDevice") ||
+                 (p.driver==quesail::DatabaseKind::CnosDb && node.kind=="cnosStream")) &&
+                quesail::supportsDataBrowsing(p.driver);
             if (opensData ? service_.operationBusy() : service_.busy()) {
                 status_->setText("请等待当前操作完成");
                 return;
             }
-            if (definition && (p.driver==navidog::DatabaseKind::CnosDb || p.driver==navidog::DatabaseKind::HsqlDb || p.driver==navidog::DatabaseKind::Derby || p.driver==navidog::DatabaseKind::Ignite3 || p.driver==navidog::DatabaseKind::Ignite2) && node.kind=="table") {
+            if (definition && (p.driver==quesail::DatabaseKind::CnosDb || p.driver==quesail::DatabaseKind::HsqlDb || p.driver==quesail::DatabaseKind::Derby || p.driver==quesail::DatabaseKind::Ignite3 || p.driver==quesail::DatabaseKind::Ignite2) && node.kind=="table") {
                 showObjectProperties(id,node);
                 return;
             }
             if ((definition || node.kind=="accessSavedQuery") &&
-                (navidog::isGenericJdbc(p.driver) || p.driver==navidog::DatabaseKind::Access ||
-                 p.driver==navidog::DatabaseKind::Kylin || navidog::usesRemoteSqliteDialect(p.driver)) &&
-                navidog::supportsObjectProperties(p.driver,node.kind)) {
+                (quesail::isGenericJdbc(p.driver) || p.driver==quesail::DatabaseKind::Access ||
+                 p.driver==quesail::DatabaseKind::Kylin || quesail::usesRemoteSqliteDialect(p.driver)) &&
+                quesail::supportsObjectProperties(p.driver,node.kind)) {
                 showObjectProperties(id,node);
                 return;
             }
             if (definition && (node.kind == "materializedView" ||
-                ((p.driver==navidog::DatabaseKind::YugabyteDb || p.driver==navidog::DatabaseKind::PolarDbPostgres) &&
+                ((p.driver==quesail::DatabaseKind::YugabyteDb || p.driver==quesail::DatabaseKind::PolarDbPostgres) &&
                  node.kind=="table"))) {
                 showObjectProperties(id, node);
                 return;
             }
-            const bool specialView=p.driver==navidog::DatabaseKind::ClickHouse && node.kind=="view" && !node.detail.isEmpty() && node.detail!="View";
-            if (definition && sparkObjects && !specialView && navidog::supportsSourceDesign(p.driver, node.kind)) {
+            const bool specialView=p.driver==quesail::DatabaseKind::ClickHouse && node.kind=="view" && !node.detail.isEmpty() && node.detail!="View";
+            if (definition && sparkObjects && !specialView && quesail::supportsSourceDesign(p.driver, node.kind)) {
                 openSource(item, true);
                 return;
             }
@@ -1107,17 +1107,17 @@ void MainWindow::openObject(QTreeWidgetItem *item, bool definition) {
                 createDataPane(p, node)->requestRefresh();
                 return;
             }
-            newQuery(definition ? navidog::definitionSql(p, node)
-                                : navidog::previewSql(p, node),
+            newQuery(definition ? quesail::definitionSql(p, node)
+                                : quesail::previewSql(p, node),
                      id, node.database,
-                     definition ? navidog::WorkspaceTabKind::Definition
-                                : navidog::WorkspaceTabKind::Preview, node.schema);
-            if (navidog::isRedisFamily(p.driver))
+                     definition ? quesail::WorkspaceTabKind::Definition
+                                : quesail::WorkspaceTabKind::Preview, node.schema);
+            if (quesail::isRedisFamily(p.driver))
                 currentPane()->setProperty("redisPreviewKey", node.key);
             tabs_->setTabText(tabs_->currentIndex(),
-                              node.name + ((navidog::isHttpMetadataService(p.driver) && !navidog::supportsVectorService(p.driver) &&
-                                  (node.kind=="httpServiceInfo" || (!navidog::usesRemoteSqliteDialect(p.driver) &&
-                                      p.driver!=navidog::DatabaseKind::Pulsar))) ? " · 连接" : p.driver == navidog::DatabaseKind::RabbitMq ? " · 管理指标" : definition ? " · 定义" : " · 数据"));
+                              node.name + ((quesail::isHttpMetadataService(p.driver) && !quesail::supportsVectorService(p.driver) &&
+                                  (node.kind=="httpServiceInfo" || (!quesail::usesRemoteSqliteDialect(p.driver) &&
+                                      p.driver!=quesail::DatabaseKind::Pulsar))) ? " · 连接" : p.driver == quesail::DatabaseKind::RabbitMq ? " · 管理指标" : definition ? " · 定义" : " · 数据"));
             tabs_->setTabToolTip(tabs_->currentIndex(),
                                  p.name + " · " + node.database + " · " +
                                      node.schema);
@@ -1125,8 +1125,8 @@ void MainWindow::openObject(QTreeWidgetItem *item, bool definition) {
             break;
         }
 }
-DataPane *MainWindow::createDataPane(const navidog::ConnectionProfile &p,
-                                     const navidog::CatalogNode &node) {
+DataPane *MainWindow::createDataPane(const quesail::ConnectionProfile &p,
+                                     const quesail::CatalogNode &node) {
     auto *pane = new DataPane(p, node, service_, [this, id = p.id] {
         return connectionController_->authenticatedProfile(id);
     });
@@ -1142,13 +1142,13 @@ DataPane *MainWindow::createDataPane(const navidog::ConnectionProfile &p,
         openTableDesigner(pane->profileId, pane->tableNode(), true);
     });
     connect(pane, &DataPane::cqlTableEditRequested, this,
-            [this, pane](const navidog::CatalogNode& table, navidog::CqlTableAction action) {
+            [this, pane](const quesail::CatalogNode& table, quesail::CqlTableAction action) {
                 cqlTableDialog(pane->profileId, table, action);
             });
     connect(pane, &DataPane::tablePropertiesRequested, this, [this, pane] {
         showObjectProperties(pane->profileId, pane->tableNode());
     });
-    connect(pane, &DataPane::tableTaskRequested, this, [this, pane](navidog::TableAction task) {
+    connect(pane, &DataPane::tableTaskRequested, this, [this, pane](quesail::TableAction task) {
         tableTaskDialog(pane->profileId, pane->tableNode(), task);
     });
     connect(pane, &DataPane::tabTitleChanged, this, [this, pane](const QString &title) {
@@ -1157,14 +1157,14 @@ DataPane *MainWindow::createDataPane(const navidog::ConnectionProfile &p,
     });
     return pane;
 }
-bool MainWindow::promptPassword(navidog::ConnectionProfile &profile) {
+bool MainWindow::promptPassword(quesail::ConnectionProfile &profile) {
     return connectionController_->promptPassword(profile);
 }
 void MainWindow::showError(const QString &title, const QString &detail) {
-    auto *box = dynamic_cast<navidog::ui::DatabaseErrorDialog *>(
+    auto *box = dynamic_cast<quesail::ui::DatabaseErrorDialog *>(
         findChild<QDialog *>("databaseErrorDialog"));
     if (!box)
-        box = new navidog::ui::DatabaseErrorDialog(this);
+        box = new quesail::ui::DatabaseErrorDialog(this);
     box->setError(title, detail);
     box->show();
     box->raise();
@@ -1179,19 +1179,19 @@ void MainWindow::syncConnections() {
             QSignalBlocker blocker(pane->connection);
             pane->connection->clear();
             for (const auto &profile : profiles_)
-                if (profile.driver != navidog::DatabaseKind::Ssh)
-                    pane->connection->addItem(navidog::ui::connectionListIcon(profile.driver),
+                if (profile.driver != quesail::DatabaseKind::Ssh)
+                    pane->connection->addItem(quesail::ui::connectionListIcon(profile.driver),
                                               profile.name, profile.id);
             pane->connection->setCurrentIndex(
                 pane->connection->findData(pane->profileId));
         }
     refreshObjectsPanes();
 }
-TablePane *MainWindow::createTablePane(const navidog::ConnectionProfile &profile,
-                                       const navidog::CatalogNode &node,
+TablePane *MainWindow::createTablePane(const quesail::ConnectionProfile &profile,
+                                       const quesail::CatalogNode &node,
                                        bool existing) {
     auto *pane = new TablePane(profile, node, existing);
-    if (profile.driver==navidog::DatabaseKind::Dameng && !existing) {
+    if (profile.driver==quesail::DatabaseKind::Dameng && !existing) {
         QStringList schemas;
         for (const auto &scope : navigation_->namespaces(profile.id))
             if (scope.kind == "schema") schemas << scope.schema;
@@ -1200,7 +1200,7 @@ TablePane *MainWindow::createTablePane(const navidog::ConnectionProfile &profile
     auto *controller = new TableDesignController(
         *pane, service_,
         [this, pane] { return databaseToolProfile(pane->profileId, pane->tableNode()); },
-        [this](const QString &id, const navidog::CatalogNode &table) {
+        [this](const QString &id, const quesail::CatalogNode &table) {
             return hasTableDataDraft(id, table);
         });
     connect(controller, &TableDesignController::activityChanged, this,
@@ -1222,7 +1222,7 @@ TablePane *MainWindow::createTablePane(const navidog::ConnectionProfile &profile
     return pane;
 }
 
-bool MainWindow::hasTableDataDraft(const QString &id, const navidog::CatalogNode &node) const {
+bool MainWindow::hasTableDataDraft(const QString &id, const quesail::CatalogNode &node) const {
     for (int i = 0; i < tabs_->count(); ++i)
         if (auto *pane = dynamic_cast<DataPane *>(tabs_->widget(i));
             pane && pane->matchesTable(id, node) && pane->dirty())
@@ -1230,7 +1230,7 @@ bool MainWindow::hasTableDataDraft(const QString &id, const navidog::CatalogNode
     return false;
 }
 
-void MainWindow::handleTableStructureSaved(const QString &id, const navidog::CatalogNode &node) {
+void MainWindow::handleTableStructureSaved(const QString &id, const quesail::CatalogNode &node) {
     for (int i = 0; i < tabs_->count(); ++i)
         if (auto *pane = dynamic_cast<DataPane *>(tabs_->widget(i));
             pane && pane->matchesTable(id, node))
@@ -1246,9 +1246,9 @@ void MainWindow::openTableDesigner(QTreeWidgetItem *item, bool existing) {
     if (!item)
         return;
     openTableDesigner(item->data(0, Qt::UserRole).toString(),
-                      item->data(0, Qt::UserRole + 2).value<navidog::CatalogNode>(), existing);
+                      item->data(0, Qt::UserRole + 2).value<quesail::CatalogNode>(), existing);
 }
-void MainWindow::openTableDesigner(const QString &id, navidog::CatalogNode n, bool existing) {
+void MainWindow::openTableDesigner(const QString &id, quesail::CatalogNode n, bool existing) {
     if (existing ? n.kind != "table"
                  : (n.kind != "schema" && n.kind != "database" &&
                     n.kind != "tables" && n.kind != "tableGroup" &&
@@ -1256,13 +1256,13 @@ void MainWindow::openTableDesigner(const QString &id, navidog::CatalogNode n, bo
         return;
     auto it = std::find_if(profiles_.begin(), profiles_.end(),
                            [&](auto p) { return p.id == id; });
-    if (it == profiles_.end() || (it->driver==navidog::DatabaseKind::IoTDb && !it->iotdbTable) || (navidog::usesExtendedCatalog(it->driver) && !navidog::hasExtendedTableDesigner(it->driver)) || navidog::isCommandDatabase(it->driver))
+    if (it == profiles_.end() || (it->driver==quesail::DatabaseKind::IoTDb && !it->iotdbTable) || (quesail::usesExtendedCatalog(it->driver) && !quesail::hasExtendedTableDesigner(it->driver)) || quesail::isCommandDatabase(it->driver))
         return;
-    if (navidog::isGenericJdbc(it->driver) &&
+    if (quesail::isGenericJdbc(it->driver) &&
         (!existing || it->readOnly || it->http.enabled ||
-         navidog::genericJdbcTableDesignDialect(n)==navidog::DatabaseKind::Unknown))
+         quesail::genericJdbcTableDesignDialect(n)==quesail::DatabaseKind::Unknown))
         return;
-    if (existing && it->driver==navidog::DatabaseKind::Tdengine &&
+    if (existing && it->driver==quesail::DatabaseKind::Tdengine &&
         n.tableProperties.value("tdengineTableKind")=="CHILD_TABLE") {
         n.object=n.name=n.tableProperties.value("tdengineStable").toString();
         n.tableProperties["tdengineTableKind"]="SUPER_TABLE";
@@ -1277,16 +1277,16 @@ void MainWindow::openTableDesigner(const QString &id, navidog::CatalogNode n, bo
             }
     if (!existing) {
         if (n.kind == "timescaleHypertables") n.tableProperties["timescaleHypertableDraft"] = true;
-        if (it->driver==navidog::DatabaseKind::Tdengine)
+        if (it->driver==quesail::DatabaseKind::Tdengine)
             n.tableProperties["tdengineTableKind"] = n.kind=="tdStables" ? "SUPER_TABLE" : "NORMAL_TABLE";
         n.kind = "table";
         n.object.clear();
         n.name.clear();
-        if (it->driver==navidog::DatabaseKind::Ignite3) n.key.clear();
-        if ((navidog::usesUpstreamPostgres(it->driver) || it->driver==navidog::DatabaseKind::KwDb ||
-             navidog::isStreamingSql(it->driver)) && n.schema.isEmpty())
+        if (it->driver==quesail::DatabaseKind::Ignite3) n.key.clear();
+        if ((quesail::usesUpstreamPostgres(it->driver) || it->driver==quesail::DatabaseKind::KwDb ||
+             quesail::isStreamingSql(it->driver)) && n.schema.isEmpty())
             n.schema = "public";
-        if (it->driver == navidog::DatabaseKind::SQLServer &&
+        if (it->driver == quesail::DatabaseKind::SQLServer &&
             n.schema.isEmpty())
             n.schema = "dbo";
     }
@@ -1299,11 +1299,11 @@ void MainWindow::openTableDesigner(const QString &id, navidog::CatalogNode n, bo
 void MainWindow::editTableChild(QTreeWidgetItem *item, int operation) {
     if (!item)
         return;
-    auto child = item->data(0, Qt::UserRole + 2).value<navidog::CatalogNode>();
+    auto child = item->data(0, Qt::UserRole + 2).value<quesail::CatalogNode>();
     auto *table = item;
     while (
         table &&
-        table->data(0, Qt::UserRole + 2).value<navidog::CatalogNode>().kind !=
+        table->data(0, Qt::UserRole + 2).value<quesail::CatalogNode>().kind !=
             "table")
         table = table->parent();
     if (!table)
@@ -1322,12 +1322,12 @@ void MainWindow::addConnection() {
 }
 RedisBrowserPane *MainWindow::openRedisBrowser(const QString &id, const QString &database, bool scan) {
     const auto entry = std::find_if(profiles_.cbegin(), profiles_.cend(), [&](const auto &profile) {
-        return profile.id == id && navidog::isRedisFamily(profile.driver);
+        return profile.id == id && quesail::isRedisFamily(profile.driver);
     });
     if (entry == profiles_.cend()) return nullptr;
     auto profile = *entry;
     profile.ssh.environment = connectionController_->sshEnvironment(profile);
-    if (profile.ssh.environment == navidog::SshEnvironment::Production) profile.readOnly = true;
+    if (profile.ssh.environment == quesail::SshEnvironment::Production) profile.readOnly = true;
     if (!database.isEmpty()) profile.database = database;
     const auto db = profile.database.isEmpty() ? QStringLiteral("0") : profile.database;
     auto *pane = new RedisBrowserPane(profile, service_,
@@ -1336,7 +1336,7 @@ RedisBrowserPane *MainWindow::openRedisBrowser(const QString &id, const QString 
             if (auto *console = openRedisConsole(id, db)) console->setKeys(std::move(keys));
         }, tabs_);
     const auto index = addWorkspaceTab(pane, QString("%1 · db%2 键").arg(entry->name, db),
-                                        navidog::ui::databaseIcon(entry->driver));
+                                        quesail::ui::databaseIcon(entry->driver));
     if (scan) {
         tabs_->setCurrentIndex(index);
         pane->startScan();
@@ -1344,7 +1344,7 @@ RedisBrowserPane *MainWindow::openRedisBrowser(const QString &id, const QString 
     return pane;
 }
 
-void MainWindow::openRedisKey(const QString& id,const navidog::CatalogNode& node) {
+void MainWindow::openRedisKey(const QString& id,const quesail::CatalogNode& node) {
     const auto decoded=QByteArray::fromBase64Encoding(node.key.toLatin1(),QByteArray::AbortOnBase64DecodingErrors);
     if (!decoded) return;
     if (auto* pane=openRedisBrowser(id,node.database,false)) {
@@ -1355,12 +1355,12 @@ void MainWindow::openRedisKey(const QString& id,const navidog::CatalogNode& node
 
 RedisConsolePane *MainWindow::openRedisConsole(const QString &id, const QString &database, const QString &draft) {
     const auto entry = std::find_if(profiles_.cbegin(), profiles_.cend(), [&](const auto &profile) {
-        return profile.id == id && navidog::isRedisFamily(profile.driver);
+        return profile.id == id && quesail::isRedisFamily(profile.driver);
     });
     if (entry == profiles_.cend()) return nullptr;
     auto profile = *entry;
     if (!database.isEmpty()) profile.database = database;
-    if (connectionController_->sshEnvironment(profile) == navidog::SshEnvironment::Production)
+    if (connectionController_->sshEnvironment(profile) == quesail::SshEnvironment::Production)
         profile.readOnly = true;
     auto *pane = new RedisConsolePane(profile, service_,
         [this, id] { return connectionController_->authenticatedProfile(id); }, tabs_);
@@ -1394,8 +1394,8 @@ QString sshSettingsPrefix(const QString &directory) {
 SshPane *MainWindow::createSshPane(const QString &id, bool split, bool connectNow) {
     const auto entry = std::find_if(profiles_.cbegin(), profiles_.cend(),
                                     [&](const auto &p) { return p.id == id; });
-    if (entry == profiles_.cend() || entry->driver != navidog::DatabaseKind::Ssh) return nullptr;
-    if (!navidog::sshAvailable()) {
+    if (entry == profiles_.cend() || entry->driver != quesail::DatabaseKind::Ssh) return nullptr;
+    if (!quesail::sshAvailable()) {
         if (connectNow) showError("无法打开 SSH 连接", "此构建未包含 SSH 支持。");
         return nullptr;
     }
@@ -1403,7 +1403,7 @@ SshPane *MainWindow::createSshPane(const QString &id, bool split, bool connectNo
     if (!profile) return nullptr;
     if (!connectNow) profile->ssh.environment = connectionController_->sshEnvironment(*profile);
     if (connectNow && profile->ssh.runStartupCommand && !profile->ssh.startupCommand.trimmed().isEmpty() &&
-        profile->ssh.environment == navidog::SshEnvironment::Production) {
+        profile->ssh.environment == quesail::SshEnvironment::Production) {
         QMessageBox confirm(QMessageBox::Warning, "生产环境登录命令",
             QString("在 %1@%2:%3 执行以下登录命令？\n\n%4")
                 .arg(profile->ssh.user, profile->ssh.host).arg(profile->ssh.port).arg(profile->ssh.startupCommand),
@@ -1466,7 +1466,7 @@ SshPane *MainWindow::createSshPane(const QString &id, bool split, bool connectNo
 }
 
 QString MainWindow::chooseSshConnection(const QString &current) {
-    using namespace navidog::ui;
+    using namespace quesail::ui;
     const auto favoritesKey = sshSettingsPrefix(dataDirectory_) + "/favorites";
     QSettings settings;
     auto favorites = settings.value(favoritesKey).toStringList();
@@ -1508,9 +1508,9 @@ QString MainWindow::chooseSshConnection(const QString &current) {
     auto rebuild = [&](const QString &preferred) {
         QHash<QString, QString> groups;
         for (const auto &group : navigation_->connectionGroups()) groups.insert(group.id, group.name);
-        QVector<const navidog::ConnectionProfile*> entries;
+        QVector<const quesail::ConnectionProfile*> entries;
         for (const auto &profile : std::as_const(profiles_))
-            if (profile.driver == navidog::DatabaseKind::Ssh) entries.append(&profile);
+            if (profile.driver == quesail::DatabaseKind::Ssh) entries.append(&profile);
         auto rank = [&](const QString &id) {
             if (favorites.contains(id)) return 0;
             const auto index = recent.indexOf(id);
@@ -1525,7 +1525,7 @@ QString MainWindow::chooseSshConnection(const QString &current) {
         QTreeWidgetItem *preferredItem = nullptr;
         for (const auto *profile : entries) {
             const auto group = groups.value(profile->groupId);
-            const auto environment = navidog::sshEnvironmentLabel(connectionController_->sshEnvironment(*profile));
+            const auto environment = quesail::sshEnvironmentLabel(connectionController_->sshEnvironment(*profile));
             const auto host = QString("%1@%2:%3").arg(profile->ssh.user, profile->ssh.host).arg(profile->ssh.port);
             const auto label = QStringList{profile->name, host, group, environment}.join(' ');
             if (!std::all_of(tokens.cbegin(), tokens.cend(), [&](const auto &word) { return label.contains(word, Qt::CaseInsensitive); })) continue;
@@ -1568,7 +1568,7 @@ QString MainWindow::chooseSshConnection(const QString &current) {
 void MainWindow::editConnection() {
     auto *item = navigation_->currentItem();
     if (!item ||
-        item->data(0, Qt::UserRole + 2).value<navidog::CatalogNode>().kind !=
+        item->data(0, Qt::UserRole + 2).value<quesail::CatalogNode>().kind !=
             "connection")
         return;
     connectionController_->edit(item->data(0, Qt::UserRole).toString());
@@ -1599,7 +1599,7 @@ void MainWindow::handleConnectionSaved(const QString &id, bool edited, bool endp
     if (profile == profiles_.cend())
         return;
     const auto name = profile->name;
-    if (profile->driver == navidog::DatabaseKind::Ssh) {
+    if (profile->driver == quesail::DatabaseKind::Ssh) {
         if (endpointChanged)
             for (auto *pane : sshPanes())
                 if (pane->usesProfile(id)) pane->disconnectSession();
@@ -1651,29 +1651,29 @@ void MainWindow::handleConnectionSaved(const QString &id, bool edited, bool endp
     navigation_->selectItem(navigation_->connectionItem(id), true);
 }
 void MainWindow::namespaceDialog(QTreeWidgetItem *item,
-                                 navidog::NamespaceKind kind) {
+                                 quesail::NamespaceKind kind) {
     if (!item || service_.busy())
         return;
     const auto node =
-        item->data(0, Qt::UserRole + 2).value<navidog::CatalogNode>();
+        item->data(0, Qt::UserRole + 2).value<quesail::CatalogNode>();
     const auto id = item->data(0, Qt::UserRole).toString();
     auto it = std::find_if(profiles_.begin(), profiles_.end(),
                            [&](const auto &p) { return p.id == id; });
     if (it == profiles_.end())
         return;
-    if (!navidog::supportsNamespace(it->driver, kind) || it->readOnly)
+    if (!quesail::supportsNamespace(it->driver, kind) || it->readOnly)
         return;
-    if (kind == navidog::NamespaceKind::Schema && node.kind != "database" &&
+    if (kind == quesail::NamespaceKind::Schema && node.kind != "database" &&
         node.kind != "schema" &&
-        !(node.kind == "connection" && (navidog::usesSchemaAtConnection(it->driver) ||
-          it->driver == navidog::DatabaseKind::DuckDb || navidog::isInterSystems(it->driver) || navidog::isSpanner(it->driver))))
+        !(node.kind == "connection" && (quesail::usesSchemaAtConnection(it->driver) ||
+          it->driver == quesail::DatabaseKind::DuckDb || quesail::isInterSystems(it->driver) || quesail::isSpanner(it->driver))))
         return;
     if (!promptPassword(*it))
         return;
     auto target = *it;
-    if (kind == navidog::NamespaceKind::Schema &&
-        target.driver != navidog::DatabaseKind::Oracle && target.driver != navidog::DatabaseKind::DuckDb &&
-        !navidog::isSpanner(target.driver) && !node.database.isEmpty())
+    if (kind == quesail::NamespaceKind::Schema &&
+        target.driver != quesail::DatabaseKind::Oracle && target.driver != quesail::DatabaseKind::DuckDb &&
+        !quesail::isSpanner(target.driver) && !node.database.isEmpty())
         target.database = node.database;
     NamespaceDialog dialog(target, kind, service_, this);
     const bool accepted = dialog.exec() == QDialog::Accepted;
@@ -1681,9 +1681,9 @@ void MainWindow::namespaceDialog(QTreeWidgetItem *item,
     if (!accepted && !dialog.partialResult())
         return;
     const auto draft = dialog.draft();
-    const bool firebird = target.driver == navidog::DatabaseKind::Firebird;
-    if (target.driver == navidog::DatabaseKind::SQLite || firebird) {
-        auto created = firebird ? target : navidog::ConnectionProfile{};
+    const bool firebird = target.driver == quesail::DatabaseKind::Firebird;
+    if (target.driver == quesail::DatabaseKind::SQLite || firebird) {
+        auto created = firebird ? target : quesail::ConnectionProfile{};
         created.id = QUuid::createUuid().toString(QUuid::Id128);
         created.database = firebird ? draft.name.trimmed() : draft.filePath;
         created.name = firebird ? created.database.section(QRegularExpression("[/\\\\]"), -1)
@@ -1694,8 +1694,8 @@ void MainWindow::namespaceDialog(QTreeWidgetItem *item,
             created.advanced.autoConnect = false;
             created.savePassword = false;
             created.ssh.savePassword = false;
-            if (created.credentialSource != navidog::CredentialSource::Passwordless)
-                created.credentialSource = navidog::CredentialSource::Prompt;
+            if (created.credentialSource != quesail::CredentialSource::Passwordless)
+                created.credentialSource = quesail::CredentialSource::Prompt;
         }
         const auto base = created.name;
         int suffix = 2;
@@ -1720,9 +1720,9 @@ void MainWindow::namespaceDialog(QTreeWidgetItem *item,
         navigation_->selectItem(navigation_->connectionItem(created.id), true);
     } else {
         auto *targetItem =
-            kind == navidog::NamespaceKind::Database ||
-                    navidog::usesSchemaAtConnection(target.driver) ||
-                    target.driver == navidog::DatabaseKind::DuckDb
+            kind == quesail::NamespaceKind::Database ||
+                    quesail::usesSchemaAtConnection(target.driver) ||
+                    target.driver == quesail::DatabaseKind::DuckDb
                 ? navigation_->connectionItem(id)
                 : navigation_->findCatalogItem(id, [&](const auto &node) {
                       return node.kind == "database" &&
@@ -1736,9 +1736,9 @@ void MainWindow::namespaceDialog(QTreeWidgetItem *item,
     status_->setText(
         dialog.partialResult()
             ? QString("用户已创建，后续授权未完成：") + draft.name
-            : (navidog::isCqlFamily(target.driver) ? "键空间"
-               : target.driver == navidog::DatabaseKind::Oracle ? "用户 / Schema"
-               : kind == navidog::NamespaceKind::Schema       ? "Schema"
+            : (quesail::isCqlFamily(target.driver) ? "键空间"
+               : target.driver == quesail::DatabaseKind::Oracle ? "用户 / Schema"
+               : kind == quesail::NamespaceKind::Schema       ? "Schema"
                                                               : "数据库") +
                   QString("已创建：") + draft.name);
 }
@@ -1746,7 +1746,7 @@ void MainWindow::dropNamespaceDialog(QTreeWidgetItem *item, bool cascade) {
     if (!item || service_.busy() || namespaceDeletion_)
         return;
     const auto node =
-        item->data(0, Qt::UserRole + 2).value<navidog::CatalogNode>();
+        item->data(0, Qt::UserRole + 2).value<quesail::CatalogNode>();
     if (node.kind != "database" && node.kind != "schema")
         return;
     const auto id = item->data(0, Qt::UserRole).toString();
@@ -1755,18 +1755,18 @@ void MainWindow::dropNamespaceDialog(QTreeWidgetItem *item, bool cascade) {
     if (saved == profiles_.end() || saved->readOnly)
         return;
     const bool database = node.kind == "database";
-    const auto kind = database ? navidog::NamespaceKind::Database
-                               : navidog::NamespaceKind::Schema;
-    if (!navidog::supportsNamespaceDrop(saved->driver, kind))
+    const auto kind = database ? quesail::NamespaceKind::Database
+                               : quesail::NamespaceKind::Schema;
+    if (!quesail::supportsNamespaceDrop(saved->driver, kind))
         return;
     const auto name = database ? node.database : node.schema;
     auto profile = *saved;
-    if (!database && profile.driver != navidog::DatabaseKind::Oracle &&
-        profile.driver != navidog::DatabaseKind::DuckDb && !node.database.isEmpty())
+    if (!database && profile.driver != quesail::DatabaseKind::Oracle &&
+        profile.driver != quesail::DatabaseKind::DuckDb && !node.database.isEmpty())
         profile.database = node.database;
     QString sql;
     try {
-        sql = navidog::dropNamespaceSql(profile, kind, name, cascade);
+        sql = quesail::dropNamespaceSql(profile, kind, name, cascade);
     } catch (const std::exception &e) {
         showError("无法生成删除语句", QString::fromUtf8(e.what()));
         return;
@@ -1779,8 +1779,8 @@ void MainWindow::dropNamespaceDialog(QTreeWidgetItem *item, bool cascade) {
         if (current == profiles_.end() || current->driver != driver || !promptPassword(*current))
             return false;
         auto target = *current;
-        if (!database && target.driver != navidog::DatabaseKind::Oracle &&
-            target.driver != navidog::DatabaseKind::DuckDb && !node.database.isEmpty())
+        if (!database && target.driver != quesail::DatabaseKind::Oracle &&
+            target.driver != quesail::DatabaseKind::DuckDb && !node.database.isEmpty())
             target.database = node.database;
         namespaceDeletion_ = NamespaceDeletion{target, kind, name, QUuid::createUuid().toString(),
                                                false, cascade, node.key, &dialog};
@@ -1803,22 +1803,22 @@ void MainWindow::startPendingNamespaceDrop() {
 }
 bool MainWindow::saveTableSettings(const QJsonObject &settings) {
     if (!tableSettingsWritable_) {
-        navidog::ui::MessageDialog::warning(
+        quesail::ui::MessageDialog::warning(
             this, "设置未保存",
             "原表视图设置文件无法读取；请先修复该文件，程序未覆盖它。");
         return false;
     }
     auto bytes = QJsonDocument(settings).toJson();
     if (bytes.size() > 4 * 1024 * 1024) {
-        navidog::ui::MessageDialog::warning(this, "设置未保存", "表视图设置超过上限");
+        quesail::ui::MessageDialog::warning(this, "设置未保存", "表视图设置超过上限");
         return false;
     }
     try {
-        navidog::LocalStore db(navidog::localStorePath(dataDirectory_));
+        quesail::LocalStore db(quesail::localStorePath(dataDirectory_));
         db.putDocument("table-views", bytes);
         return true;
     } catch (const std::exception &e) {
-        navidog::ui::MessageDialog::warning(this, "设置未保存", QString::fromUtf8(e.what()));
+        quesail::ui::MessageDialog::warning(this, "设置未保存", QString::fromUtf8(e.what()));
         return false;
     }
 }
@@ -1827,10 +1827,10 @@ void MainWindow::saveTableView(QTreeWidgetItem *item) {
         return;
     const auto id = item->data(0, Qt::UserRole).toString();
     const auto node =
-        item->data(0, Qt::UserRole + 2).value<navidog::CatalogNode>();
+        item->data(0, Qt::UserRole + 2).value<quesail::CatalogNode>();
     auto *pane = dynamic_cast<DataPane *>(tabs_->currentWidget());
     if (!pane || !pane->isLoaded() || !pane->matchesTable(id, node)) {
-        navidog::ui::MessageDialog::information(this, "保存配置",
+        quesail::ui::MessageDialog::information(this, "保存配置",
                                  "请先打开该表的数据页并应用筛选 / 排序。");
         return;
     }
@@ -1847,7 +1847,7 @@ void MainWindow::saveTableView(QTreeWidgetItem *item) {
     auto views = all[node.object].toArray();
     for (auto view : views)
         if (view.toObject()["name"].toString() == name) {
-            navidog::ui::MessageDialog::information(this, "名称重复", "请使用新的配置名称。");
+            quesail::ui::MessageDialog::information(this, "名称重复", "请使用新的配置名称。");
             return;
         }
     auto view = pane->viewSettings();
@@ -1864,7 +1864,7 @@ void MainWindow::openTableView(QTreeWidgetItem *item, const QJsonObject &view) {
         return;
     const auto id = item->data(0, Qt::UserRole).toString();
     const auto n =
-        item->data(0, Qt::UserRole + 2).value<navidog::CatalogNode>();
+        item->data(0, Qt::UserRole + 2).value<quesail::CatalogNode>();
     for (auto p : profiles_)
         if (p.id == id) {
             createDataPane(p, n)->openSavedView(view);
@@ -1872,61 +1872,61 @@ void MainWindow::openTableView(QTreeWidgetItem *item, const QJsonObject &view) {
         }
 }
 void MainWindow::tableTaskDialog(QTreeWidgetItem *item,
-                                 navidog::TableAction action,
+                                 quesail::TableAction action,
                                  const QString &option, bool withData, bool cascade) {
     if (item)
         tableTaskDialog(item->data(0, Qt::UserRole).toString(),
-                        item->data(0, Qt::UserRole + 2).value<navidog::CatalogNode>(),
+                        item->data(0, Qt::UserRole + 2).value<quesail::CatalogNode>(),
                         action, option, withData, cascade);
 }
-void MainWindow::tableTaskDialog(const QString &id, navidog::CatalogNode node,
-                                 navidog::TableAction action,
+void MainWindow::tableTaskDialog(const QString &id, quesail::CatalogNode node,
+                                 quesail::TableAction action,
                                  const QString &option, bool withData, bool cascade) {
     if (service_.busy())
         return;
     auto profile = std::find_if(profiles_.begin(), profiles_.end(),
                                 [&](const auto &p) { return p.id == id; });
     if (profile == profiles_.end() ||
-        !navidog::supportsTableAction(profile->driver, action) ||
-        (profile->readOnly && navidog::tableActionWrites(action)))
+        !quesail::supportsTableAction(profile->driver, action) ||
+        (profile->readOnly && quesail::tableActionWrites(action)))
         return;
-    if (navidog::tableActionWrites(action))
+    if (quesail::tableActionWrites(action))
         for (int i = 0; i < tabs_->count(); ++i) {
             if (auto *pane = dynamic_cast<DataPane *>(tabs_->widget(i));
                 pane && pane->matchesTable(id, node, node.object.isEmpty()) &&
                 pane->dirty()) {
-                navidog::ui::MessageDialog::information(this, "未提交编辑",
+                quesail::ui::MessageDialog::information(this, "未提交编辑",
                                          "请先处理该表的数据草稿。");
                 return;
             }
             if (auto *pane = dynamic_cast<TablePane *>(tabs_->widget(i));
                 pane && pane->matchesTable(id, node, node.object.isEmpty()) &&
                 pane->dirty()) {
-                navidog::ui::MessageDialog::information(this, "未保存结构",
+                quesail::ui::MessageDialog::information(this, "未保存结构",
                                          "请先处理该表的结构草稿。");
                 return;
             }
         }
     if (!promptPassword(*profile))
         return;
-    auto target = navidog::scopeDatabase(*profile, node);
-    navidog::TableTask task;
+    auto target = quesail::scopeDatabase(*profile, node);
+    quesail::TableTask task;
     task.node = node;
     task.action = action;
     task.option = option;
     task.withData = withData;
     task.cascade = cascade;
-    if (action == navidog::TableAction::GenerateData)
+    if (action == quesail::TableAction::GenerateData)
         task.maxRows = 100;
-    if (navidog::tableActionRunsInBackground(action)) {
-        auto* dialog = new TableTaskDialog(target, task, service_, this, navidog::localStorePath(dataDirectory_));
+    if (quesail::tableActionRunsInBackground(action)) {
+        auto* dialog = new TableTaskDialog(target, task, service_, this, quesail::localStorePath(dataDirectory_));
         connect(dialog, &QDialog::finished, dialog, &QObject::deleteLater);
         connect(dialog, &TableTaskDialog::backgroundStarted, this, [this, dialog](const QString& job) {
             taskCenter_->rememberDialog(job, *dialog);
         });
         connect(dialog, &TableTaskDialog::backgroundCompleted, this,
-                [this, id](const navidog::TableTask& request, const navidog::TableTaskResult& outcome) {
-            if (!outcome.applied || !navidog::tableActionWrites(request.action)) return;
+                [this, id](const quesail::TableTask& request, const quesail::TableTaskResult& outcome) {
+            if (!outcome.applied || !quesail::tableActionWrites(request.action)) return;
             for (int i = 0; i < tabs_->count(); ++i)
                 if (auto* pane = dynamic_cast<DataPane*>(tabs_->widget(i));
                     pane && pane->matchesTable(id, request.node))
@@ -1942,16 +1942,16 @@ void MainWindow::tableTaskDialog(const QString &id, navidog::CatalogNode node,
         return;
     task = dialog.task();
     node = task.node;
-    using T = navidog::TableAction;
+    using T = quesail::TableAction;
     if (action == T::ReverseModel || action == T::BuildBI) {
         auto *report = new TableReportDialog(task, dialog.outcome(), this,
-            navidog::ui::exportContext(target, task.node.database, task.node.schema));
+            quesail::ui::exportContext(target, task.node.database, task.node.schema));
         report->show();
     }
     if (action == T::Rename || action == T::Drop)
         navigation_->updateTableSettingsForObjectChange(
             id, node, action == T::Rename ? task.targetName : QString{});
-    if (navidog::tableActionWrites(action)) {
+    if (quesail::tableActionWrites(action)) {
         for (int i = tabs_->count() - 1; i >= 0; --i) {
             auto *data = dynamic_cast<DataPane *>(tabs_->widget(i));
             auto *table = dynamic_cast<TablePane *>(tabs_->widget(i));
@@ -1986,9 +1986,9 @@ void MainWindow::pasteTable(QTreeWidgetItem *item) {
     if (!mime)
         return;
     auto ref =
-        QJsonDocument::fromJson(mime->data("application/x-navidog-table"))
+        QJsonDocument::fromJson(mime->data("application/x-quesail-table"))
             .object();
-    auto target = item->data(0, Qt::UserRole + 2).value<navidog::CatalogNode>();
+    auto target = item->data(0, Qt::UserRole + 2).value<quesail::CatalogNode>();
     const auto id = item->data(0, Qt::UserRole).toString();
     if (ref["profile"].toString() != id ||
         ref["database"].toString() != target.database ||
@@ -1997,7 +1997,7 @@ void MainWindow::pasteTable(QTreeWidgetItem *item) {
     auto source = target;
     source.kind = "table";
     source.name = source.object = ref["table"].toString();
-    tableTaskDialog(id, std::move(source), navidog::TableAction::CopyData);
+    tableTaskDialog(id, std::move(source), quesail::TableAction::CopyData);
 }
 void MainWindow::removeConnection() {
     if (service_.busy()) {
@@ -2006,7 +2006,7 @@ void MainWindow::removeConnection() {
     }
     auto *item = navigation_->currentItem();
     if (!item || NavigationPane::isConnectionGroup(item) ||
-        item->data(0, Qt::UserRole + 2).value<navidog::CatalogNode>().kind !=
+        item->data(0, Qt::UserRole + 2).value<quesail::CatalogNode>().kind !=
             "connection")
         return;
     const auto id = item->data(0, Qt::UserRole).toString();
@@ -2015,7 +2015,7 @@ void MainWindow::removeConnection() {
         return;
     }
     if (hasConnectionDrafts(id)) {
-        navidog::ui::MessageDialog::information(this, "删除连接",
+        quesail::ui::MessageDialog::information(this, "删除连接",
                                  "请先处理此连接下的未提交事务和编辑草稿。");
         return;
     }
@@ -2024,7 +2024,7 @@ void MainWindow::removeConnection() {
         if (auto *pane = dynamic_cast<WorkspacePane *>(tabs_->widget(i));
             pane && pane->profileId == id)
             ++tabCount;
-    if (navidog::ui::MessageDialog::question(
+    if (quesail::ui::MessageDialog::question(
             this, "删除连接",
             QString(
                 "删除连接“%"
@@ -2042,7 +2042,7 @@ void MainWindow::removeConnection() {
     try {
         store_.save(updated);
     } catch (const std::exception &e) {
-        navidog::ui::MessageDialog::warning(this, "无法保存", QString::fromUtf8(e.what()));
+        quesail::ui::MessageDialog::warning(this, "无法保存", QString::fromUtf8(e.what()));
         return;
     }
     navigation_->setSshConnected(id, false);
@@ -2074,7 +2074,7 @@ void MainWindow::formatWorkspaceEditor(SourcePane *source) {
     auto *workspace = source ? sourceWorkspace(source) : dynamic_cast<WorkspacePane *>(tabs_->currentWidget());
     if (!workspace || workspace->property("closingWorkspace").toBool() ||
         (!source && !snippet &&
-         (!query || query->kind != navidog::WorkspaceTabKind::Query)))
+         (!query || query->kind != quesail::WorkspaceTabKind::Query)))
         return;
     auto *editor = snippet ? snippet->sqlEditor() : source ? source->editor : query->editor;
     if (query && !query->allowSqlAction())
@@ -2086,17 +2086,17 @@ void MainWindow::formatWorkspaceEditor(SourcePane *source) {
     auto p = std::find_if(profiles_.begin(), profiles_.end(),
                           [&](const auto &p) { return p.id == id; });
     const auto driver = snippet ? editor->databaseKind()
-        : p == profiles_.end() ? navidog::DatabaseKind::SQLite : p->driver;
-    const auto dialect = navidog::compilerDialectFor(driver)
-            .value_or(navidog::sql::compiler::Dialect::SQLite);
-    if (p != profiles_.end() && navidog::isCommandDatabase(p->driver))
+        : p == profiles_.end() ? quesail::DatabaseKind::SQLite : p->driver;
+    const auto dialect = quesail::compilerDialectFor(driver)
+            .value_or(quesail::sql::compiler::Dialect::SQLite);
+    if (p != profiles_.end() && quesail::isCommandDatabase(p->driver))
         return;
     const auto db = query ? query->sessionDatabase : workspace->database,
                schema = query ? query->schema : source ? source->node.schema : QString{};
     QPointer<MainWindow> self(this);
     QPointer<WorkspacePane> guarded(source ? source : workspace);
     formatEditorAsync(
-        editor, dialect, navidog::localStorePath(dataDirectory_), {},
+        editor, dialect, quesail::localStorePath(dataDirectory_), {},
         [guarded, id, db, schema] {
             if (!guarded || guarded->property("closingWorkspace").toBool() ||
                 guarded->profileId != id)
@@ -2137,16 +2137,16 @@ void MainWindow::showSettings(int category) {
             return workspace && p.id == workspace->profileId;
         });
     const auto dialect =
-        navidog::compilerDialectFor(p == profiles_.end() ? navidog::DatabaseKind::SQLite : p->driver)
-            .value_or(navidog::sql::compiler::Dialect::SQLite);
+        quesail::compilerDialectFor(p == profiles_.end() ? quesail::DatabaseKind::SQLite : p->driver)
+            .value_or(quesail::sql::compiler::Dialect::SQLite);
     const auto *settingsEditor = source ? source->editor : pane ? pane->editor : nullptr;
     const auto sample = settingsEditor && !settingsEditor->largeDocument()
         ? settingsEditor->toPlainText() : QString{};
-    if (editApplicationSettings(this, navidog::localStorePath(dataDirectory_),
+    if (editApplicationSettings(this, quesail::localStorePath(dataDirectory_),
                                 dialect, sample, category)) {
         const auto showedSystemObjects = preferences_.objectNavigation.showSystemObjects;
         preferences_ =
-            loadApplicationSettings(navidog::localStorePath(dataDirectory_));
+            loadApplicationSettings(quesail::localStorePath(dataDirectory_));
         tabs_->applyPreferences(preferences_.workspaceTabs);
         navigation_->setObjectNavigationSettings(preferences_.objectNavigation);
         if (showedSystemObjects != preferences_.objectNavigation.showSystemObjects) {
@@ -2157,7 +2157,7 @@ void MainWindow::showSettings(int category) {
         }
         connectionController_->setSshDefaults(preferences_.sshDefaults);
         for (auto *ssh : sshPanes()) ssh->setCursorAppearance(preferences_.sshCursorStyle, preferences_.sshCursorBlink);
-        navidog::ui::setExportDirectory(*this, preferences_.exportDirectory);
+        quesail::ui::setExportDirectory(*this, preferences_.exportDirectory);
         applyEditorSettings();
         metadata_->setAutoRefreshEnabled(preferences_.autoMetadata);
         status_->setText("设置已保存。");
@@ -2168,9 +2168,9 @@ void MainWindow::exportCurrent() {
         pane->exportData();
         return;
     }
-    navidog::QueryResult result;
-    navidog::ui::ExportContext context;
-    auto kind = navidog::DatabaseKind::SQLite;
+    quesail::QueryResult result;
+    quesail::ui::ExportContext context;
+    auto kind = quesail::DatabaseKind::SQLite;
     if (auto *pane = currentPane()) {
         if (pane->hasQueryPreview()) {
             status_->setText("请等待查询完成后再导出");
@@ -2188,7 +2188,7 @@ void MainWindow::exportCurrent() {
         return;
     }
     try {
-        const auto path = navidog::ui::exportCachedResult(
+        const auto path = quesail::ui::exportCachedResult(
             this, result, context, "查询结果", kind, "exported_result");
         if (!path.isEmpty())
             status_->setText("已提交导出任务：" + path);
@@ -2202,23 +2202,23 @@ bool MainWindow::saveWorkspace() {
         store_.saveWorkspace({profiles_, navigation_->connectionGroups()});
         return true;
     } catch (const std::exception &e) {
-        navidog::ui::MessageDialog::warning(this, "无法保存", QString::fromUtf8(e.what()));
+        quesail::ui::MessageDialog::warning(this, "无法保存", QString::fromUtf8(e.what()));
         return false;
     }
 }
 void MainWindow::closeDatabase(QTreeWidgetItem *item) {
     if (!item || service_.busy())
         return;
-    auto n = item->data(0, Qt::UserRole + 2).value<navidog::CatalogNode>();
+    auto n = item->data(0, Qt::UserRole + 2).value<quesail::CatalogNode>();
     if (n.kind != "database" && n.kind != "schema")
         return;
     const auto id = item->data(0, Qt::UserRole).toString();
     auto actualDatabase = n.database;
     for (const auto &profile : profiles_)
-        if (profile.id == id && profile.driver == navidog::DatabaseKind::SQLite)
+        if (profile.id == id && profile.driver == quesail::DatabaseKind::SQLite)
             actualDatabase = profile.database;
     if (n.kind == "database" && querySessions_->hasActiveTransaction(id, &actualDatabase) &&
-        navidog::ui::MessageDialog::question(
+        quesail::ui::MessageDialog::question(
             this, "关闭数据库",
             "该数据库的查询标签仍有未提交事务，关闭后将回滚。继续？",
             QMessageBox::Yes | QMessageBox::Cancel,
@@ -2234,8 +2234,8 @@ void MainWindow::closeDatabase(QTreeWidgetItem *item) {
 void MainWindow::updateNodeActions() {
     auto *item = navigation_->currentItem();
     const auto node =
-        item ? item->data(0, Qt::UserRole + 2).value<navidog::CatalogNode>()
-             : navidog::CatalogNode{};
+        item ? item->data(0, Qt::UserRole + 2).value<quesail::CatalogNode>()
+             : quesail::CatalogNode{};
     const bool group = NavigationPane::isConnectionGroup(item);
     const bool connection = item && !group && node.kind == "connection" &&
                             !item->data(0, Qt::UserRole).toString().isEmpty();
@@ -2247,7 +2247,7 @@ void MainWindow::updateNodeActions() {
         std::find_if(profiles_.cbegin(), profiles_.cend(), [&](const auto &p) {
             return item && p.id == item->data(0, Qt::UserRole).toString();
         });
-    const bool ssh = p != profiles_.cend() && p->driver == navidog::DatabaseKind::Ssh;
+    const bool ssh = p != profiles_.cend() && p->driver == quesail::DatabaseKind::Ssh;
     quickEntries_->setNewConnectionEnabled(idle);
     removeConnectionButton_->setEnabled(
         idle && connection &&
@@ -2280,7 +2280,7 @@ void MainWindow::updateNodeActions() {
                  node.kind == "tableGroup" || node.kind == "table" ||
                  node.kind == "database");
     const bool writable = idle && p != profiles_.cend() && !p->readOnly &&
-                          (!navidog::usesExtendedCatalog(p->driver) || navidog::hasExtendedTableDesigner(p->driver));
+                          (!quesail::usesExtendedCatalog(p->driver) || quesail::hasExtendedTableDesigner(p->driver));
     if (newTableAction_)
         newTableAction_->setEnabled(create && writable);
     if (alterTableAction_)
@@ -2292,7 +2292,7 @@ void MainWindow::updateWorkspaceActions() {
     auto *active = tabs_->currentWidget();
     auto *query = currentPane();
     const bool editableQuery =
-        query && query->kind == navidog::WorkspaceTabKind::Query &&
+        query && query->kind == quesail::WorkspaceTabKind::Query &&
         !query->property("closingWorkspace").toBool();
     const bool canRun = query && query->canRun(service_.operationBusy());
     const bool source = activeSourceEditor(active) != nullptr;
@@ -2327,19 +2327,19 @@ SqlEditor *MainWindow::snippetActionEditor() const {
     auto *query = qobject_cast<QueryPane *>(workspace);
     auto *snippet = qobject_cast<QuerySnippetPane *>(workspace);
     auto *editor = snippet ? snippet->sqlEditor()
-        : query && query->kind == navidog::WorkspaceTabKind::Query ? query->editor : nullptr;
-    return editor && navidog::isMySqlFamily(editor->databaseKind()) && !editor->isReadOnly() ? editor : nullptr;
+        : query && query->kind == quesail::WorkspaceTabKind::Query ? query->editor : nullptr;
+    return editor && quesail::isMySqlFamily(editor->databaseKind()) && !editor->isReadOnly() ? editor : nullptr;
 }
 void MainWindow::updateServerInfo(const QString &id, const QString &raw,
-                                  navidog::DatabaseVersion detected) {
+                                  quesail::DatabaseVersion detected) {
     if (raw.isEmpty())
         return;
     for (auto &p : profiles_)
         if (p.id == id) {
             if (p.serverVersion != raw || p.detectedVersion != detected) {
                 const bool languageChanged =
-                    navidog::compilerServerVersions(p.driver, p.version, p.detectedVersion, p.serverVersion) !=
-                    navidog::compilerServerVersions(p.driver, p.version, detected, raw);
+                    quesail::compilerServerVersions(p.driver, p.version, p.detectedVersion, p.serverVersion) !=
+                    quesail::compilerServerVersions(p.driver, p.version, detected, raw);
                 p.serverVersion = raw;
                 p.detectedVersion = detected;
                 try {
@@ -2356,7 +2356,7 @@ void MainWindow::updateServerInfo(const QString &id, const QString &raw,
                         if (auto *pane = qobject_cast<QueryPane *>(workspace))
                             pane->updateEditorContext(p);
                         else if (auto *snippet = qobject_cast<QuerySnippetPane *>(workspace);
-                                 snippet && navidog::isMySqlFamily(p.driver))
+                                 snippet && quesail::isMySqlFamily(p.driver))
                             snippet->sqlEditor()->setDatabaseContext(p, snippet->database);
                     }
                 }
@@ -2404,7 +2404,7 @@ void MainWindow::editFocused(int operation) {
                             ? Qt::UserRole
                             : Qt::DisplayRole;
                     auto text =
-                        navidog::ui::resultSelectionText(grid, false, role);
+                        quesail::ui::resultSelectionText(grid, false, role);
                     if (!text.isNull())
                         QApplication::clipboard()->setText(text);
                 } catch (const std::exception &e) {
@@ -2415,8 +2415,8 @@ void MainWindow::editFocused(int operation) {
     }
 }
 void MainWindow::setupMenus() {
-    using Icon = navidog::ui::QuickActionIcon;
-    using navidog::ui::addIconAction;
+    using Icon = quesail::ui::QuickActionIcon;
+    using quesail::ui::addIconAction;
     auto *file = menuBar()->addMenu("文件");
     newConnectionAction_ =
         addIconAction(*file, Icon::Connection, "新建连接", this, &MainWindow::addConnection);
@@ -2706,7 +2706,7 @@ void MainWindow::closeEvent(QCloseEvent *event) {
     for (int i = 0; i < tabs_->count(); ++i)
         activeTransaction |= databaseConsoleHasTransaction(tabs_->widget(i));
     if (activeTransaction &&
-        navidog::ui::MessageDialog::question(
+        quesail::ui::MessageDialog::question(
             this, "未提交事务",
             "退出会关闭查询会话，未提交事务将回滚。仍要退出？",
             QMessageBox::Yes | QMessageBox::Cancel,
@@ -2720,7 +2720,7 @@ void MainWindow::closeEvent(QCloseEvent *event) {
             pane && pane->dirty())
             dirty = true;
     if (dirty &&
-        navidog::ui::MessageDialog::question(this, "未提交数据",
+        quesail::ui::MessageDialog::question(this, "未提交数据",
                               "数据页仍有未提交修改。丢弃这些修改并退出？",
                               QMessageBox::Discard | QMessageBox::Cancel,
                               QMessageBox::Cancel) != QMessageBox::Discard) {
@@ -2813,12 +2813,12 @@ void MainWindow::restoreSession() {
             snippets_->restorePane(q);
             continue;
         } else if (kind == "driverManager") {
-            openDriverManager(navidog::DatabaseKind::Unknown, {}, q["section"].toInt(-1));
+            openDriverManager(quesail::DatabaseKind::Unknown, {}, q["section"].toInt(-1));
         } else if (kind == "queryLibrary") {
             openQueryLibrary(id, q["database"].toString(),
                              q["schema"].toString(), q["group"].toString());
         } else if (kind == "databaseSearch" || kind == "databaseConsole") {
-            navidog::CatalogNode scope;
+            quesail::CatalogNode scope;
             scope.database = q["database"].toString();
             scope.schema = q["schema"].toString();
             scope.kind = scope.schema.isEmpty() ? "database" : "schema";
@@ -2837,7 +2837,7 @@ void MainWindow::restoreSession() {
         } else if (kind == "objects") {
             auto p = *std::find_if(profiles_.begin(), profiles_.end(),
                                    [&](const auto &p) { return p.id == id; });
-            navidog::CatalogNode folder;
+            quesail::CatalogNode folder;
             folder.kind = q["folderKind"].toString();
             folder.name = q["folderName"].toString();
             folder.database = q["database"].toString();
@@ -2848,7 +2848,7 @@ void MainWindow::restoreSession() {
         } else if (kind == "data") {
             auto p = *std::find_if(profiles_.begin(), profiles_.end(),
                                    [&](auto p) { return p.id == id; });
-            navidog::CatalogNode n;
+            quesail::CatalogNode n;
             n.kind = q["nodeKind"].toString("table");
             n.object = n.name = q["object"].toString();
             n.database = q["database"].toString();
@@ -2861,7 +2861,7 @@ void MainWindow::restoreSession() {
         } else if (kind == "createTable" || kind == "alterTable") {
             auto p = *std::find_if(profiles_.begin(), profiles_.end(),
                                    [&](auto p) { return p.id == id; });
-            navidog::CatalogNode n;
+            quesail::CatalogNode n;
             n.kind = "table";
             n.name = n.object = q["object"].toString();
             n.database = q["database"].toString();
@@ -2874,10 +2874,10 @@ void MainWindow::restoreSession() {
                 !sql.contains('\n') && openRedisConsole(id, q["database"].toString(), sql))
                 continue;
             newQuery(sql, id, q["database"].toString(),
-                     kind == "preview" ? navidog::WorkspaceTabKind::Preview
+                     kind == "preview" ? quesail::WorkspaceTabKind::Preview
                      : kind == "definition"
-                         ? navidog::WorkspaceTabKind::Definition
-                         : navidog::WorkspaceTabKind::Query,
+                         ? quesail::WorkspaceTabKind::Definition
+                         : quesail::WorkspaceTabKind::Query,
                      q["schema"].toString(), true);
             auto *pane = currentPane();
             if (sql.isEmpty())
@@ -2918,7 +2918,7 @@ void MainWindow::openSqlFile() {
         if (auto *query = dynamic_cast<QueryPane *>(current))
             schema = query->schema;
     }
-    newQuery({}, id, database, navidog::WorkspaceTabKind::Query, schema, true);
+    newQuery({}, id, database, quesail::WorkspaceTabKind::Query, schema, true);
     currentPane()->openScriptFile(path);
 }
 void MainWindow::saveCurrentDocument(bool saveAs) {

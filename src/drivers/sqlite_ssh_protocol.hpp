@@ -9,8 +9,8 @@
 #include <limits>
 #include <stdexcept>
 
-namespace navidog::sqlite_worker {
-constexpr auto command = "navidog-sqlite-worker --stdio-v1";
+namespace quesail::sqlite_worker {
+constexpr auto command = "quesail-sqlite-worker --stdio-v1";
 constexpr int maxRequestBytes = 4 * 1024 * 1024;
 constexpr int maxReplyBytes = 16 * 1024 * 1024;
 constexpr int maxResultBytes = 6 * 1024 * 1024;

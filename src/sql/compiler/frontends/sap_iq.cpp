@@ -1,7 +1,7 @@
 #include "frontends.hpp"
 #include <charconv>
 
-namespace navidog::sql::compiler {
+namespace quesail::sql::compiler {
 
 void SapIqParser::queryTail(SelectStatement &query) {
   SqlAnywhereParser::queryTail(query);
@@ -161,4 +161,4 @@ TypeResolution resolveSapIqType(const BasicTypeSpec<std::vector<std::string>> &s
   return result;
 }
 
-} // namespace navidog::sql::compiler
+} // namespace quesail::sql::compiler

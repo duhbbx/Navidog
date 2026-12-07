@@ -15,7 +15,7 @@ public:
     void mark(const char* stage) { stages_.push_back({stage, clock_.nsecsElapsed()}); }
 
     QByteArray report() const {
-        QByteArray report = QString("Navidog %1 | %2\nstage\telapsed_ms\ttotal_ms\n")
+        QByteArray report = QString("Quesail %1 | %2\nstage\telapsed_ms\ttotal_ms\n")
             .arg(QCoreApplication::applicationVersion(), QDateTime::currentDateTimeUtc().toString(Qt::ISODateWithMs))
             .toUtf8();
         qint64 previous = 0;
@@ -34,7 +34,7 @@ public:
         const auto bytes = report();
         QSaveFile file(QDir(directory).filePath("startup.log"));
         if (!file.open(QIODevice::WriteOnly) || file.write(bytes) != bytes.size() || !file.commit()) {
-            qWarning().noquote() << "Navidog startup timing (startup.log unavailable):\n" << QString::fromUtf8(bytes);
+            qWarning().noquote() << "Quesail startup timing (startup.log unavailable):\n" << QString::fromUtf8(bytes);
             return;
         }
         writtenStages_ = stages_.size();

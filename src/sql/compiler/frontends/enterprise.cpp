@@ -1,6 +1,6 @@
 #include "frontends.hpp"
 
-namespace navidog::sql::compiler {
+namespace quesail::sql::compiler {
 
 void KylinParser::pagination(SelectStatement &query) {
   const bool limit = at("LIMIT");
@@ -188,4 +188,4 @@ void PhoenixParser::validateDialectStatement(const Statement &statement) {
     fail("Phoenix creates tables with a column definition list", DiagnosticCode::UnsupportedSyntax);
 }
 
-} // namespace navidog::sql::compiler
+} // namespace quesail::sql::compiler

@@ -103,7 +103,7 @@ SQL
 case function-select-into-file-does-not-return-rows routine-valid <<SQL
 CREATE FUNCTION write_amount() RETURNS INT DETERMINISTIC
 BEGIN
-  SELECT 1 INTO OUTFILE '/var/lib/mysql-files/navidog_example.txt';
+  SELECT 1 INTO OUTFILE '/var/lib/mysql-files/quesail_example.txt';
   RETURN 1;
 END;
 SQL

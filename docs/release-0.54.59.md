@@ -1,4 +1,4 @@
-# Navidog 0.54.59
+# Quesail 0.54.59
 
 ## Database-qualified object completion
 

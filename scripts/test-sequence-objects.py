@@ -33,52 +33,52 @@ def main():
                         help="Official openGauss JDBC JAR; required when testing openGauss")
     args = parser.parse_args()
     build = args.build_dir.resolve()
-    binary = build / "navidog-sequence-tests"
+    binary = build / "quesail-sequence-tests"
     if not binary.is_file():
-        parser.error("Build navidog-sequence-tests before running this script")
+        parser.error("Build quesail-sequence-tests before running this script")
     specs = {
-        "postgres": ("postgres:18", 5432, "NAVIDOG_SEQUENCE_PG_PORT",
-                     ["-e", "POSTGRES_HOST_AUTH_METHOD=trust", "-e", "POSTGRES_DB=navidog_sequences",
-                      "-e", "POSTGRES_USER=navidog_sequence_owner"], []),
-        "mariadb": ("mariadb:11.4", 3306, "NAVIDOG_SEQUENCE_MARIA_PORT",
+        "postgres": ("postgres:18", 5432, "QUESAIL_SEQUENCE_PG_PORT",
+                     ["-e", "POSTGRES_HOST_AUTH_METHOD=trust", "-e", "POSTGRES_DB=quesail_sequences",
+                      "-e", "POSTGRES_USER=quesail_sequence_owner"], []),
+        "mariadb": ("mariadb:11.4", 3306, "QUESAIL_SEQUENCE_MARIA_PORT",
                     ["-e", "MARIADB_ALLOW_EMPTY_ROOT_PASSWORD=1", "-e", "MARIADB_ROOT_HOST=%",
-                     "-e", "MARIADB_DATABASE=navidog_sequences"], []),
-        "tidb": ("pingcap/tidb:v8.5.7", 4000, "NAVIDOG_SEQUENCE_TIDB_PORT", [],
-                 ["--store=unistore", "--path=/tmp/navidog-sequences", "--host=0.0.0.0"]),
-        "cockroach": ("cockroachdb/cockroach:v25.2.3", 26257, "NAVIDOG_SEQUENCE_COCKROACH_PORT", [],
+                     "-e", "MARIADB_DATABASE=quesail_sequences"], []),
+        "tidb": ("pingcap/tidb:v8.5.7", 4000, "QUESAIL_SEQUENCE_TIDB_PORT", [],
+                 ["--store=unistore", "--path=/tmp/quesail-sequences", "--host=0.0.0.0"]),
+        "cockroach": ("cockroachdb/cockroach:v25.2.3", 26257, "QUESAIL_SEQUENCE_COCKROACH_PORT", [],
                       ["start-single-node", "--insecure", "--cache=128MiB", "--max-sql-memory=128MiB"]),
-        "databend": ("datafuselabs/databend:v1.2.925-patch-15", 8000, "NAVIDOG_SEQUENCE_DATABEND_PORT", [], []),
-        "firebird": ("firebirdsql/firebird:5.0.4", 3050, "NAVIDOG_SEQUENCE_FIREBIRD_PORT", [], []),
-        "firebird3": ("firebirdsql/firebird:3.0.13", 3050, "NAVIDOG_SEQUENCE_FIREBIRD3_PORT", [], []),
-        "oracle": ("gvenzl/oracle-free:slim-faststart", 1521, "NAVIDOG_SEQUENCE_ORACLE_PORT",
+        "databend": ("datafuselabs/databend:v1.2.925-patch-15", 8000, "QUESAIL_SEQUENCE_DATABEND_PORT", [], []),
+        "firebird": ("firebirdsql/firebird:5.0.4", 3050, "QUESAIL_SEQUENCE_FIREBIRD_PORT", [], []),
+        "firebird3": ("firebirdsql/firebird:3.0.13", 3050, "QUESAIL_SEQUENCE_FIREBIRD3_PORT", [], []),
+        "oracle": ("gvenzl/oracle-free:slim-faststart", 1521, "QUESAIL_SEQUENCE_ORACLE_PORT",
                    ["--shm-size=1g", "--memory=4g"], []),
-        "sqlserver": ("mcr.microsoft.com/mssql/server:2022-latest", 1433, "NAVIDOG_SEQUENCE_SQLSERVER_PORT",
+        "sqlserver": ("mcr.microsoft.com/mssql/server:2022-latest", 1433, "QUESAIL_SEQUENCE_SQLSERVER_PORT",
                       ["-e", "ACCEPT_EULA=Y", "-e", "MSSQL_PID=Developer", "--memory=3g"], []),
-        "opengauss": ("enmotech/opengauss-lite:latest", 5432, "NAVIDOG_SEQUENCE_OPENGAUSS_PORT",
+        "opengauss": ("enmotech/opengauss-lite:latest", 5432, "QUESAIL_SEQUENCE_OPENGAUSS_PORT",
                       ["--shm-size=512m", "--memory=3g"], []),
-        "yugabyte": ("yugabytedb/yugabyte:2026.1.3.0-b100", 5433, "NAVIDOG_SEQUENCE_YUGABYTE_PORT", [],
-                     ["bin/yugabyted", "start", "--base_dir=/tmp/navidog-sequences", "--background=false"]),
-        "oceanbase": ("oceanbase/oceanbase-ce:latest", 2881, "NAVIDOG_SEQUENCE_OCEANBASE_PORT",
+        "yugabyte": ("yugabytedb/yugabyte:2026.1.3.0-b100", 5433, "QUESAIL_SEQUENCE_YUGABYTE_PORT", [],
+                     ["bin/yugabyted", "start", "--base_dir=/tmp/quesail-sequences", "--background=false"]),
+        "oceanbase": ("oceanbase/oceanbase-ce:latest", 2881, "QUESAIL_SEQUENCE_OCEANBASE_PORT",
                       ["-e", "MODE=slim", "--memory=6g"], []),
-        "greatsql": ("greatsql/greatsql:8.4.4-5", 3306, "NAVIDOG_SEQUENCE_GREATSQL_PORT", ["--memory=2g"], []),
-        "doltgres": ("dolthub/doltgresql:1.4.0", 5432, "NAVIDOG_SEQUENCE_DOLTGRES_PORT", ["--memory=1g"], []),
-        "doltgres-protocol": ("postgres:18", 5432, "NAVIDOG_SEQUENCE_DOLTGRES_PROTOCOL_PORT",
-                              ["-e", "POSTGRES_HOST_AUTH_METHOD=trust", "-e", "POSTGRES_DB=navidog_sequences", "-e", "POSTGRES_USER=navidog_sequence_owner"], []),
-        "polardbx": ("polardbx/polardb-x:v2.4.2_5.4.19-20250825", 8527, "NAVIDOG_SEQUENCE_POLARDBX_PORT",
+        "greatsql": ("greatsql/greatsql:8.4.4-5", 3306, "QUESAIL_SEQUENCE_GREATSQL_PORT", ["--memory=2g"], []),
+        "doltgres": ("dolthub/doltgresql:1.4.0", 5432, "QUESAIL_SEQUENCE_DOLTGRES_PORT", ["--memory=1g"], []),
+        "doltgres-protocol": ("postgres:18", 5432, "QUESAIL_SEQUENCE_DOLTGRES_PROTOCOL_PORT",
+                              ["-e", "POSTGRES_HOST_AUTH_METHOD=trust", "-e", "POSTGRES_DB=quesail_sequences", "-e", "POSTGRES_USER=quesail_sequence_owner"], []),
+        "polardbx": ("polardbx/polardb-x:v2.4.2_5.4.19-20250825", 8527, "QUESAIL_SEQUENCE_POLARDBX_PORT",
                      ["-e", "mem_size=1024", "--memory=6g"], []),
     }
     specs["polardbx-standard"] = (
         "polardbx-opensource-registry.cn-beijing.cr.aliyuncs.com/polardbx/polardbx-engine:v2.5.0_8.4.21-20260918",
-        3306, "NAVIDOG_SEQUENCE_POLARDBX_STANDARD_PORT",
+        3306, "QUESAIL_SEQUENCE_POLARDBX_STANDARD_PORT",
         ["--memory=2g", "--cpus=2", "--entrypoint", "/bin/bash"],
-        ["-c", "set -e; mkdir -p /tmp/navidog-sequences; "
-         "mysqld --no-defaults --initialize-insecure --skip-enable-consensus --user=root --datadir=/tmp/navidog-sequences --innodb-buffer-pool-size=128M; "
-         "exec mysqld --no-defaults --skip-enable-consensus --user=root --datadir=/tmp/navidog-sequences --socket=/tmp/navidog.sock "
+        ["-c", "set -e; mkdir -p /tmp/quesail-sequences; "
+         "mysqld --no-defaults --initialize-insecure --skip-enable-consensus --user=root --datadir=/tmp/quesail-sequences --innodb-buffer-pool-size=128M; "
+         "exec mysqld --no-defaults --skip-enable-consensus --user=root --datadir=/tmp/quesail-sequences --socket=/tmp/quesail.sock "
          "--bind-address=0.0.0.0 --port=3306 --innodb-buffer-pool-size=128M --loose-mysqlx=0"])
     failures = []
     for engine in args.engines:
         image, private_port, variable, options, command = specs[engine]
-        name = "navidog-sequence-test-" + engine + "-" + uuid.uuid4().hex[:8]
+        name = "quesail-sequence-test-" + engine + "-" + uuid.uuid4().hex[:8]
         print(f"Starting disposable {engine}", flush=True)
         started = False
         sensitive = True
@@ -87,59 +87,59 @@ def main():
             docker("image", "inspect", image, "--format", "{{.Id}}")
             env = os.environ.copy()
             for key in list(env):
-                if key.startswith("NAVIDOG_SEQUENCE_TEST_"):
+                if key.startswith("QUESAIL_SEQUENCE_TEST_"):
                     env.pop(key)
             sensitive = engine in ("databend", "firebird", "firebird3", "oracle", "sqlserver", "opengauss", "greatsql", "doltgres", "polardbx", "polardbx-standard")
             if sensitive:
-                env["NAVIDOG_SEQUENCE_TEST_PASSWORD"] = password
+                env["QUESAIL_SEQUENCE_TEST_PASSWORD"] = password
             options = list(options)
             if engine == "databend":
                 # The image waits only one second for metadata startup. Wait for
                 # its local gRPC port before starting the query process.
                 options += ["--entrypoint", "/bin/bash"]
                 command = ["-c", "sed '0,/sleep 1/s#sleep 1#until (echo > /dev/tcp/127.0.0.1/9191) 2>/dev/null; do sleep 0.2; done#' /bootstrap.sh > /tmp/sequence-bootstrap.sh; exec bash /tmp/sequence-bootstrap.sh"]
-                options += ["-e", "QUERY_DEFAULT_USER=navidog_sequence_owner",
+                options += ["-e", "QUERY_DEFAULT_USER=quesail_sequence_owner",
                             "-e", "QUERY_DEFAULT_PASSWORD=" + password]
-                env["NAVIDOG_SEQUENCE_TEST_PASSWORD"] = password
+                env["QUESAIL_SEQUENCE_TEST_PASSWORD"] = password
             elif engine in ("firebird", "firebird3"):
                 options += ["-e", "FIREBIRD_ROOT_PASSWORD=" + password,
-                            "-e", "FIREBIRD_DATABASE=navidog_sequences.fdb",
+                            "-e", "FIREBIRD_DATABASE=quesail_sequences.fdb",
                             "-e", "FIREBIRD_DATABASE_DEFAULT_CHARSET=UTF8"]
             elif engine == "oracle":
                 options += ["-e", "ORACLE_PASSWORD=" + password,
-                            "-e", "APP_USER=NAVIDOG_SEQUENCE_OWNER",
+                            "-e", "APP_USER=QUESAIL_SEQUENCE_OWNER",
                             "-e", "APP_USER_PASSWORD=" + password]
-                env.update(NAVIDOG_SEQUENCE_TEST_USER="NAVIDOG_SEQUENCE_OWNER",
-                           NAVIDOG_SEQUENCE_TEST_DATABASE="FREEPDB1")
+                env.update(QUESAIL_SEQUENCE_TEST_USER="QUESAIL_SEQUENCE_OWNER",
+                           QUESAIL_SEQUENCE_TEST_DATABASE="FREEPDB1")
             elif engine == "sqlserver":
                 options += ["-e", "MSSQL_SA_PASSWORD=" + password]
-                env.update(NAVIDOG_SEQUENCE_TEST_USER="sa", NAVIDOG_SEQUENCE_TEST_DATABASE="master")
+                env.update(QUESAIL_SEQUENCE_TEST_USER="sa", QUESAIL_SEQUENCE_TEST_DATABASE="master")
             elif engine == "opengauss":
                 if not args.opengauss_jar or not args.opengauss_jar.is_file():
                     raise RuntimeError("Pass --opengauss-jar with an official JDBC JAR")
                 options += ["-e", "GS_PASSWORD=" + password]
-                env.update(NAVIDOG_SEQUENCE_TEST_USER="navidog_sequence_owner",
-                           NAVIDOG_SEQUENCE_TEST_DATABASE="postgres",
-                           NAVIDOG_SEQUENCE_TEST_JAR=str(args.opengauss_jar.resolve()))
+                env.update(QUESAIL_SEQUENCE_TEST_USER="quesail_sequence_owner",
+                           QUESAIL_SEQUENCE_TEST_DATABASE="postgres",
+                           QUESAIL_SEQUENCE_TEST_JAR=str(args.opengauss_jar.resolve()))
             elif engine == "yugabyte":
-                env.update(NAVIDOG_SEQUENCE_TEST_USER="yugabyte", NAVIDOG_SEQUENCE_TEST_DATABASE="yugabyte")
+                env.update(QUESAIL_SEQUENCE_TEST_USER="yugabyte", QUESAIL_SEQUENCE_TEST_DATABASE="yugabyte")
             elif engine == "oceanbase":
-                env.update(NAVIDOG_SEQUENCE_TEST_USER="root", NAVIDOG_SEQUENCE_TEST_DATABASE="test")
+                env.update(QUESAIL_SEQUENCE_TEST_USER="root", QUESAIL_SEQUENCE_TEST_DATABASE="test")
             elif engine == "greatsql":
-                options += ["-e", "MYSQL_ROOT_PASSWORD=" + password, "-e", "MYSQL_ROOT_HOST=%", "-e", "MYSQL_DATABASE=navidog_sequences"]
-                env.update(NAVIDOG_SEQUENCE_TEST_USER="root", NAVIDOG_SEQUENCE_TEST_DATABASE="navidog_sequences")
+                options += ["-e", "MYSQL_ROOT_PASSWORD=" + password, "-e", "MYSQL_ROOT_HOST=%", "-e", "MYSQL_DATABASE=quesail_sequences"]
+                env.update(QUESAIL_SEQUENCE_TEST_USER="root", QUESAIL_SEQUENCE_TEST_DATABASE="quesail_sequences")
             elif engine == "doltgres":
                 options += ["-e", "DOLTGRES_USER=postgres", "-e", "DOLTGRES_PASSWORD=" + password]
-                env.update(NAVIDOG_SEQUENCE_TEST_USER="postgres", NAVIDOG_SEQUENCE_TEST_DATABASE="postgres")
+                env.update(QUESAIL_SEQUENCE_TEST_USER="postgres", QUESAIL_SEQUENCE_TEST_DATABASE="postgres")
             elif engine == "doltgres-protocol":
-                env.update(NAVIDOG_SEQUENCE_TEST_USER="navidog_sequence_owner", NAVIDOG_SEQUENCE_TEST_DATABASE="navidog_sequences")
+                env.update(QUESAIL_SEQUENCE_TEST_USER="quesail_sequence_owner", QUESAIL_SEQUENCE_TEST_DATABASE="quesail_sequences")
             elif engine == "polardbx-standard":
-                env.update(NAVIDOG_SEQUENCE_TEST_USER="navidog_sequence_owner", NAVIDOG_SEQUENCE_TEST_DATABASE="navidog_sequences")
+                env.update(QUESAIL_SEQUENCE_TEST_USER="quesail_sequence_owner", QUESAIL_SEQUENCE_TEST_DATABASE="quesail_sequences")
             elif engine == "polardbx":
-                bootstrap_password = os.environ.get("NAVIDOG_SEQUENCE_POLARDBX_BOOTSTRAP_PASSWORD", "")
+                bootstrap_password = os.environ.get("QUESAIL_SEQUENCE_POLARDBX_BOOTSTRAP_PASSWORD", "")
                 if not bootstrap_password:
-                    raise RuntimeError("Set the disposable image's initial password in NAVIDOG_SEQUENCE_POLARDBX_BOOTSTRAP_PASSWORD")
-                env.update(NAVIDOG_SEQUENCE_TEST_USER="navidog_sequence_owner", NAVIDOG_SEQUENCE_TEST_DATABASE="navidog_sequences")
+                    raise RuntimeError("Set the disposable image's initial password in QUESAIL_SEQUENCE_POLARDBX_BOOTSTRAP_PASSWORD")
+                env.update(QUESAIL_SEQUENCE_TEST_USER="quesail_sequence_owner", QUESAIL_SEQUENCE_TEST_DATABASE="quesail_sequences")
 
             def service_sql(sql="SELECT 1;"):
                 if engine == "oracle":
@@ -157,17 +157,17 @@ def main():
                     cmd = ["obclient", "-h127.0.0.1", "-P2881", "-uroot", "-Dtest", "-e", sql]
                     sql = ""
                 elif engine == "polardbx-standard":
-                    cmd = ["mysql", "-uroot", "--socket=/tmp/navidog.sock", "--batch"]
+                    cmd = ["mysql", "-uroot", "--socket=/tmp/quesail.sock", "--batch"]
                 elif engine in ("greatsql", "polardbx"):
                     cmd = ["/bin/bash", "-c", 'IFS= read -r MYSQL_PWD; export MYSQL_PWD; exec mysql -h127.0.0.1 -P' + str(private_port) + ' -u' + ("root" if engine == "greatsql" else "polardbx_root") + ' --batch']
                     sql = (password if engine == "greatsql" else bootstrap_password) + "\n" + sql
                 else:
-                    cmd = ["/bin/bash", "-c", 'IFS= read -r ISC_PASSWORD; export ISC_PASSWORD; exec isql -b -q -user SYSDBA /var/lib/firebird/data/navidog_sequences.fdb']
+                    cmd = ["/bin/bash", "-c", 'IFS= read -r ISC_PASSWORD; export ISC_PASSWORD; exec isql -b -q -user SYSDBA /var/lib/firebird/data/quesail_sequences.fdb']
                     sql = password + "\n" + sql.replace("SELECT 1;", "SELECT 1 FROM RDB$DATABASE;")
                 return subprocess.run(["docker", "exec", "-i", name, *cmd], input=sql, text=True,
                                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=8).returncode == 0
             started = True
-            docker("run", "--detach", "--name", name, "--label", "navidog.test=sequence-objects",
+            docker("run", "--detach", "--name", name, "--label", "quesail.test=sequence-objects",
                    "--publish", f"127.0.0.1::{private_port}", *options, image, *command)
             try:
                 port = int(docker("port", name, f"{private_port}/tcp").splitlines()[0].rsplit(":", 1)[1])
@@ -188,7 +188,7 @@ def main():
                             greeting = connection.recv(5)
                             ready = len(greeting) == 5 and greeting[4] == 10
                         elif engine in ("postgres", "doltgres-protocol"):
-                            ready = subprocess.run(["docker", "exec", name, "pg_isready", "-h", "127.0.0.1", "-U", "navidog_sequence_owner", "-d", "navidog_sequences"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0
+                            ready = subprocess.run(["docker", "exec", name, "pg_isready", "-h", "127.0.0.1", "-U", "quesail_sequence_owner", "-d", "quesail_sequences"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0
                         elif engine == "doltgres":
                             client = shutil.which("psql")
                             if not client: raise RuntimeError("Install psql to check readiness of the owned DoltgreSQL fixture")
@@ -204,7 +204,7 @@ def main():
                                 ready = ready and "init process complete" in docker("logs", name)
                         else:
                             request = http.client.HTTPConnection("127.0.0.1", port, timeout=1)
-                            credentials = base64.b64encode(("navidog_sequence_owner:" + env["NAVIDOG_SEQUENCE_TEST_PASSWORD"]).encode()).decode()
+                            credentials = base64.b64encode(("quesail_sequence_owner:" + env["QUESAIL_SEQUENCE_TEST_PASSWORD"]).encode()).decode()
                             request.request("POST", "/v1/query", json.dumps({"sql": "SELECT 1"}), {"Content-Type": "application/json", "Authorization": "Basic " + credentials})
                             response = request.getresponse()
                             payload = response.read()
@@ -219,15 +219,15 @@ def main():
                     if time.monotonic() >= deadline:
                         raise RuntimeError(f"{engine} did not become ready")
                     time.sleep(0.3)
-            if engine == "opengauss" and not service_sql("CREATE USER navidog_sequence_owner WITH SYSADMIN PASSWORD '" + password + "';\n"):
+            if engine == "opengauss" and not service_sql("CREATE USER quesail_sequence_owner WITH SYSADMIN PASSWORD '" + password + "';\n"):
                 raise RuntimeError("Owned openGauss user setup failed")
             if engine == "polardbx-standard" and not service_sql(
-                    "CREATE DATABASE navidog_sequences;\nCREATE USER 'navidog_sequence_owner'@'%' IDENTIFIED WITH mysql_native_password BY '" +
-                    password + "';\nGRANT ALL PRIVILEGES ON navidog_sequences.* TO 'navidog_sequence_owner'@'%';\n"):
+                    "CREATE DATABASE quesail_sequences;\nCREATE USER 'quesail_sequence_owner'@'%' IDENTIFIED WITH mysql_native_password BY '" +
+                    password + "';\nGRANT ALL PRIVILEGES ON quesail_sequences.* TO 'quesail_sequence_owner'@'%';\n"):
                 raise RuntimeError("Owned Sequence Engine user setup failed")
-            if engine == "polardbx" and not service_sql("CREATE DATABASE navidog_sequences MODE=DRDS;\nCREATE USER 'navidog_sequence_owner'@'%' IDENTIFIED BY '" + password + "';\nGRANT ALL PRIVILEGES ON navidog_sequences.* TO 'navidog_sequence_owner'@'%';\n"):
+            if engine == "polardbx" and not service_sql("CREATE DATABASE quesail_sequences MODE=DRDS;\nCREATE USER 'quesail_sequence_owner'@'%' IDENTIFIED BY '" + password + "';\nGRANT ALL PRIVILEGES ON quesail_sequences.* TO 'quesail_sequence_owner'@'%';\n"):
                 raise RuntimeError("Owned PolarDB-X user setup failed")
-            if args.routine_binary and engine=="polardbx-standard" and not service_sql("GRANT ALL PRIVILEGES ON *.* TO 'navidog_sequence_owner'@'%' WITH GRANT OPTION;\n"):
+            if args.routine_binary and engine=="polardbx-standard" and not service_sql("GRANT ALL PRIVILEGES ON *.* TO 'quesail_sequence_owner'@'%' WITH GRANT OPTION;\n"):
                 raise RuntimeError("Owned routine test privileges could not be initialized")
             env[variable] = str(port)
             log = build / f"sequence-{engine}.txt"
@@ -242,10 +242,10 @@ def main():
                     print(result.stdout, flush=True)
                 failures.append(engine)
             if args.routine_binary and engine in ("polardbx-standard", "databend"):
-                routine_env=dict(env,NAVIDOG_ROUTINE_FIXTURE="disposable",NAVIDOG_ROUTINE_KIND="polardbx-standard" if engine=="polardbx-standard" else "databend",NAVIDOG_ROUTINE_PORT=str(port))
+                routine_env=dict(env,QUESAIL_ROUTINE_FIXTURE="disposable",QUESAIL_ROUTINE_KIND="polardbx-standard" if engine=="polardbx-standard" else "databend",QUESAIL_ROUTINE_PORT=str(port))
                 for field in ("USER","PASSWORD","DATABASE"):
-                    routine_env["NAVIDOG_ROUTINE_"+field]=env.get("NAVIDOG_SEQUENCE_TEST_"+field,"")
-                if engine=="databend":routine_env.update(NAVIDOG_ROUTINE_USER="navidog_sequence_owner",NAVIDOG_ROUTINE_DATABASE="default")
+                    routine_env["QUESAIL_ROUTINE_"+field]=env.get("QUESAIL_SEQUENCE_TEST_"+field,"")
+                if engine=="databend":routine_env.update(QUESAIL_ROUTINE_USER="quesail_sequence_owner",QUESAIL_ROUTINE_DATABASE="default")
                 routine_tests=["disposableServerRoutineLifecycle"]
                 if engine=="databend":routine_tests.append("disposableDatabendRoutinesPreserveGrantsTagsAndOverloads")
                 executed=subprocess.run([str(args.routine_binary.resolve()),*routine_tests],env=routine_env,capture_output=True,text=True,timeout=180)

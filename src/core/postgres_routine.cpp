@@ -1,15 +1,15 @@
-#include "navidog/postgres_routine.hpp"
-#include "navidog/package_design.hpp"
-#include "navidog/database_tools.hpp"
-#include "navidog/source_design.hpp"
+#include "quesail/postgres_routine.hpp"
+#include "quesail/package_design.hpp"
+#include "quesail/database_tools.hpp"
+#include "quesail/source_design.hpp"
 #include "postgres_catalog_names.hpp"
 #include "dolt_catalog.hpp"
 #include "jdbc_catalog.hpp"
-#include "navidog/database_sql.hpp"
+#include "quesail/database_sql.hpp"
 #include <QRegularExpression>
 #include <algorithm>
 
-namespace navidog {
+namespace quesail {
 namespace {
 constexpr auto engine = DatabaseKind::PostgreSQL;
 [[noreturn]] void fail(const QString& message) { throw std::runtime_error(message.toStdString()); }

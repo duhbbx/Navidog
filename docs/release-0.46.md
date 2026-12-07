@@ -1,4 +1,4 @@
-# Navidog 0.46.0：排序证明规则与执行计划表格
+# Quesail 0.46.0：排序证明规则与执行计划表格
 
 本轮增加两个原生 Hep 规则，对应 Calcite 固定 1.42.0 库存中 SortRemoveRedundantRule / SortRemoveDuplicateKeysRule 的受限同类行为。自主实现公开算法概念，没有逐行翻译 Java 源码，也不宣称完整规则或 API 兼容。库存中这两项记为 partial-analogue；已有九项同类子集，加本轮两项共十一项，不是规则数量完成度或功能百分比。
 

@@ -1,9 +1,9 @@
 #include "frontends/frontends.hpp"
-#include "navidog/sql/compiler/dialect_features.hpp"
+#include "quesail/sql/compiler/dialect_features.hpp"
 #include <algorithm>
 #include <iterator>
 
-namespace navidog::sql::compiler {
+namespace quesail::sql::compiler {
 const char *inspectionKindName(InspectionKind kind) {
   switch (kind) {
   case InspectionKind::OceanBaseRecycleBin: return "RECYCLEBIN";
@@ -541,4 +541,4 @@ TableDefinition inspectionOutput(const ModelInspection &inspection,
   }
   return output;
 }
-} // namespace navidog::sql::compiler
+} // namespace quesail::sql::compiler

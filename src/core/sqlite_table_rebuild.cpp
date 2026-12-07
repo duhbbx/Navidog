@@ -1,7 +1,7 @@
 #include "table_design_internal.hpp"
 #include <QCryptographicHash>
 #include <algorithm>
-namespace navidog {
+namespace quesail {
 using namespace design;
 bool requiresSqliteRebuild(const TableDefinition& before,const TableDefinition& after){
     if(existingColumnOrder(before,after)!=columnOrder(after))return true;
@@ -17,7 +17,7 @@ QStringList sqliteRebuildSql(const ConnectionProfile& p,const TableDefinition& b
     if(!before.detailsLoaded || before.rawSql.isEmpty())fail("请重新读取完整 SQLite 表结构后再修改约束");
     if(before.rawSql.contains(QRegularExpression("\\b(?:PRIMARY\\s+KEY|NOT\\s+NULL)\\s+(?:(?:ASC|DESC)\\s+)?ON\\s+CONFLICT|PRIMARY\\s+KEY\\s+DESC",QRegularExpression::CaseInsensitiveOption)))fail("此 SQLite 表有自定义主键 / NOT NULL 冲突策略，重建前需要保留原始 SQL 策略");
     for(const auto& c:after.columns)if(!c.originalName.isEmpty() && c.name!=c.originalName)fail("SQLite 请先保存字段重命名，再修改字段类型或约束，以正确更新依赖对象");
-    auto digest=QString::fromLatin1(QCryptographicHash::hash((before.node.object+before.rawSql).toUtf8(),QCryptographicHash::Sha256).toHex().left(12));auto temporary="__navidog_rebuild_"+digest;
+    auto digest=QString::fromLatin1(QCryptographicHash::hash((before.node.object+before.rawSql).toUtf8(),QCryptographicHash::Sha256).toHex().left(12));auto temporary="__quesail_rebuild_"+digest;
     TableDefinition temp=after;temp.node.object=temporary;QStringList sql{createTableSql(p,temp)};QStringList target,source;
     bool integerKey=false;for(const auto& c:after.columns)if(c.primaryKey && c.type.compare("INTEGER",Qt::CaseInsensitive)==0)integerKey=true;
     if(!before.withoutRowid && !after.withoutRowid && !integerKey){for(auto alias:{"rowid","_rowid_","oid"}){bool used=false;for(const auto& c:before.columns)used|=c.name.compare(alias,Qt::CaseInsensitive)==0;for(const auto& c:after.columns)used|=c.name.compare(alias,Qt::CaseInsensitive)==0;if(!used){target<<quoteIdentifier(alias,p.driver);source<<quoteIdentifier(alias,p.driver);break;}}}
@@ -25,7 +25,7 @@ QStringList sqliteRebuildSql(const ConnectionProfile& p,const TableDefinition& b
     for(const auto& c:after.columns)if(!c.originalName.isEmpty() && c.generatedExpression.isEmpty()){target<<quoteIdentifier(c.name,p.driver);source<<quoteIdentifier(c.originalName,p.driver);}
     if(target.isEmpty())fail("重建表至少需要保留一个已有字段");
     auto tempTable=tableQualifiedName(p,temp.node);auto table=tableQualifiedName(p,before.node);const bool sequence=std::any_of(before.columns.begin(),before.columns.end(),[](const auto& c){return c.autoIncrement;});
-    auto seq=quoteIdentifier("__navidog_sequence_"+digest,p.driver);if(sequence)sql.prepend("CREATE TEMP TABLE "+seq+" AS SELECT seq FROM sqlite_sequence WHERE name="+lit(before.node.object,p.driver));
+    auto seq=quoteIdentifier("__quesail_sequence_"+digest,p.driver);if(sequence)sql.prepend("CREATE TEMP TABLE "+seq+" AS SELECT seq FROM sqlite_sequence WHERE name="+lit(before.node.object,p.driver));
     sql<<"INSERT INTO "+tempTable+" ("+target.join(", ")+") SELECT "+source.join(", ")+" FROM "+table;
     sql<<"DROP TABLE "+table<<"ALTER TABLE "+tempTable+" RENAME TO "+quoteIdentifier(after.node.object,p.driver);
     TableDefinition empty;empty.node=after.node;sql<<tableObjectCreates(p,empty,after);

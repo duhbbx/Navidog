@@ -1,7 +1,7 @@
 #include "../parser.hpp"
-#include "navidog/sql/compiler/dialect_features.hpp"
+#include "quesail/sql/compiler/dialect_features.hpp"
 
-namespace navidog::sql::compiler {
+namespace quesail::sql::compiler {
 
 ExprId Parser::sqlServerJsonConstructor(QualifiedName name, std::size_t begin, SqlServerJsonSyntax function) {
   const bool object = function.object;
@@ -90,4 +90,4 @@ ExprId Parser::sqlServerJsonConstructor(QualifiedName name, std::size_t begin, S
   return node(std::move(call));
 }
 
-} // namespace navidog::sql::compiler
+} // namespace quesail::sql::compiler

@@ -1,10 +1,10 @@
 #include <QHostAddress>
-#include "navidog/driver_packages.hpp"
-#include "navidog/connection_options.hpp"
-#include "navidog/http_services.hpp"
-#include "navidog/manual_jdbc_profiles.hpp"
-#include "navidog/native_wire_profiles.hpp"
-#include "navidog/types.hpp"
+#include "quesail/driver_packages.hpp"
+#include "quesail/connection_options.hpp"
+#include "quesail/http_services.hpp"
+#include "quesail/manual_jdbc_profiles.hpp"
+#include "quesail/native_wire_profiles.hpp"
+#include "quesail/types.hpp"
 #include <QFileInfo>
 #include <QDir>
 #include <QUrl>
@@ -12,7 +12,7 @@
 #include <QJsonArray>
 #include <QSet>
 #include <stdexcept>
-namespace navidog {
+namespace quesail {
 namespace {[[noreturn]] void fail(const QString& s){throw std::runtime_error(s.toStdString());}}
 QJsonObject sshSessionOptionsJson(const SshSessionOptions &options) {
     return {{"keepAliveSeconds",options.keepAliveSeconds},{"connectTimeout",options.connectTimeout},
@@ -64,7 +64,7 @@ void readConnectionOptions(ConnectionProfile& p,const QJsonObject& value){auto a
     p.redis.sentinelMaster = redis["sentinelMaster"].toString();
     p.redis.sentinelUser = redis["sentinelUser"].toString();
     p.redis.sentinelAuthentication = redis["sentinelAuthentication"].toBool();
-    p.advanced.connectTimeout=qBound(1,a["connectTimeout"].toInt(5),600);p.advanced.readTimeout=qBound(0,a["readTimeout"].toInt(0),86400);p.advanced.writeTimeout=qBound(0,a["writeTimeout"].toInt(30),86400);p.advanced.keepAlive=a["keepAlive"].toBool();p.advanced.keepAliveSeconds=qBound(1,a["keepAliveSeconds"].toInt(240),86400);p.advanced.maxSessions=qBound(0,a["maxSessions"].toInt(),16);p.advanced.compression=a["compression"].toBool();p.advanced.autoConnect=a["autoConnect"].toBool();p.advanced.charset=a["charset"].toString();p.advanced.socketFile=a["socketFile"].toString();p.advanced.initialSql=a["initialSql"].toString();p.advanced.applicationName=a["applicationName"].toString("Navidog");p.advanced.sqlServerOdbcDriver=SqlServerOdbcDriver(a["sqlServerOdbcDriver"].toInt());
+    p.advanced.connectTimeout=qBound(1,a["connectTimeout"].toInt(5),600);p.advanced.readTimeout=qBound(0,a["readTimeout"].toInt(0),86400);p.advanced.writeTimeout=qBound(0,a["writeTimeout"].toInt(30),86400);p.advanced.keepAlive=a["keepAlive"].toBool();p.advanced.keepAliveSeconds=qBound(1,a["keepAliveSeconds"].toInt(240),86400);p.advanced.maxSessions=qBound(0,a["maxSessions"].toInt(),16);p.advanced.compression=a["compression"].toBool();p.advanced.autoConnect=a["autoConnect"].toBool();p.advanced.charset=a["charset"].toString();p.advanced.socketFile=a["socketFile"].toString();p.advanced.initialSql=a["initialSql"].toString();p.advanced.applicationName=a["applicationName"].toString("Quesail");p.advanced.sqlServerOdbcDriver=SqlServerOdbcDriver(a["sqlServerOdbcDriver"].toInt());
     const int fallback=p.driver==DatabaseKind::SQLServer || p.driver==DatabaseKind::Oracle?int(SslVerification::Identity):0;p.ssl.verification=SslVerification(qBound(0,s["verification"].toInt(fallback),2));p.ssl.caFile=s["caFile"].toString();p.ssl.certificateFile=s["certificateFile"].toString();p.ssl.keyFile=s["keyFile"].toString();p.ssl.ciphers=s["ciphers"].toString();p.ssl.tlsVersions=s["tlsVersions"].toString();p.ssl.serverName=s["serverName"].toString();p.ssl.walletDirectory=s["walletDirectory"].toString();p.ssl.serverDN=s["serverDN"].toString();p.ssl.damengKeystoreDirectory=s["damengKeystoreDirectory"].toString();p.ssl.saveDamengKeystorePassword=s["saveDamengKeystorePassword"].toBool();
     p.ssh.enabled=t["enabled"].toBool();p.ssh.host=t["host"].toString();p.ssh.port=qBound(1,t["port"].toInt(22),65535);p.ssh.user=t["user"].toString();p.ssh.authentication=SshAuthentication(qBound(0,t["authentication"].toInt(),3));p.ssh.keyFile=t["keyFile"].toString();p.ssh.knownHostsFile=t["knownHostsFile"].toString();p.ssh.hostKey=t["hostKey"].toString();p.ssh.savePassword=t["savePassword"].toBool();p.ssh.savePassphrase=t["savePassphrase"].toBool();
     p.ssh.jumpIds.clear();
@@ -468,7 +468,7 @@ void validateConnectionOptions(const ConnectionProfile& p){
     }
     if(p.advanced.connectTimeout<1 || p.advanced.connectTimeout>600)fail("连接超时须在 1 至 600 秒之间");
     if(p.ssh.enabled){if(!p.advanced.socketFile.isEmpty())fail("SSH 隧道使用数据库主机和端口，请取消本地 Socket 文件");if(p.ssh.host.isEmpty() || p.ssh.user.isEmpty())fail("请填写 SSH 主机和用户名");if(p.ssh.port<1 || p.ssh.port>65535)fail("SSH 端口无效");if((p.ssh.authentication==SshAuthentication::PublicKey || p.ssh.authentication==SshAuthentication::PasswordAndKey) && !QFileInfo(p.ssh.keyFile).isFile())fail("请选择可读取的 SSH 私钥文件");}
-    if(p.http.enabled){if(!navidog::isMySqlFamily(p.driver) && !usesNativePostgres(p.driver) && p.driver!=DatabaseKind::SQLite)fail("该引擎不支持 HTTP 脚本隧道");QUrl url(p.http.url);if(!url.isValid() || url.host().isEmpty() || (url.scheme()!="http" && url.scheme()!="https"))fail("HTTP 隧道需要完整的 http / https 地址");if(!url.userInfo().isEmpty())fail("请在验证区域填写 HTTP 凭据，不要把密码写入网址");}
+    if(p.http.enabled){if(!quesail::isMySqlFamily(p.driver) && !usesNativePostgres(p.driver) && p.driver!=DatabaseKind::SQLite)fail("该引擎不支持 HTTP 脚本隧道");QUrl url(p.http.url);if(!url.isValid() || url.host().isEmpty() || (url.scheme()!="http" && url.scheme()!="https"))fail("HTTP 隧道需要完整的 http / https 地址");if(!url.userInfo().isEmpty())fail("请在验证区域填写 HTTP 凭据，不要把密码写入网址");}
     if(p.tls && p.driver!=DatabaseKind::Dameng && !p.http.enabled)for(const auto& path:{p.ssl.caFile,p.ssl.certificateFile,p.ssl.keyFile})if(!path.isEmpty() && !QFileInfo(path).isFile())fail("证书或密钥文件不存在："+path);
     if(p.tls && p.driver!=DatabaseKind::Dameng && !p.http.enabled && (!p.ssl.certificateFile.isEmpty() != !p.ssl.keyFile.isEmpty()))fail("客户端证书与私钥需要同时提供");
 }

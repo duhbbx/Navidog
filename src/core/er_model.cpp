@@ -1,6 +1,7 @@
-#include "navidog/er_model.hpp"
-#include "navidog/sql.hpp"
-#include "navidog/sql/compiler/compiler.hpp"
+#include "quesail/brand_compatibility.hpp"
+#include "quesail/er_model.hpp"
+#include "quesail/sql.hpp"
+#include "quesail/sql/compiler/compiler.hpp"
 #include "table_design_internal.hpp"
 #include <QFile>
 #include <QJsonArray>
@@ -12,7 +13,7 @@
 #include <limits>
 #include <stdexcept>
 
-namespace navidog::er {
+namespace quesail::er {
 namespace {
 using K = DatabaseKind;
 [[noreturn]] void fail(const QString& message) {
@@ -158,7 +159,7 @@ bool hasUniqueKey(const TableDefinition& table, const QStringList& names, K kind
 struct ViewStatement { int entity; QString sql, body; };
 QStringList orderViews(const Project& project,const Graph& graph,const QVector<ViewStatement>& views,
                        const Cancellation& cancel) {
-    namespace sc = navidog::sql::compiler;
+    namespace sc = quesail::sql::compiler;
     const auto dialect = sc::parseDialect(databaseKindKey(project.driver).toStdString()).value_or(sc::Dialect::SQLite);
     QHash<int,int> positions;
     for (int i = 0; i < views.size(); ++i) positions.insert(views[i].entity,i);
@@ -513,7 +514,7 @@ void save(const Project& project, const QString& path) {
         entities << row;
     }
     auto bytes = QJsonDocument(QJsonObject{
-        {"format","navidog-er"},{"version",1},{"title",project.title},
+        {"format","quesail-er"},{"version",1},{"title",project.title},
         {"dialect",databaseKindKey(project.driver)},{"databaseVersion",versionKey(project.version)},
         {"profile",project.profileId},{"database",project.database},{"schema",project.schema},
         {"layout",int(project.layout)},{"grouping",int(project.grouping)},{"objects",entities}
@@ -530,7 +531,7 @@ Project open(const QString& path) {
     if (file.size() > maxProjectBytes) fail("ER 模型文件超过大小上限");
     QJsonParseError error;
     const auto value = QJsonDocument::fromJson(file.readAll(), &error).object();
-    if (error.error != QJsonParseError::NoError || value["format"] != "navidog-er" ||
+    if (error.error != QJsonParseError::NoError || !quesail::acceptsProductFormat(value["format"].toString(), "er") ||
         value["version"].toInt() != 1 || !value["objects"].isArray())
         fail("无法读取此 ER 模型文件");
     Project project;

@@ -1,7 +1,7 @@
 #include "table_design_controller.hpp"
 #include "table_pane.hpp"
-#include "navidog/query_service.hpp"
-#include "navidog/database_tools.hpp"
+#include "quesail/query_service.hpp"
+#include "quesail/database_tools.hpp"
 #include "database_job.hpp"
 
 #include "message_dialog.hpp"
@@ -9,12 +9,12 @@
 #include <QUuid>
 #include <utility>
 
-TableDesignController::TableDesignController(TablePane &pane, navidog::QueryService &service,
+TableDesignController::TableDesignController(TablePane &pane, quesail::QueryService &service,
                                              ResolveProfile resolveProfile,
                                              HasDataDraft hasDataDraft)
     : QObject(&pane), pane_(pane), service_(service),
       resolveProfile_(std::move(resolveProfile)), hasDataDraft_(std::move(hasDataDraft)) {
-    pane_.setReferenceLoader([this](QObject* owner, const navidog::CatalogNode& request,
+    pane_.setReferenceLoader([this](QObject* owner, const quesail::CatalogNode& request,
                                    TablePane::ReferenceChoices finish) {
         const QPointer<QObject> editor(owner);
         const auto profile = resolveProfile_();
@@ -23,22 +23,22 @@ TableDesignController::TableDesignController(TablePane &pane, navidog::QueryServ
             finish({}, "连接不可用");
             return;
         }
-        auto target = navidog::scopeDatabase(*profile, request);
+        auto target = quesail::scopeDatabase(*profile, request);
         target.advanced.initialSql.clear();
-        target.readOnly = target.readOnly || navidog::isFileDatabase(target.driver) ||
-            navidog::isMySqlFamily(target.driver) || navidog::usesNativePostgres(target.driver);
-        const auto token = navidog::cancellation();
+        target.readOnly = target.readOnly || quesail::isFileDatabase(target.driver) ||
+            quesail::isMySqlFamily(target.driver) || quesail::usesNativePostgres(target.driver);
+        const auto token = quesail::cancellation();
         connect(owner, &QObject::destroyed, this, [token] { token->store(true); });
         runDatabaseJob(owner, [target, request, token] {
-            const auto database = navidog::connectDatabase(target);
+            const auto database = quesail::connectDatabase(target);
             if (request.kind.startsWith("tableChoice_")) {
-                using K = navidog::DatabaseKind;
+                using K = quesail::DatabaseKind;
                 const auto key = request.kind.mid(12);
                 QString sql;
                 if (key == "engine") sql = "SELECT ENGINE FROM information_schema.ENGINES WHERE SUPPORT IN ('YES','DEFAULT') ORDER BY ENGINE";
                 else if (key == "charset") sql = "SHOW CHARACTER SET";
                 else if (target.driver == K::SQLServer) sql = "SELECT name FROM sys.fn_helpcollations() ORDER BY name";
-                else if (navidog::usesPostgresCompatibleSql(target.driver))
+                else if (quesail::usesPostgresCompatibleSql(target.driver))
                     sql = "SELECT DISTINCT collname FROM pg_catalog.pg_collation "
                           "WHERE collencoding IN (-1, pg_char_to_encoding(current_setting('server_encoding'))) "
                           "AND pg_collation_is_visible(oid) ORDER BY collname";
@@ -54,7 +54,7 @@ TableDesignController::TableDesignController(TablePane &pane, navidog::QueryServ
                 choices.sort(Qt::CaseInsensitive);
                 return qMakePair(choices, rows.error);
             }
-            const auto result = navidog::loadCatalog(*database, target, request, token);
+            const auto result = quesail::loadCatalog(*database, target, request, token);
             QStringList choices;
             for (const auto& node : result.nodes) {
                 if (node.kind == "database" || node.kind == "schema" || node.kind == "table" || node.kind == "column")
@@ -62,12 +62,12 @@ TableDesignController::TableDesignController(TablePane &pane, navidog::QueryServ
                 if (node.kind == "tablespace" && node.detail != "TEMPORARY" && node.detail != "UNDO" &&
                     node.detail != "用户临时" && node.detail != "系统临时" &&
                     node.tableProperties.value("status").toString() != "OFFLINE" && node.name != "pg_global" &&
-                    (target.driver != navidog::DatabaseKind::PolarDbXStandard || node.detail == "General"))
+                    (target.driver != quesail::DatabaseKind::PolarDbXStandard || node.detail == "General"))
                     choices << node.name;
             }
-            if (request.kind == "tablespaces" && navidog::usesStandardMySqlDialect(target.driver))
+            if (request.kind == "tablespaces" && quesail::usesStandardMySqlDialect(target.driver))
                 choices << "innodb_file_per_table" << "innodb_system";
-            if (request.kind == "tablespaces" && target.driver == navidog::DatabaseKind::PolarDbXStandard)
+            if (request.kind == "tablespaces" && target.driver == quesail::DatabaseKind::PolarDbXStandard)
                 choices << "innodb_file_per_table";
             return qMakePair(choices, result.error);
         }, [finish = std::move(finish)](std::optional<QPair<QStringList, QString>> result, const QString& error) {
@@ -83,7 +83,7 @@ TableDesignController::TableDesignController(TablePane &pane, navidog::QueryServ
         else if (operation_ == Operation::Save)
             service_.cancelOperation();
     });
-    connect(&service_, &navidog::QueryService::tableDesignCompleted,
+    connect(&service_, &quesail::QueryService::tableDesignCompleted,
             this, &TableDesignController::complete);
 }
 
@@ -95,7 +95,7 @@ void TableDesignController::reload() {
         return;
     }
     if (pane_.isLoaded() && pane_.dirty() &&
-        navidog::ui::MessageDialog::question(pane_.window(), "重新读取表结构",
+        quesail::ui::MessageDialog::question(pane_.window(), "重新读取表结构",
                               "丢弃尚未保存的修改并重新读取？",
                               QMessageBox::Discard | QMessageBox::Cancel,
                               QMessageBox::Cancel) != QMessageBox::Discard)
@@ -115,7 +115,7 @@ void TableDesignController::save() {
         return;
     pane_.commitEditor();
     if (hasDataDraft_(pane_.profileId, pane_.tableNode())) {
-        navidog::ui::MessageDialog::information(pane_.window(), "未提交的数据",
+        quesail::ui::MessageDialog::information(pane_.window(), "未提交的数据",
                                  "请先提交或放弃此表数据页中的修改，再保存表结构。");
         return;
     }
@@ -135,7 +135,7 @@ void TableDesignController::start(Operation operation, const QString &id, const 
     emit statusChanged(message);
 }
 
-void TableDesignController::complete(const QString &id, const navidog::TableDesignResult &result) {
+void TableDesignController::complete(const QString &id, const quesail::TableDesignResult &result) {
     if (operation_ == Operation::Idle || requestId_ != id)
         return;
     const bool saved = operation_ == Operation::Save;

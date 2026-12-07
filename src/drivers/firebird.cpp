@@ -1,6 +1,6 @@
-#include "navidog/database.hpp"
-#include "navidog/namespace_design.hpp"
-#include "navidog/ssh_tunnel.hpp"
+#include "quesail/database.hpp"
+#include "quesail/namespace_design.hpp"
+#include "quesail/ssh_tunnel.hpp"
 #include "collector.hpp"
 #include "cancel_watch.hpp"
 #include <ibase.h>
@@ -12,7 +12,7 @@
 #include <map>
 #include <vector>
 
-namespace navidog {
+namespace quesail {
 namespace {
 QString firebirdError(const ISC_STATUS *status) {
     QStringList lines;

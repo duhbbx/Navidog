@@ -1,5 +1,5 @@
 #include "application_settings.hpp"
-#include "navidog/local_store.hpp"
+#include "quesail/local_store.hpp"
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -31,7 +31,7 @@ ApplicationSettings loadApplicationSettings(const QString &path) {
     const bool sqlite = path.endsWith(".sqlite");
     std::optional<QByteArray> stored;
     if (sqlite) {
-        navidog::LocalStore db(path);
+        quesail::LocalStore db(path);
         stored = db.document("application-settings");
         if (!stored) {
             auto migrated = loadApplicationSettings(
@@ -43,7 +43,7 @@ ApplicationSettings loadApplicationSettings(const QString &path) {
     if (!sqlite && !QFileInfo::exists(path)) {
         auto legacy = QFileInfo(path).dir().filePath("sql-format.yaml");
         if (QFileInfo::exists(legacy))
-            s.formatting = navidog::sql::compiler::parseFormatStyle(
+            s.formatting = quesail::sql::compiler::parseFormatStyle(
                 read(legacy).toStdString());
         return s;
     }
@@ -75,7 +75,7 @@ ApplicationSettings loadApplicationSettings(const QString &path) {
     if (!exportDirectory.isUndefined() && !exportDirectory.isString())
         throw std::runtime_error("默认保存目录设置无效");
     s.exportDirectory = exportDirectory.toString();
-    s.sshDefaults = navidog::readSshSessionOptions(root.value("sshDefaults").toObject());
+    s.sshDefaults = quesail::readSshSessionOptions(root.value("sshDefaults").toObject());
     s.sshCursorStyle = SshCursorStyle(number("sshCursorStyle", int(SshCursorStyle::Remote),
                                             int(SshCursorStyle::Remote), int(SshCursorStyle::Underline)));
     s.sshCursorBlink = flag("sshCursorBlink", true);
@@ -163,15 +163,15 @@ ApplicationSettings loadApplicationSettings(const QString &path) {
     if (!format.isUndefined()) {
         if (!format.isString())
             throw std::runtime_error("格式化设置无效");
-        s.formatting = navidog::sql::compiler::parseFormatStyle(
+        s.formatting = quesail::sql::compiler::parseFormatStyle(
             format.toString().toStdString());
     }
     return s;
 }
 void saveApplicationSettings(const QString &path,
                              const ApplicationSettings &s) {
-    auto format = navidog::sql::compiler::dumpFormatStyle(s.formatting);
-    navidog::sql::compiler::parseFormatStyle(format);
+    auto format = quesail::sql::compiler::dumpFormatStyle(s.formatting);
+    quesail::sql::compiler::parseFormatStyle(format);
     if (!validFontFamily(s.editorFontFamily))
         throw std::runtime_error("SQL 字体设置无效");
     if (s.completionMinPrefix < 1 || s.completionMinPrefix > 4 ||
@@ -231,7 +231,7 @@ void saveApplicationSettings(const QString &path,
                      {"navigationShowCounts", s.objectNavigation.showCounts},
                      {"navigationShowComments", s.objectNavigation.showComments},
                      {"navigationPrefetchCounts", s.objectNavigation.prefetchCounts},
-                     {"sshDefaults", navidog::sshSessionOptionsJson(s.sshDefaults)},
+                     {"sshDefaults", quesail::sshSessionOptionsJson(s.sshDefaults)},
                      {"sshCursorStyle", int(s.sshCursorStyle)},
                      {"sshCursorBlink", s.sshCursorBlink},
                      {"exportDirectory", s.exportDirectory},
@@ -263,7 +263,7 @@ void saveApplicationSettings(const QString &path,
                      {"formatting", QString::fromStdString(format)}};
     auto bytes = QJsonDocument(root).toJson();
     if (path.endsWith(".sqlite")) {
-        navidog::LocalStore db(path);
+        quesail::LocalStore db(path);
         db.putDocument("application-settings", bytes);
         return;
     }
@@ -275,9 +275,9 @@ void saveApplicationSettings(const QString &path,
         throw std::runtime_error(file.errorString().toStdString());
 }
 
-navidog::sql::optimizer::PlannerOptions
+quesail::sql::optimizer::PlannerOptions
 optimizationOptions(const ApplicationSettings &s) {
-    navidog::sql::optimizer::PlannerOptions options;
+    quesail::sql::optimizer::PlannerOptions options;
     options.assumedRows = s.optimizerAssumedRows;
     options.memoryBytes = double(s.optimizerMemoryMiB) * 1048576;
     options.maxTimeMs = s.optimizerTimeMs;

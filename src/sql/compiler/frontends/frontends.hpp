@@ -1,7 +1,7 @@
 #pragma once
 #include "../parser.hpp"
 
-namespace navidog::sql::compiler {
+namespace quesail::sql::compiler {
 class MySQLParser : public Parser {
 public:
   using Parser::Parser;
@@ -1701,4 +1701,4 @@ private:
   Statement inspectionStatement() override;
   Statement triggerStatement() override;
 };
-} // namespace navidog::sql::compiler
+} // namespace quesail::sql::compiler

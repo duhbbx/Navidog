@@ -1,4 +1,4 @@
-# Navidog 0.54.80
+# Quesail 0.54.80
 
 - Parse SQL Server cursor declarations, cursor variables and assignments, `OPEN`, directional `FETCH`, `CLOSE`, and `DEALLOCATE`.
 - Complete tables, columns, and functions in the cursor's SELECT, plus qualified columns in `FOR UPDATE OF`, declared cursors, and procedure variables in `FETCH INTO`.

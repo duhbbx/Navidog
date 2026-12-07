@@ -2,7 +2,7 @@
 #include <algorithm>
 #include <array>
 
-namespace navidog::sql::compiler {
+namespace quesail::sql::compiler {
 namespace {
 struct LockModeSpelling {
   TableLockMode mode;
@@ -217,4 +217,4 @@ Statement Parser::mysqlSessionLocks() {
   result.tableLock = std::move(lock);
   return result;
 }
-} // namespace navidog::sql::compiler
+} // namespace quesail::sql::compiler

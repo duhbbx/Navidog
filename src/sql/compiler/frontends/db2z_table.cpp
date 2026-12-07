@@ -1,6 +1,6 @@
 #include "frontends.hpp"
 
-namespace navidog::sql::compiler {
+namespace quesail::sql::compiler {
 
 Db2zTableLocation Db2zParser::tableLocation() {
   Db2zTableLocation result{Db2zTableLocation::Kind::Unqualified, {}, {}, {previous().range.begin, 0}};
@@ -119,4 +119,4 @@ bool Db2zParser::db2zTableOption(DdlSyntax &ddl, bool create) {
   return true;
 }
 
-} // namespace navidog::sql::compiler
+} // namespace quesail::sql::compiler

@@ -4,7 +4,7 @@
 #include <limits>
 #include <set>
 
-namespace navidog::sql::compiler {
+namespace quesail::sql::compiler {
 namespace {
 using Action = PostgresStatisticsAction;
 using Kind = PostgresStatisticsKind;
@@ -230,4 +230,4 @@ void validatePostgresStatistics(Compilation &compilation, const ModelStatement &
     }
   }
 }
-} // namespace navidog::sql::compiler
+} // namespace quesail::sql::compiler

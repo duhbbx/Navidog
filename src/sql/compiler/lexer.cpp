@@ -1,8 +1,8 @@
 #include "parser.hpp"
 #include "firebird_numeric.hpp"
 #include "mysql_variables.hpp"
-#include "navidog/sql/compiler/dialect_features.hpp"
-#include "navidog/sql/warehouse_quoted_token.hpp"
+#include "quesail/sql/compiler/dialect_features.hpp"
+#include "quesail/sql/warehouse_quoted_token.hpp"
 #include "sql_literal.hpp"
 #include "spark_literals.hpp"
 #include "sqlserver_local_scalar.hpp"
@@ -10,7 +10,7 @@
 #include <algorithm>
 #include <cctype>
 
-namespace navidog::sql::compiler {
+namespace quesail::sql::compiler {
 namespace {
 bool alpha(unsigned char c) {
   return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_' ||
@@ -245,7 +245,7 @@ public:
         }
       }
       if (google || spark || impala) {
-        if (const auto literal = ::navidog::sql::detail::warehouseQuotedToken(s, i, google, !impala)) {
+        if (const auto literal = ::quesail::sql::detail::warehouseQuotedToken(s, i, google, !impala)) {
           warehouseQuoted(start, *literal, google);
           continue;
         }
@@ -1047,7 +1047,7 @@ private:
     error(start, "unterminated Couchbase SQL++ quoted token");
   }
 
-  void warehouseQuoted(std::size_t start, const ::navidog::sql::detail::WarehouseQuotedToken &literal,
+  void warehouseQuoted(std::size_t start, const ::quesail::sql::detail::WarehouseQuotedToken &literal,
                        bool google) {
     i = literal.end;
     if (!literal.closed) {
@@ -1772,4 +1772,4 @@ bool mySqlBinaryLiteralHasValidUtf8(std::string_view literal, bool allowFourByte
   }
   return true;
 }
-} // namespace navidog::sql::compiler
+} // namespace quesail::sql::compiler

@@ -1,6 +1,6 @@
 #include "parser.hpp"
 
-namespace navidog::sql::compiler {
+namespace quesail::sql::compiler {
 Statement Parser::oracleMultiInsert() {
   Statement result;
   result.kind = StatementKind::MultiInsert;

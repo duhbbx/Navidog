@@ -1,4 +1,4 @@
-# Navidog 0.58.77
+# Quesail 0.58.77
 
 - Try an edited Trino SQL function with bound inputs directly from Assisted Debugging. The isolated query uses the current account and returns the function result or error, signature, and elapsed time.
 

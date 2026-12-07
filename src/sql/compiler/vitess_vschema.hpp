@@ -1,11 +1,11 @@
 #pragma once
 
-#include "navidog/sql/compiler/compiler.hpp"
+#include "quesail/sql/compiler/compiler.hpp"
 
 #include <map>
 #include <set>
 
-namespace navidog::sql::compiler {
+namespace quesail::sql::compiler {
 
 std::shared_ptr<const ModelVitessVSchema> lowerVitessVSchema(const Compilation &, const VitessVSchemaSyntax &);
 
@@ -42,4 +42,4 @@ private:
   static std::optional<std::string> invalidPrimary(const Vindex &, std::string_view table);
 };
 
-} // namespace navidog::sql::compiler
+} // namespace quesail::sql::compiler

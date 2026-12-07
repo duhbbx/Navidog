@@ -13,8 +13,8 @@ class QHideEvent;
 class QToolButton;
 class QTreeWidgetItem;
 class SqlEditor;
-namespace navidog::ui { class ObjectTree; }
-namespace navidog::sql::compiler { struct SqlOutline; }
+namespace quesail::ui { class ObjectTree; }
+namespace quesail::sql::compiler { struct SqlOutline; }
 
 class SqlEditorArea final : public QSplitter {
     Q_OBJECT
@@ -33,7 +33,7 @@ private:
     void observeDocument();
     void refresh();
     void launch();
-    void showOutline(const navidog::sql::compiler::SqlOutline &result, const QVector<int> &offsets);
+    void showOutline(const quesail::sql::compiler::SqlOutline &result, const QVector<int> &offsets);
     void nodeMenu(const QPoint &position);
     void locate(QTreeWidgetItem *, bool select);
     void copy(QTreeWidgetItem *);
@@ -43,7 +43,7 @@ private:
     SqlEditor *editor_;
     QToolButton *toggle_;
     QWidget *outline_;
-    navidog::ui::ObjectTree *tree_;
+    quesail::ui::ObjectTree *tree_;
     QLabel *status_;
     QTimer debounce_;
     QMetaObject::Connection documentChanged_;

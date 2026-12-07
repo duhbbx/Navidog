@@ -1,8 +1,8 @@
-#include "navidog/sqlserver_schema_export.hpp"
-#include "navidog/sequence_design.hpp"
-#include "navidog/result_export.hpp"
-#include "navidog/source_design.hpp"
-#include "navidog/sql.hpp"
+#include "quesail/sqlserver_schema_export.hpp"
+#include "quesail/sequence_design.hpp"
+#include "quesail/result_export.hpp"
+#include "quesail/source_design.hpp"
+#include "quesail/sql.hpp"
 
 #include <algorithm>
 #include <set>
@@ -17,7 +17,7 @@
 #include <QTemporaryFile>
 #include <QVersionNumber>
 
-namespace navidog {
+namespace quesail {
 namespace {
 constexpr auto engine = DatabaseKind::SQLServer;
 constexpr int maxObjects = 6000;
@@ -574,7 +574,7 @@ void writeSqlServerSchemaSql(Database& db, const ConnectionProfile& profile, con
     const auto batch = [&](const QString& sql) {
         if (!sql.trimmed().isEmpty()) write(sql.trimmed() + "\nGO\n\n");
     };
-    write(QString(withData ? "-- Navidog SQL Server 结构和数据导出\n-- 源范围 " : "-- Navidog SQL Server 结构导出\n-- 源范围 ") + ident(database) +
+    write(QString(withData ? "-- Quesail SQL Server 结构和数据导出\n-- 源范围 " : "-- Quesail SQL Server 结构导出\n-- 源范围 ") + ident(database) +
         (schema.isEmpty() ? QString{} : "." + ident(schema)) + (tableOnly ? "." + ident(table) : QString{}) +
         "\n-- 在目标数据库执行。文件包含支持的对象结构。跨范围依赖需提前准备。" +
         (withData ? "\n-- 自动生成的列由目标数据库重新计算。账户授权、分区和文件组配置需另行迁移。\n\n"
@@ -741,7 +741,7 @@ QString exportSqlServerSchemaSql(const ConnectionProfile& profile, const Catalog
                                  const TaskContext& task, bool withData) {
     try {
         if (destination.isEmpty() || QFileInfo::exists(destination)) fail("请选择尚不存在的 SQL 文件。");
-        QTemporaryFile staging(QFileInfo(destination).absolutePath() + "/.navidog-schema-XXXXXX");
+        QTemporaryFile staging(QFileInfo(destination).absolutePath() + "/.quesail-schema-XXXXXX");
         if (!staging.open()) fail(staging.errorString());
         staging.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner);
         auto connection = profile;

@@ -1,6 +1,6 @@
 #pragma once
 // Keyword classification data from PostgreSQL kwlist.h at the reviewed commit
-// in tests/sql/corpus/reference-sources.json. The recognizer below is Navidog's.
+// in tests/sql/corpus/reference-sources.json. The recognizer below is Quesail's.
 // Portions Copyright (c) 1996-2026, PostgreSQL Global Development Group
 // Portions Copyright (c) 1994, The Regents of the University of California
 // PostgreSQL permission/warranty notice is reproduced in the repository NOTICE.
@@ -8,7 +8,7 @@
 #include <iterator>
 #include <string_view>
 
-namespace navidog::sql::compiler {
+namespace quesail::sql::compiler {
 enum class PostgreSqlKeywordClass { Ordinary, Reserved, ColumnName, TypeFunction };
 namespace pg_keyword_detail {
 inline constexpr std::string_view reserved[]={
@@ -77,4 +77,4 @@ inline PostgreSqlKeywordClass postgresKeywordClass(std::string_view upper) {
 inline bool postgresAliasNeedsAs(std::string_view upper) {
   return pg_keyword_detail::contains(pg_keyword_detail::needsAs,upper);
 }
-} // namespace navidog::sql::compiler
+} // namespace quesail::sql::compiler

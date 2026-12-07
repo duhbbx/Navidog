@@ -1,4 +1,4 @@
-#include "navidog/operation_timing.hpp"
+#include "quesail/operation_timing.hpp"
 
 #include <QCoreApplication>
 #include <QDateTime>
@@ -7,7 +7,7 @@
 #include <QThread>
 #include <utility>
 
-namespace navidog {
+namespace quesail {
 namespace {
 constexpr auto header = "time_utc\tthread\toperation\telapsed_ms";
 

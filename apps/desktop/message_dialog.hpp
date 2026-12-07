@@ -7,7 +7,7 @@ class QLabel;
 class QPlainTextEdit;
 class QScrollArea;
 
-namespace navidog::ui {
+namespace quesail::ui {
 
 class MessageDialog final : public QDialog {
     Q_OBJECT
@@ -53,4 +53,4 @@ private:
     QPushButton* defaultButton_ = nullptr;
 };
 
-} // namespace navidog::ui
+} // namespace quesail::ui

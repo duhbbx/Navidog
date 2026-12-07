@@ -1,9 +1,9 @@
 #pragma once
 
-#include "navidog/sql/compiler/compiler.hpp"
+#include "quesail/sql/compiler/compiler.hpp"
 #include <map>
 
-namespace navidog::sql::compiler {
+namespace quesail::sql::compiler {
 
 bool db2zImplicitDatabase(std::string_view name);
 unsigned db2zBufferPoolPageSize(std::string_view name);
@@ -50,4 +50,4 @@ private:
   std::map<std::string, std::optional<StorageGroup>> groups_;
 };
 
-} // namespace navidog::sql::compiler
+} // namespace quesail::sql::compiler

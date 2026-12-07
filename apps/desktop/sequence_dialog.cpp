@@ -5,18 +5,18 @@
 #include <QSplitter>
 #include <stdexcept>
 
-SequenceDialog::SequenceDialog(const navidog::ConnectionProfile &profile,
-                               const navidog::CatalogNode &node, bool existing,
+SequenceDialog::SequenceDialog(const quesail::ConnectionProfile &profile,
+                               const quesail::CatalogNode &node, bool existing,
                                QWidget *parent)
     : Dialog(parent), profile_(profile), node_(node), loaded_(!existing) {
     baseline_.node = node;
     baseline_.exists = existing;
-    values_ = navidog::sequenceParameterDefaults(profile_, baseline_);
+    values_ = quesail::sequenceParameterDefaults(profile_, baseline_);
     setObjectName("sequenceParameterDialog");
     setProperty("databaseAction", true);
     setWindowTitle(existing ? "序列参数" : "新建序列");
     resize(940, 640);
-    namespace appearance = navidog::ui::databaseActionForm;
+    namespace appearance = quesail::ui::databaseActionForm;
     QStringList location{profile.name, node.database, node.schema};
     location.removeAll(QString{});
     auto *layout = appearance::layout(
@@ -29,15 +29,15 @@ SequenceDialog::SequenceDialog(const navidog::ConnectionProfile &profile,
     auto *settings = new QWidget;
     auto *settingsLayout = new QVBoxLayout(settings);
     settingsLayout->setContentsMargins(0, 0, 8, 0);
-    auto *identity = navidog::ui::connectionForm::section(
+    auto *identity = quesail::ui::connectionForm::section(
         settingsLayout, "序列", "sliders-horizontal");
-    name_ = new navidog::ui::TextInput;
+    name_ = new quesail::ui::TextInput;
     name_->setObjectName("sequenceParameterName");
     name_->setProperty("databaseActionInput", true);
     name_->setMaxLength(128);
     name_->setText(node.object);
     identity->addRow("名称", name_);
-    fields_ = navidog::ui::connectionForm::section(settingsLayout, "参数",
+    fields_ = quesail::ui::connectionForm::section(settingsLayout, "参数",
                                                    "sliders-horizontal");
     fieldsPanel_ = fields_->parentWidget();
     settingsLayout->addStretch();
@@ -47,7 +47,7 @@ SequenceDialog::SequenceDialog(const navidog::ConnectionProfile &profile,
     auto *sqlLayout = new QVBoxLayout(sql);
     sqlLayout->setContentsMargins(0, 0, 0, 0);
     auto *previewArea = appearance::panel(sqlLayout, "databaseActionPanel", 1);
-    previewArea->addWidget(navidog::ui::connectionForm::iconHeading(
+    previewArea->addWidget(quesail::ui::connectionForm::iconHeading(
         "file-code", "SQL 预览", "databaseActionSection"));
     preview_ = new SqlReadOnlyView;
     preview_->setObjectName("sequenceParameterSql");
@@ -62,13 +62,13 @@ SequenceDialog::SequenceDialog(const navidog::ConnectionProfile &profile,
     message_->setObjectName("sequenceParameterMessage");
     layout->addWidget(message_);
     auto *footer = new QHBoxLayout;
-    reload_ = new navidog::ui::PushButton("重新读取");
+    reload_ = new quesail::ui::PushButton("重新读取");
     reload_->setObjectName("sequenceParameterReload");
-    copy_ = new navidog::ui::PushButton("复制 SQL");
+    copy_ = new quesail::ui::PushButton("复制 SQL");
     copy_->setObjectName("sequenceParameterCopy");
-    execute_ = new navidog::ui::PushButton("执行 SQL");
+    execute_ = new quesail::ui::PushButton("执行 SQL");
     execute_->setObjectName("executeSequenceParameters");
-    close_ = new navidog::ui::PushButton("取消");
+    close_ = new quesail::ui::PushButton("取消");
     close_->setObjectName("sequenceParameterClose");
     for (auto *button : {reload_, copy_, execute_, close_})
         button->setAutoDefault(false);
@@ -91,7 +91,7 @@ SequenceDialog::SequenceDialog(const navidog::ConnectionProfile &profile,
     connect(close_, &QPushButton::clicked, this, &SequenceDialog::reject);
     rebuildFields();
 }
-navidog::CatalogNode SequenceDialog::desiredNode() const {
+quesail::CatalogNode SequenceDialog::desiredNode() const {
     if (baseline_.exists)
         return baseline_.node;
     auto node = node_;
@@ -113,14 +113,14 @@ bool SequenceDialog::editable() const {
         profile_.http.enabled)
         return false;
     if (!baseline_.exists)
-        return navidog::supportsSequences(profile_);
-    if (!navidog::supportsSequenceAlter(profile_.driver) ||
+        return quesail::supportsSequences(profile_);
+    if (!quesail::supportsSequenceAlter(profile_.driver) ||
         !baseline_.creationContext.value("alterSupported").toBool(true))
         return false;
     const auto type = baseline_.creationContext["parameters"]
                           .toObject()["sequenceType"]
                           .toString();
-    return profile_.driver != navidog::DatabaseKind::PolarDbX ||
+    return profile_.driver != quesail::DatabaseKind::PolarDbX ||
            (type != "TIME" && type != "GROUP");
 }
 void SequenceDialog::rebuildFields() {
@@ -129,7 +129,7 @@ void SequenceDialog::rebuildFields() {
     while (fields_->rowCount())
         fields_->removeRow(0);
     const auto fields =
-        navidog::sequenceParameterFields(profile_, baseline_, values_);
+        quesail::sequenceParameterFields(profile_, baseline_, values_);
     if (baseline_.exists) {
         const auto parameters =
             baseline_.creationContext["parameters"].toObject();
@@ -147,7 +147,7 @@ void SequenceDialog::rebuildFields() {
     for (const auto &field : fields) {
         QWidget *control;
         if (field.choices.isEmpty()) {
-            auto *input = new navidog::ui::TextInput;
+            auto *input = new quesail::ui::TextInput;
             input->setProperty("databaseActionInput", true);
             input->setMaxLength(100);
             input->setPlaceholderText(baseline_.exists ? "留空保持当前设置"
@@ -157,7 +157,7 @@ void SequenceDialog::rebuildFields() {
                     [this] { updatePreview(); });
             control = input;
         } else {
-            auto *combo = new navidog::ui::Select;
+            auto *combo = new quesail::ui::Select;
             if (field.key != "sequenceType")
                 combo->addItem(baseline_.exists ? "保持当前设置"
                                                 : "数据库默认值",
@@ -211,7 +211,7 @@ void SequenceDialog::updatePreview() {
             profile_.readOnly ? QString("此连接为只读，序列参数仅供查看。")
             : profile_.http.enabled
                 ? QString("此连接仅可读取定义，请使用直连或 SSH 修改参数。")
-            : profile_.driver == navidog::DatabaseKind::PolarDbX &&
+            : profile_.driver == quesail::DatabaseKind::PolarDbX &&
                     type == "GROUP"
                 ? QString("GROUP "
                           "序列仅允许显式重设起点，请使用编辑定义；此表单保留原"
@@ -222,7 +222,7 @@ void SequenceDialog::updatePreview() {
         try {
             if (name_->text().trimmed().isEmpty())
                 throw std::runtime_error("请填写序列名称");
-            sql_ = navidog::sequenceParameterSql(profile_, baseline_,
+            sql_ = quesail::sequenceParameterSql(profile_, baseline_,
                                                  desiredNode(), values());
             message = baseline_.creationContext["maxValueOnly"].toBool()
                           ? QString("此版本仅支持修改最大值，不重置序列起点。请"
@@ -246,14 +246,14 @@ void SequenceDialog::updatePreview() {
     close_->setText(busy_ ? "停止" : "关闭");
 }
 void SequenceDialog::acceptDefinition(
-    const navidog::SourceDefinition &definition) {
+    const quesail::SourceDefinition &definition) {
     baseline_ = definition;
     node_ = definition.node;
     loaded_ = true;
     reloadRequired_ = false;
     busy_ = false;
     name_->setText(node_.object);
-    values_ = navidog::sequenceParameterDefaults(profile_, baseline_);
+    values_ = quesail::sequenceParameterDefaults(profile_, baseline_);
     rebuildFields();
 }
 void SequenceDialog::setBusy(bool busy) {
@@ -268,7 +268,7 @@ void SequenceDialog::loadFailed(const QString &error) {
     updatePreview();
     message_->setText(error);
 }
-void SequenceDialog::showResult(const navidog::SourceDesignResult &result) {
+void SequenceDialog::showResult(const quesail::SourceDesignResult &result) {
     busy_ = false;
     changed_ |= result.applied || result.partial;
     if (result.applied && result.refreshError.isEmpty()) {

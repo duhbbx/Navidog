@@ -8,7 +8,7 @@
 #include <cmath>
 #include <limits>
 
-namespace navidog::generation {
+namespace quesail::generation {
 [[noreturn]] void fail(const QString& message) {
     throw std::runtime_error(message.toStdString());
 }

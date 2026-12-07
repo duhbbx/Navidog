@@ -1,14 +1,14 @@
 #pragma once
 
 #include "http_json.hpp"
-#include "navidog/rabbitmq_commands.hpp"
+#include "quesail/rabbitmq_commands.hpp"
 
 #include <QMap>
 #include <optional>
 
-namespace navidog { struct ArtemisCommand; }
+namespace quesail { struct ArtemisCommand; }
 
-namespace navidog::native {
+namespace quesail::native {
 
 struct StompFrame {
     QByteArray command;

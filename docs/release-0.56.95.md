@@ -1,4 +1,4 @@
-# Navidog 0.56.95 · Redis 数据浏览和命令台
+# Quesail 0.56.95 · Redis 数据浏览和命令台
 
 - 键列表支持按键名、字符串值或两者搜索，以及键类型、无过期筛选和自定义前缀分隔符。显示已加载数量、类型和 TTL。值搜索检查字符串值的前 4 KiB。
 - 键详情支持刷新、自动刷新、复制、编辑和删除。字符串按原始字节显示，可选择压缩、Base64、MessagePack、Protobuf 字段及 PHP、Pickle、Java 的基本数据预览，以及 UTF-8、ASCII、Binary、JSON、Unicode JSON、YAML、XML、Hex 或 Base64 视图。

@@ -1,12 +1,12 @@
 #include "sql_literal.hpp"
 #include "sqlserver_dynamic.hpp"
 #include "parser.hpp"
-#include "navidog/sql/compiler/dialect_features.hpp"
+#include "quesail/sql/compiler/dialect_features.hpp"
 #include <algorithm>
 #include <charconv>
 #include <limits>
 
-namespace navidog::sql::compiler {
+namespace quesail::sql::compiler {
 namespace {
 int hexDigit(char ch) {
   if (ch >= '0' && ch <= '9') return ch - '0';
@@ -510,4 +510,4 @@ void checkStatementSqlLiterals(const Compilation &outer, std::vector<Diagnostic>
   }
 }
 
-} // namespace navidog::sql::compiler
+} // namespace quesail::sql::compiler

@@ -1,4 +1,4 @@
-# Navidog 0.58.82
+# Quesail 0.58.82
 
 - Open a local RisingWave deployment SQL file alongside the server function signature. The viewer checks the function name and input types. The server catalog supplies the language and, for external deployments, the sanitized origin.
 

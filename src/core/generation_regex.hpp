@@ -4,7 +4,7 @@
 #include <memory>
 #include <random>
 
-namespace navidog::generation {
+namespace quesail::generation {
 
 class Regex {
 public:

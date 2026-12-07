@@ -1,4 +1,4 @@
-# Navidog 0.58.67
+# Quesail 0.58.67
 
 - Caché table maintenance can validate a persistent class's indexes and update the selected table's query statistics. The task reports the result from the server.
 - Select the official CacheDB.jar with the object binding, or place the matching cache-db-2.0.0.jar beside the Caché JDBC driver.

@@ -1,10 +1,10 @@
-#include "navidog/timescale_design.hpp"
-#include "navidog/database_tools.hpp"
+#include "quesail/timescale_design.hpp"
+#include "quesail/database_tools.hpp"
 #include <QRegularExpression>
 #include <QSet>
 #include <algorithm>
 
-namespace navidog {
+namespace quesail {
 namespace {
 constexpr auto engine = DatabaseKind::TimescaleDb;
 [[noreturn]] void fail(const QString& message) { throw std::runtime_error(message.toStdString()); }

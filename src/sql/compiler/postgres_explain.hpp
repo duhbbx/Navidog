@@ -1,7 +1,7 @@
 #pragma once
-#include "navidog/sql/compiler/compiler.hpp"
+#include "quesail/sql/compiler/compiler.hpp"
 
-namespace navidog::sql::compiler {
+namespace quesail::sql::compiler {
 enum class PgExplainOptionProfile { Shared, PostgreSql, Yugabyte, YugabytePlanIds };
 struct PgExplainOptionSpec {
   PgExplainOptionKind kind;

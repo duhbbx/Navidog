@@ -7,7 +7,7 @@
 #include <set>
 #include <utility>
 
-namespace navidog::sql::compiler {
+namespace quesail::sql::compiler {
 namespace {
 using Storage = FabricWarehouseTableStorage;
 
@@ -594,4 +594,4 @@ std::optional<Diagnostic> alterFabricWarehouseTable(TableDefinition &table, cons
   table.fabricWarehouse = std::move(storage);
   return {};
 }
-} // namespace navidog::sql::compiler
+} // namespace quesail::sql::compiler

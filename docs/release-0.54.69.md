@@ -1,4 +1,4 @@
-# Navidog 0.54.69
+# Quesail 0.54.69
 
 ## Anonymous blocks and query loop completion
 

@@ -1,29 +1,29 @@
-#include "navidog/database_sql.hpp"
-#include "navidog/standard_routines.hpp"
-#include "navidog/databend_routines.hpp"
-#include "navidog/ivorysql_identifiers.hpp"
-#include "navidog/package_design.hpp"
-#include "navidog/routine_design.hpp"
-#include "navidog/jdbc_routine_call.hpp"
-#include "navidog/vendor_routines.hpp"
-#include "navidog/redshift_routines.hpp"
-#include "navidog/iris_sources.hpp"
+#include "quesail/database_sql.hpp"
+#include "quesail/standard_routines.hpp"
+#include "quesail/databend_routines.hpp"
+#include "quesail/ivorysql_identifiers.hpp"
+#include "quesail/package_design.hpp"
+#include "quesail/routine_design.hpp"
+#include "quesail/jdbc_routine_call.hpp"
+#include "quesail/vendor_routines.hpp"
+#include "quesail/redshift_routines.hpp"
+#include "quesail/iris_sources.hpp"
 #include "../src/core/intersystems_atelier.hpp"
 #include <QJsonArray>
 #include <QJsonDocument>
-#include "navidog/object_management.hpp"
-#include "navidog/node_actions.hpp"
-#include "navidog/query_service.hpp"
+#include "quesail/object_management.hpp"
+#include "quesail/node_actions.hpp"
+#include "quesail/query_service.hpp"
 #include <QSignalSpy>
 #include "jdbc_bridge.hpp"
 #include <QTemporaryDir>
 #include <QTest>
 #include <QFileInfo>
 #include <algorithm>
-#ifdef NAVIDOG_ROUTINE_DUCKDB
+#ifdef QUESAIL_ROUTINE_DUCKDB
 #include <duckdb.h>
 #endif
-using namespace navidog;
+using namespace quesail;
 namespace {
 ConnectionProfile profile(DatabaseKind k) {
     ConnectionProfile p;p.driver=k;p.database="app";p.tls=false;return p;
@@ -61,14 +61,14 @@ QueryResult rows(std::initializer_list<QVector<QVariant>> values, const QStringL
     QueryResult r;r.columns=columns;for(const auto& row:values)r.rows<<row;return r;
 }
 ConnectionProfile disposableProfile() {
-    if(qEnvironmentVariable("NAVIDOG_ROUTINE_FIXTURE")!="disposable")
+    if(qEnvironmentVariable("QUESAIL_ROUTINE_FIXTURE")!="disposable")
         throw std::runtime_error("Routine integration tests require a newly created disposable fixture");
     ConnectionProfile p;
-    p.driver=databaseKindFromKey(qEnvironmentVariable("NAVIDOG_ROUTINE_KIND"));
-    p.host="127.0.0.1";p.port=qEnvironmentVariableIntValue("NAVIDOG_ROUTINE_PORT");
-    p.database=qEnvironmentVariable("NAVIDOG_ROUTINE_DATABASE");
-    p.user=qEnvironmentVariable("NAVIDOG_ROUTINE_USER");p.password=qEnvironmentVariable("NAVIDOG_ROUTINE_PASSWORD");
-    p.jdbcDriverJar=qEnvironmentVariable("NAVIDOG_ROUTINE_JAR");p.jdbcDriverClass=qEnvironmentVariable("NAVIDOG_ROUTINE_CLASS");p.jdbcConnectionUrl=qEnvironmentVariable("NAVIDOG_ROUTINE_URL");
+    p.driver=databaseKindFromKey(qEnvironmentVariable("QUESAIL_ROUTINE_KIND"));
+    p.host="127.0.0.1";p.port=qEnvironmentVariableIntValue("QUESAIL_ROUTINE_PORT");
+    p.database=qEnvironmentVariable("QUESAIL_ROUTINE_DATABASE");
+    p.user=qEnvironmentVariable("QUESAIL_ROUTINE_USER");p.password=qEnvironmentVariable("QUESAIL_ROUTINE_PASSWORD");
+    p.jdbcDriverJar=qEnvironmentVariable("QUESAIL_ROUTINE_JAR");p.jdbcDriverClass=qEnvironmentVariable("QUESAIL_ROUTINE_CLASS");p.jdbcConnectionUrl=qEnvironmentVariable("QUESAIL_ROUTINE_URL");
     if(p.driver==DatabaseKind::Spanner)p.credentialSource=CredentialSource::Passwordless;
     p.tls=p.driver==DatabaseKind::MySQL || p.driver==DatabaseKind::GreatSql || p.driver==DatabaseKind::PolarDbXStandard;p.advanced.connectTimeout=5;
     return p;
@@ -355,7 +355,7 @@ private slots:
         auto h2Procedure=node();
         h2Procedure.kind="procedure";
         const auto h2Profile=profile(DatabaseKind::H2);
-        QVERIFY(sourceTemplate(h2Profile,h2Procedure).contains("void navidogProcedure()"));
+        QVERIFY(sourceTemplate(h2Profile,h2Procedure).contains("void quesailProcedure()"));
         SourceDefinition h2Definition;
         h2Definition.node=h2Procedure;
         QCOMPARE(sourceCallSql(h2Profile,h2Definition),QString(R"(CALL "owned"."owned_routine"();)"));
@@ -757,10 +757,10 @@ private slots:
         auto input=QHash<int,JdbcRoutineArgument>{{0,{JdbcRoutineArgumentMode::Value,"5"}}};
         const auto call=jdbcRoutineCall(profileValue.driver,definition,input);
         const auto trial=trinoRoutineTrialSql(definition);
-        QVERIFY(trial.startsWith(R"(WITH FUNCTION "navidog_preview_function"(p_value integer))"));
+        QVERIFY(trial.startsWith(R"(WITH FUNCTION "quesail_preview_function"(p_value integer))"));
         QVERIFY(trial.contains("RETURN p_value * 7;"));
         QVERIFY(!trial.contains("SECURITY DEFINER"));
-        QVERIFY(trial.endsWith(R"(SELECT "navidog_preview_function"(CAST(? AS integer)) AS RESULT)"));
+        QVERIFY(trial.endsWith(R"(SELECT "quesail_preview_function"(CAST(? AS integer)) AS RESULT)"));
 
         MetadataDatabase database;
         database.replies << rows({{35}},{"RESULT"});
@@ -783,7 +783,7 @@ private slots:
                 QString(definition.sql).replace("app.owned","other.owned"),
                 QString(definition.sql).replace("p_value * 7","?"),
                 QString(definition.sql).replace("p_value integer","p_value bigint"),
-                QString(definition.sql).replace("p_value * 7","navidog_preview_function(p_value)")}) {
+                QString(definition.sql).replace("p_value * 7","quesail_preview_function(p_value)")}) {
             auto invalid=definition;
             invalid.sql=bad;
             QVERIFY_EXCEPTION_THROWN(trinoRoutineTrialSql(invalid),std::runtime_error);
@@ -827,16 +827,16 @@ private slots:
     }
     void h2AliasLifecycleAndFailedCompilationRestoresDefinition_data() {
         QTest::addColumn<QString>("jar");QTest::addColumn<bool>("legacy");
-        QTest::newRow("h2-current")<<qEnvironmentVariable("NAVIDOG_ROUTINE_H2_JAR")<<false;
-        const auto jar=qEnvironmentVariable("NAVIDOG_ROUTINE_H2_LEGACY_JAR");
+        QTest::newRow("h2-current")<<qEnvironmentVariable("QUESAIL_ROUTINE_H2_JAR")<<false;
+        const auto jar=qEnvironmentVariable("QUESAIL_ROUTINE_H2_LEGACY_JAR");
         if(!jar.isEmpty())QTest::newRow("h2-2.1-manual-jdbc")<<jar<<true;
     }
     void h2AliasLifecycleAndFailedCompilationRestoresDefinition() {
-#ifndef NAVIDOG_ROUTINE_JDBC
+#ifndef QUESAIL_ROUTINE_JDBC
         QSKIP("JDBC support is disabled");
 #else
         QFETCH(QString,jar);QFETCH(bool,legacy);
-        if(jar.isEmpty())QSKIP("Set NAVIDOG_ROUTINE_H2_JAR to test an owned temporary H2 database");
+        if(jar.isEmpty())QSKIP("Set QUESAIL_ROUTINE_H2_JAR to test an owned temporary H2 database");
         QTemporaryDir temp;QVERIFY(temp.isValid());
         auto p=profile(legacy?DatabaseKind::H2Legacy:DatabaseKind::H2);p.h2File=true;p.user="sa";p.database=temp.filePath("routines.mv.db");
         p.jdbcDriverJar=jar;p.credentialSource=CredentialSource::Passwordless;
@@ -895,7 +895,7 @@ private slots:
 #endif
     }
     void duckDbMacrosPreserveDefaultsTypesOverloadsAndTableResults() {
-#ifndef NAVIDOG_ROUTINE_DUCKDB
+#ifndef QUESAIL_ROUTINE_DUCKDB
         QSKIP("DuckDB support is disabled");
 #else
         QTemporaryDir temp;QVERIFY(temp.isValid());const auto path=temp.filePath("macros.duckdb");
@@ -945,7 +945,7 @@ private slots:
 #endif
     }
     void disposableServerProbe() {
-        if(qEnvironmentVariable("NAVIDOG_ROUTINE_FIXTURE").isEmpty())QSKIP("No disposable server requested");
+        if(qEnvironmentVariable("QUESAIL_ROUTINE_FIXTURE").isEmpty())QSKIP("No disposable server requested");
         try {
             const auto p=disposableProfile();auto db=connectDatabase(p);
             const auto query=p.driver==DatabaseKind::Firebird?"SELECT 1 FROM RDB$DATABASE":
@@ -954,7 +954,7 @@ private slots:
         }catch(const std::exception& e){QFAIL(e.what());}
     }
     void disposableServerPackageLifecycle() {
-        if(qEnvironmentVariable("NAVIDOG_ROUTINE_FIXTURE").isEmpty())QSKIP("No disposable server requested");
+        if(qEnvironmentVariable("QUESAIL_ROUTINE_FIXTURE").isEmpty())QSKIP("No disposable server requested");
         const auto p=disposableProfile();if(!supportsPackages(p.driver))QSKIP("No native packages");
         try {
             const auto c=cancellation();auto db=connectDatabase(p);auto n=node("packageSpec");n.schema=namespaceFor(p);n.database=p.database;n.object=n.name="OWNED_PACKAGE";
@@ -991,9 +991,9 @@ private slots:
         }catch(const std::exception& e){QFAIL(e.what());}
     }
     void ownedStandardRoutineLifecycle() {
-        if(qEnvironmentVariable("NAVIDOG_ROUTINE_STANDARD_OWNED")!="1")QSKIP("Start a newly owned HyperSQL / Derby network fixture");
-        auto p=profile(databaseKindFromKey(qEnvironmentVariable("NAVIDOG_ROUTINE_STANDARD_KIND")));p.user=p.driver==DatabaseKind::Derby?"APP":"SA";p.password=qEnvironmentVariable("NAVIDOG_ROUTINE_STANDARD_PASSWORD");
-        p.jdbcDriverJar=qEnvironmentVariable("NAVIDOG_ROUTINE_STANDARD_JAR");p.jdbcDriverClass=qEnvironmentVariable("NAVIDOG_ROUTINE_STANDARD_CLASS");p.jdbcConnectionUrl=qEnvironmentVariable("NAVIDOG_ROUTINE_STANDARD_URL");
+        if(qEnvironmentVariable("QUESAIL_ROUTINE_STANDARD_OWNED")!="1")QSKIP("Start a newly owned HyperSQL / Derby network fixture");
+        auto p=profile(databaseKindFromKey(qEnvironmentVariable("QUESAIL_ROUTINE_STANDARD_KIND")));p.user=p.driver==DatabaseKind::Derby?"APP":"SA";p.password=qEnvironmentVariable("QUESAIL_ROUTINE_STANDARD_PASSWORD");
+        p.jdbcDriverJar=qEnvironmentVariable("QUESAIL_ROUTINE_STANDARD_JAR");p.jdbcDriverClass=qEnvironmentVariable("QUESAIL_ROUTINE_STANDARD_CLASS");p.jdbcConnectionUrl=qEnvironmentVariable("QUESAIL_ROUTINE_STANDARD_URL");
         p.advanced.connectTimeout=5;const auto c=cancellation();auto n=node();n.database=p.database;n.schema=p.driver==DatabaseKind::Derby?"APP":"PUBLIC";n.object=n.name="OWNED_NATIVE_FUNCTION";
         QString phase="create function";try{
             auto result=applySourceChanges(p,{},n,sourceTemplate(p,n),false,c);QVERIFY2(result.applied,qPrintable(result.error));QVERIFY2(result.refreshError.isEmpty(),qPrintable(result.refreshError));n=result.definition.node;
@@ -1020,7 +1020,7 @@ private slots:
         }catch(const std::exception& e){QFAIL(qPrintable(phase+": "+QString::fromUtf8(e.what())));}
     }
     void disposableOscarDefaultsAndOutputParameters() {
-        if(qEnvironmentVariable("NAVIDOG_ROUTINE_FIXTURE").isEmpty())QSKIP("No disposable server requested");
+        if(qEnvironmentVariable("QUESAIL_ROUTINE_FIXTURE").isEmpty())QSKIP("No disposable server requested");
         const auto p=disposableProfile();if(p.driver!=DatabaseKind::Oscar)QSKIP("OSCAR fixture only");
         try{
             const auto c=cancellation();auto db=connectDatabase(p);auto n=node();n.database=p.database;n.schema=p.user.toUpper();n.object=n.name="OWNED_NATIVE_DEFAULTS";
@@ -1070,7 +1070,7 @@ private slots:
         }catch(const std::exception& e){QFAIL(e.what());}
     }
     void disposableXuguLargeDefinitionRoundTrip() {
-        if(qEnvironmentVariable("NAVIDOG_ROUTINE_FIXTURE").isEmpty())QSKIP("No disposable server requested");
+        if(qEnvironmentVariable("QUESAIL_ROUTINE_FIXTURE").isEmpty())QSKIP("No disposable server requested");
         const auto p=disposableProfile();if(p.driver!=DatabaseKind::XuguDb)QSKIP("XuguDB fixture only");
         try{
             const auto c=cancellation();auto n=node();n.database=p.database;n.schema=p.user.toUpper();n.object=n.name="OWNED_LARGE_DEFINITION";
@@ -1081,7 +1081,7 @@ private slots:
         }catch(const std::exception& e){QFAIL(e.what());}
     }
     void disposableIvoryCaseModesCannotRetargetDeletion() {
-        if(qEnvironmentVariable("NAVIDOG_ROUTINE_FIXTURE").isEmpty())QSKIP("No disposable server requested");
+        if(qEnvironmentVariable("QUESAIL_ROUTINE_FIXTURE").isEmpty())QSKIP("No disposable server requested");
         const auto p=disposableProfile();if(p.driver!=DatabaseKind::IvorySql)QSKIP("IvorySQL fixture only");
         try{
             const auto c=cancellation();auto n=node();n.database=p.database;n.schema="owned_routines";n.object=n.name="owned_case_guard";
@@ -1095,7 +1095,7 @@ private slots:
         }catch(const std::exception& e){QFAIL(e.what());}
     }
     void disposableDatabendRoutinesPreserveGrantsTagsAndOverloads() {
-        if(qEnvironmentVariable("NAVIDOG_ROUTINE_FIXTURE").isEmpty())QSKIP("No disposable server requested");
+        if(qEnvironmentVariable("QUESAIL_ROUTINE_FIXTURE").isEmpty())QSKIP("No disposable server requested");
         const auto p=disposableProfile();if(p.driver!=DatabaseKind::Databend)QSKIP("Databend fixture only");
         try{
             const auto c=cancellation();auto db=connectDatabase(p);auto n=node("procedure");n.database=p.database;n.schema.clear();n.object=n.name="owned_access_proc";
@@ -1126,7 +1126,7 @@ private slots:
         }catch(const std::exception& e){QFAIL(e.what());}
     }
     void disposableInformixRoutineFailures() {
-        if(qEnvironmentVariable("NAVIDOG_ROUTINE_FIXTURE").isEmpty())QSKIP("No disposable server requested");
+        if(qEnvironmentVariable("QUESAIL_ROUTINE_FIXTURE").isEmpty())QSKIP("No disposable server requested");
         const auto p=disposableProfile();if(p.driver!=DatabaseKind::GBase8s && p.driver!=DatabaseKind::Informix)QSKIP("SPL fixture only");
         try{
             const auto c=cancellation();auto db=connectDatabase(p);auto n=node();n.schema=p.user;n.database=p.database;n.object=n.name="owned_routine_recovery";
@@ -1142,7 +1142,7 @@ private slots:
         }catch(const std::exception& e){QFAIL(e.what());}
     }
     void disposableServerRoutineLifecycle() {
-        if(qEnvironmentVariable("NAVIDOG_ROUTINE_FIXTURE").isEmpty())QSKIP("No disposable server requested");
+        if(qEnvironmentVariable("QUESAIL_ROUTINE_FIXTURE").isEmpty())QSKIP("No disposable server requested");
         try {
             const auto p=disposableProfile();const auto k=routineSqlKind(p.driver);const auto c=cancellation();
             auto db=connectDatabase(p);const auto schema=namespaceFor(p);
@@ -1165,8 +1165,8 @@ private slots:
                 const auto before=result.definition;
                 const bool grantFixture=isMySqlFamily(k) && p.driver!=DatabaseKind::Dolt && kind=="function";
                 if(grantFixture) {
-                    auto grant=db->execute("CREATE USER 'navidog_owned_reader'@'%' IDENTIFIED BY '"+p.password+"'",{},c);QVERIFY2(grant.error.isEmpty(),qPrintable(grant.error));
-                    grant=db->execute("GRANT EXECUTE ON FUNCTION "+target(p,schema,n.object)+" TO 'navidog_owned_reader'@'%' WITH GRANT OPTION",{},c);QVERIFY2(grant.error.isEmpty(),qPrintable(grant.error));
+                    auto grant=db->execute("CREATE USER 'quesail_owned_reader'@'%' IDENTIFIED BY '"+p.password+"'",{},c);QVERIFY2(grant.error.isEmpty(),qPrintable(grant.error));
+                    grant=db->execute("GRANT EXECUTE ON FUNCTION "+target(p,schema,n.object)+" TO 'quesail_owned_reader'@'%' WITH GRANT OPTION",{},c);QVERIFY2(grant.error.isEmpty(),qPrintable(grant.error));
                 }
                 QVERIFY(!before.sql.isEmpty());QVERIFY(!before.parameters.isEmpty());
                 auto folder=n;folder.kind=kind=="function"?"functions":"procedures";folder.object.clear();folder.key.clear();
@@ -1218,13 +1218,13 @@ private slots:
                     } else QVERIFY2(!bad.error.isEmpty(),"Rejected compilation must report a server error");
                 }
                 if(grantFixture) {
-                    auto reader=p;reader.user=p.driver==DatabaseKind::OceanBase?"navidog_owned_reader@test":"navidog_owned_reader";auto granted=connectDatabase(reader);
+                    auto reader=p;reader.user=p.driver==DatabaseKind::OceanBase?"quesail_owned_reader@test":"quesail_owned_reader";auto granted=connectDatabase(reader);
                     auto check=granted->execute("SELECT "+target(p,schema,n.object)+"(5)",{},c);QVERIFY2(check.error.isEmpty(),qPrintable(check.error));QCOMPARE(check.rows[0][0].toInt(),12);
                     const auto edited=result.definition;auto invalid=edited.sql;invalid.replace(QRegularExpression("RETURN\\s+[^;]+;",QRegularExpression::CaseInsensitiveOption),"RETURN ;");QVERIFY(invalid!=edited.sql);
                     const auto failed=applySourceChanges(p,edited,n,invalid,false,c);
                     QVERIFY(!failed.applied);QVERIFY2(failed.restored,qPrintable(failed.error+"\n"+failed.warning));
                     check=granted->execute("SELECT "+target(p,schema,n.object)+"(5)",{},c);QVERIFY2(check.error.isEmpty(),qPrintable(check.error));QCOMPARE(check.rows[0][0].toInt(),12);
-                    const auto privileges=db->execute("SELECT Proc_priv FROM mysql.procs_priv WHERE User='navidog_owned_reader' AND Db='"+p.database+"' AND Routine_name='"+n.object+"'",{},c);
+                    const auto privileges=db->execute("SELECT Proc_priv FROM mysql.procs_priv WHERE User='quesail_owned_reader' AND Db='"+p.database+"' AND Routine_name='"+n.object+"'",{},c);
                     QVERIFY2(privileges.error.isEmpty(),qPrintable(privileges.error));QVERIFY(privileges.rows[0][0].toString().contains("Grant",Qt::CaseInsensitive));
                 }
                 if(kind=="function" && (usesNativePostgres(k) || k==DatabaseKind::Db2)) {
@@ -1249,7 +1249,7 @@ private slots:
         }catch(const std::exception& e){QFAIL(e.what());}
     }
     void disposableFirebirdServicePreservesTransactionsAndReleasesIdleAttachments() {
-        if(qEnvironmentVariable("NAVIDOG_ROUTINE_FIXTURE").isEmpty())QSKIP("No disposable server requested");
+        if(qEnvironmentVariable("QUESAIL_ROUTINE_FIXTURE").isEmpty())QSKIP("No disposable server requested");
         auto p=disposableProfile();if(p.driver!=DatabaseKind::Firebird)QSKIP("Firebird attachment behavior only");
         p.id="owned-firebird-service";
         auto n=node();n.schema.clear();n.database=p.database;n.name=n.object="OWNED_SERVICE_FUNCTION";
@@ -1298,7 +1298,7 @@ private slots:
         const auto dropped=drops[0][1].value<CatalogObjectChangeResult>();QVERIFY2(dropped.applied,qPrintable(dropped.error));
     }
     void disposableIrisEditsPreserveAttributesGrantsAndQueryMembers() {
-        if(qEnvironmentVariable("NAVIDOG_ROUTINE_FIXTURE").isEmpty())QSKIP("No disposable server requested");
+        if(qEnvironmentVariable("QUESAIL_ROUTINE_FIXTURE").isEmpty())QSKIP("No disposable server requested");
         const auto p=disposableProfile();if(p.driver!=DatabaseKind::Iris)QSKIP("IRIS class source behavior only");
         try {
             const auto c=cancellation();auto db=connectDatabase(p);auto n=node();n.schema="SQLUser";n.database=p.database;n.name=n.object="OwnedGuardFunction";
@@ -1307,9 +1307,9 @@ private slots:
             n=saved.definition.node;const auto className=saved.definition.creationContext["className"].toString();
             const auto metadataSql="SELECT FormalSpec,ReturnType,ReturnTypeParams,\"Final\",SqlName,SqlProc FROM %Dictionary.MethodDefinition WHERE parent='"+className+"'";
             const auto attributes=db->execute(metadataSql,{},c);QVERIFY2(attributes.error.isEmpty(),qPrintable(attributes.error));QCOMPARE(attributes.rows.size(),1);
-            auto r=db->execute("CREATE USER navidog_owned_reader IDENTIFIED BY '"+p.password+"'",{},c);QVERIFY2(r.error.isEmpty(),qPrintable(r.error));
-            r=db->execute("GRANT EXECUTE ON SQLUser.OwnedGuardFunction TO navidog_owned_reader",{},c);QVERIFY2(r.error.isEmpty(),qPrintable(r.error));
-            auto readerProfile=p;readerProfile.user="navidog_owned_reader";auto reader=connectDatabase(readerProfile);
+            auto r=db->execute("CREATE USER quesail_owned_reader IDENTIFIED BY '"+p.password+"'",{},c);QVERIFY2(r.error.isEmpty(),qPrintable(r.error));
+            r=db->execute("GRANT EXECUTE ON SQLUser.OwnedGuardFunction TO quesail_owned_reader",{},c);QVERIFY2(r.error.isEmpty(),qPrintable(r.error));
+            auto readerProfile=p;readerProfile.user="quesail_owned_reader";auto reader=connectDatabase(readerProfile);
             auto body=saved.definition.sql;body.replace("QUIT pvalue","QUIT pvalue+7");
             saved=applySourceChanges(p,saved.definition,n,body,false,c);QVERIFY2(saved.applied,qPrintable(saved.error));
             QCOMPARE(db->execute(metadataSql,{},c).rows,attributes.rows);
@@ -1331,7 +1331,7 @@ private slots:
         }catch(const std::exception& e){QFAIL(e.what());}
     }
     void disposableServerTriggerLifecycle() {
-        if(qEnvironmentVariable("NAVIDOG_ROUTINE_FIXTURE").isEmpty())QSKIP("No disposable server requested");
+        if(qEnvironmentVariable("QUESAIL_ROUTINE_FIXTURE").isEmpty())QSKIP("No disposable server requested");
         try {
             const auto p=disposableProfile();const auto k=routineSqlKind(p.driver);const auto c=cancellation();
             if(!supportsSourceDesign(p.driver,"trigger"))QSKIP("This engine has no supported DML triggers");
@@ -1344,7 +1344,7 @@ private slots:
             auto sql=sourceTemplate(p,n);
             if(p.driver==DatabaseKind::Oscar)sql.replace("FOR EACH ROW","REFERENCING NEW AS NEW OLD AS OLD\nFOR EACH ROW");
             if(usesPostgresTriggers(p.driver))sql.replace("RETURN NEW;","INSERT INTO "+qualifiedLog+" VALUES("+(p.driver==DatabaseKind::CockroachDb?QString("(NEW).n"):QString("NEW.n"))+"); RETURN NEW;");
-            else if(k==DatabaseKind::MySQL || isMySqlFamily(k))sql.replace("SET @navidog_trigger_seen = 1;","INSERT INTO "+qualifiedLog+" VALUES(NEW.n);");
+            else if(k==DatabaseKind::MySQL || isMySqlFamily(k))sql.replace("SET @quesail_trigger_seen = 1;","INSERT INTO "+qualifiedLog+" VALUES(NEW.n);");
             else if(usesOracleTriggers(p.driver))sql.replace("NULL;","INSERT INTO "+qualifiedLog+" VALUES("+QString(":NEW.n")+");");
             else if(k==DatabaseKind::SQLServer)sql.replace("-- 使用 inserted / deleted 逻辑表处理所有受影响的行","INSERT INTO "+qualifiedLog+" SELECT n FROM inserted;");
             else if(k==DatabaseKind::Db2)sql.replace("SET v_value = v_value;","INSERT INTO "+qualifiedLog+" VALUES(new_row.n);");

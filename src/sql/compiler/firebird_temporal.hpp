@@ -1,10 +1,10 @@
 #pragma once
 
-#include "navidog/sql/compiler/types.hpp"
+#include "quesail/sql/compiler/types.hpp"
 #include <array>
 #include <string_view>
 
-namespace navidog::sql::compiler {
+namespace quesail::sql::compiler {
 
 inline constexpr std::array<std::string_view, 10> firebirdExtractFields{
     "YEAR", "MONTH", "DAY", "WEEK", "WEEKDAY", "YEARDAY", "HOUR", "MINUTE", "SECOND", "MILLISECOND"};
@@ -25,4 +25,4 @@ struct FirebirdTemporalLiteral {
 std::string_view firebirdTimeZoneError(std::string_view zone);
 FirebirdTemporalLiteral inspectFirebirdTemporalLiteral(TypeFamily family, std::string_view value, bool legacy);
 
-} // namespace navidog::sql::compiler
+} // namespace quesail::sql::compiler

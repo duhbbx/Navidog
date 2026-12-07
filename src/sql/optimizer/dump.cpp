@@ -1,6 +1,6 @@
-#include "navidog/sql/optimizer/optimizer.hpp"
-#include "navidog/sql/optimizer/interpreter.hpp"
-#include "navidog/sql/optimizer/rel_metadata.hpp"
+#include "quesail/sql/optimizer/optimizer.hpp"
+#include "quesail/sql/optimizer/interpreter.hpp"
+#include "quesail/sql/optimizer/rel_metadata.hpp"
 #include <algorithm>
 #include <chrono>
 #include <iomanip>
@@ -9,7 +9,7 @@
 #include <sstream>
 #include <stdexcept>
 #include <streambuf>
-namespace navidog::sql::optimizer {
+namespace quesail::sql::optimizer {
 namespace {
 class Buffer : public std::streambuf {
   std::size_t limit;
@@ -530,4 +530,4 @@ std::string dumpInterpretation(const Interpretation &result) {
   out << "]}";
   return buffer.take();
 }
-} // namespace navidog::sql::optimizer
+} // namespace quesail::sql::optimizer

@@ -4,7 +4,7 @@
 #include <charconv>
 #include <limits>
 
-namespace navidog::sql::compiler {
+namespace quesail::sql::compiler {
 namespace {
 using Action = MySqlReplicationAction;
 using Until = MySqlReplicationStopAt;
@@ -381,4 +381,4 @@ Statement Parser::mySqlReplicationStatement() {
   command->channel = channel();
   return result;
 }
-} // namespace navidog::sql::compiler
+} // namespace quesail::sql::compiler

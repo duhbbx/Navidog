@@ -6,7 +6,7 @@
 #include <QJsonObject>
 #include <QXmlStreamReader>
 #include <QXmlStreamWriter>
-#ifdef NAVIDOG_REDIS_ZLIB
+#ifdef QUESAIL_REDIS_ZLIB
 #include <zlib.h>
 #endif
 #include <cmath>
@@ -14,12 +14,12 @@
 #include <optional>
 #include <stdexcept>
 
-namespace navidog::ui {
+namespace quesail::ui {
 namespace {
 constexpr qsizetype outputLimit = 256 * 1024;
 
 QByteArray decompress([[maybe_unused]] const QByteArray &bytes, [[maybe_unused]] int window) {
-#ifdef NAVIDOG_REDIS_ZLIB
+#ifdef QUESAIL_REDIS_ZLIB
     z_stream stream{};
     if (inflateInit2(&stream, window) != Z_OK) throw std::runtime_error("无法初始化解压");
     QByteArray output(outputLimit + 1, '\0');
@@ -546,7 +546,7 @@ private:
 }
 
 bool redisCompressionAvailable() {
-#ifdef NAVIDOG_REDIS_ZLIB
+#ifdef QUESAIL_REDIS_ZLIB
     return true;
 #else
     return false;

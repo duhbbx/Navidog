@@ -1,7 +1,7 @@
 #include "parser.hpp"
 #include <algorithm>
 
-namespace navidog::sql::compiler {
+namespace quesail::sql::compiler {
 TableSource Parser::dialectRowSource() {
   fail("unsupported dialect row source", DiagnosticCode::UnsupportedSyntax);
 }
@@ -505,4 +505,4 @@ void Parser::fromClause(Statement &s) {
   }
   s.from = left;
 }
-} // namespace navidog::sql::compiler
+} // namespace quesail::sql::compiler

@@ -4,7 +4,7 @@
 #include <QScrollArea>
 #include <QSplitter>
 
-namespace navidog::ui {
+namespace quesail::ui {
 
 class PreferenceSwitch final : public CheckBox {
 public:
@@ -182,4 +182,4 @@ inline void applyPreferencesTheme(QDialog& dialog) {
     )"));
 }
 
-} // namespace navidog::ui
+} // namespace quesail::ui

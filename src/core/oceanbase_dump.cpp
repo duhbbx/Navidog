@@ -1,12 +1,12 @@
-#include "navidog/oceanbase_dump.hpp"
-#include "navidog/database_sql.hpp"
-#include "navidog/mysql_event_design.hpp"
+#include "quesail/oceanbase_dump.hpp"
+#include "quesail/database_sql.hpp"
+#include "quesail/mysql_event_design.hpp"
 #include <QMap>
 #include <QSet>
 #include <QVersionNumber>
 #include <stdexcept>
 
-namespace navidog {
+namespace quesail {
 namespace {
 [[noreturn]] void fail(const QString& message) {
     throw std::runtime_error(message.toStdString());
@@ -130,8 +130,8 @@ OceanBaseDumpObjects readOceanBaseDumpObjects(Database& db, const ConnectionProf
 
     dump.definitions += "\n-- Restore in a database with the original name for qualified view references.\n"
                         "-- OceanBase rebuilds materialized view rows and internal logs from the restored data.\n"
-                        "SET @navidog_saved_view_charset=@@character_set_client, "
-                        "@navidog_saved_view_collation=@@collation_connection;\n"
+                        "SET @quesail_saved_view_charset=@@character_set_client, "
+                        "@quesail_saved_view_collation=@@collation_connection;\n"
                         "SET character_set_client=utf8mb4, collation_connection=utf8mb4_bin;\n";
     for (const auto& master : viewLogs.keys())
         if (!views.contains(master)) dump.definitions += viewLogs.take(master).toUtf8();
@@ -140,8 +140,8 @@ OceanBaseDumpObjects readOceanBaseDumpObjects(Database& db, const ConnectionProf
         if (viewLogs.contains(key)) dump.definitions += viewLogs.take(key).toUtf8();
         if (dump.definitions.size() > 32*1024*1024) fail("OceanBase 视图定义超出完整转储上限。");
     }
-    dump.definitions += "SET character_set_client=@navidog_saved_view_charset, "
-                        "collation_connection=@navidog_saved_view_collation;\n";
+    dump.definitions += "SET character_set_client=@quesail_saved_view_charset, "
+                        "collation_connection=@quesail_saved_view_collation;\n";
     return dump;
 }
 }

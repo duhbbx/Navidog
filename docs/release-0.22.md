@@ -1,6 +1,6 @@
-# Navidog 0.22 与 SQL 编译基础阶段
+# Quesail 0.22 与 SQL 编译基础阶段
 
-桌面 0.22 已安装到 `/Applications/Navidog.app`，保留更新前最新的 10 个工作标签和草稿。
+桌面 0.22 已安装到 `/Applications/Quesail.app`，保留更新前最新的 10 个工作标签和草稿。
 
 - 选中左侧节点后，顶部“查询”、新建查询及查询菜单均创建真正的查询标签，继承连接、数据库和 Schema。
 - 查询标签各自拥有连接 / 数据库 / Schema 上下文，可切换或输入数据库和 Schema。PG 使用标签会话的 search_path，Oracle 使用 CURRENT_SCHEMA；更换上下文时保留 SQL，活动事务需确认回滚。

@@ -4,7 +4,7 @@
 #include <algorithm>
 #include <charconv>
 
-namespace navidog::sql::compiler {
+namespace quesail::sql::compiler {
 
 std::string_view db2IsolationName(Db2Isolation isolation) {
   switch (isolation) {
@@ -590,4 +590,4 @@ void Db2Parser::queryTail(SelectStatement &query) {
   }
 }
 
-} // namespace navidog::sql::compiler
+} // namespace quesail::sql::compiler

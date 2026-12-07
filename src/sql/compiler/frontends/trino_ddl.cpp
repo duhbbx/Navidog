@@ -1,9 +1,9 @@
 #include "frontends.hpp"
-#include "navidog/sql/compiler/dialect_features.hpp"
+#include "quesail/sql/compiler/dialect_features.hpp"
 #include <algorithm>
 #include <unordered_set>
 
-namespace navidog::sql::compiler {
+namespace quesail::sql::compiler {
 
 std::vector<BasicTrinoProperty<NamePart>> TrinoParser::trinoProperties(bool parenthesized) {
   if (parenthesized) expect("(");
@@ -267,4 +267,4 @@ Statement TrinoParser::refreshMaterializedView() {
   return statement;
 }
 
-} // namespace navidog::sql::compiler
+} // namespace quesail::sql::compiler

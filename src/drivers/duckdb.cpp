@@ -1,4 +1,4 @@
-#include "navidog/database.hpp"
+#include "quesail/database.hpp"
 #include "collector.hpp"
 #include "cancel_watch.hpp"
 #include <duckdb.h>
@@ -10,7 +10,7 @@
 #include <utility>
 #include <vector>
 
-namespace navidog {
+namespace quesail {
 namespace {
 struct Instance {
     duckdb_database handle = nullptr;

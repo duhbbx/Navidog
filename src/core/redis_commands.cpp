@@ -1,8 +1,8 @@
-#include "navidog/redis_commands.hpp"
+#include "quesail/redis_commands.hpp"
 #include <QSet>
 #include <QVersionNumber>
 
-namespace navidog {
+namespace quesail {
 RedisCommand parseRedisCommand(const QString& line) {
     RedisCommand command;
     const auto text = line.toUtf8();

@@ -1,12 +1,12 @@
 #include "frontends.hpp"
-#include "navidog/sql/compiler/script_context.hpp"
+#include "quesail/sql/compiler/script_context.hpp"
 
 #include <algorithm>
 #include <array>
 #include <charconv>
 #include <limits>
 
-namespace navidog::sql::compiler {
+namespace quesail::sql::compiler {
 namespace {
 constexpr auto maximumLimit = std::numeric_limits<std::int64_t>::max();
 constexpr auto minimumLimit = std::numeric_limits<std::int64_t>::min();
@@ -620,4 +620,4 @@ void validateSqlAnywhere(Compilation &c, QueryId root, const ScriptContext &cata
       if (action.column) checkNumbering(*action.column);
   }
 }
-} // namespace navidog::sql::compiler
+} // namespace quesail::sql::compiler

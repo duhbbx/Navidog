@@ -2,7 +2,7 @@
 #include <QTextCodec>
 #include <QString>
 #include <stdexcept>
-namespace navidog {
+namespace quesail {
 class ClientCodec {
     QTextCodec* codec_;
 public:

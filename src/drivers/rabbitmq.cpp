@@ -1,6 +1,6 @@
-#include "navidog/database.hpp"
-#include "navidog/rabbitmq_commands.hpp"
-#include "navidog/json_integer.hpp"
+#include "quesail/database.hpp"
+#include "quesail/rabbitmq_commands.hpp"
+#include "quesail/json_integer.hpp"
 #include "http_json.hpp"
 #include "rabbitmq_stomp.hpp"
 #include "collector.hpp"
@@ -8,7 +8,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 
-namespace navidog {
+namespace quesail {
 namespace {
 constexpr int maxPages = 100;
 

@@ -6,7 +6,7 @@
 #include "navigation_pane.hpp"
 #include "query_snippet_controller.hpp"
 #include "task_center.hpp"
-#include "navidog/sql_file_task.hpp"
+#include "quesail/sql_file_task.hpp"
 
 #include <QFileDialog>
 #include <QFileInfo>
@@ -21,8 +21,8 @@
 #include <algorithm>
 
 namespace {
-using namespace navidog;
-using namespace navidog::ui;
+using namespace quesail;
+using namespace quesail::ui;
 using Icon = QuickActionIcon;
 
 QString selectedName(const QComboBox& combo) {
@@ -147,8 +147,8 @@ private:
 };
 }
 
-void MainWindow::runDatabaseSqlFile(const QString& id, const navidog::CatalogNode& node) {
-    namespace appearance = navidog::ui::databaseActionForm;
+void MainWindow::runDatabaseSqlFile(const QString& id, const quesail::CatalogNode& node) {
+    namespace appearance = quesail::ui::databaseActionForm;
     auto* dialog = new Dialog(this);
     dialog->setObjectName("sqlFileTaskDialog");
     dialog->setProperty("databaseAction", true);
@@ -387,7 +387,7 @@ void MainWindow::runDatabaseSqlFile(const QString& id, const navidog::CatalogNod
         request.continueOnError = continueOnError->isEnabled() && continueOnError->isChecked();
         request.disableForeignKeys = disableForeignKeys->isEnabled() && disableForeignKeys->isChecked();
         if (expand->isChecked()) {
-            const auto store = navidog::localStorePath(owner->dataDirectory_);
+            const auto store = quesail::localStorePath(owner->dataDirectory_);
             const auto databaseScope = profile->driver == DatabaseKind::SQLite ? QString{} : profile->database;
             request.expandReferences = [store, key, databaseScope](const QString& sql) {
                 return expandStoredQuerySnippets(store, key, databaseScope, sql);

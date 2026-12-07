@@ -1,4 +1,4 @@
-#include "navidog/sql/compiler/dialect_features.hpp"
+#include "quesail/sql/compiler/dialect_features.hpp"
 #include "mysql_variables.hpp"
 #include "local_scope.hpp"
 #include "oracle_collection.hpp"
@@ -8,7 +8,7 @@
 #include "sqlserver_syntax.hpp"
 #include "sql_literal.hpp"
 #include "trino_binary.hpp"
-#include "navidog/sql/compiler/operator_catalog.hpp"
+#include "quesail/sql/compiler/operator_catalog.hpp"
 #include <algorithm>
 #include <charconv>
 #include <limits>
@@ -16,7 +16,7 @@
 #include <unordered_set>
 #include <utility>
 
-namespace navidog::sql::compiler {
+namespace quesail::sql::compiler {
 namespace {
 bool reserved(std::string_view value) {
   static const std::unordered_set<std::string> words = {"SELECT",
@@ -2494,7 +2494,7 @@ SelectStatement Parser::select(bool nested, bool embedded, bool setOperand, bool
       TableSource input;
       input.query = storeQuery(std::move(s));
       input.range = group;
-      input.alias = NamePart{context_.ast.intern("__navidog_query_result"), false, {}};
+      input.alias = NamePart{context_.ast.intern("__quesail_query_result"), false, {}};
       s = {};
       s.mySqlQueryGroup = MySqlQueryGroup{group, 0, tailBoundary};
       s.mysqlSelectInto = into;
@@ -2919,4 +2919,4 @@ void Parser::parse() {
     eat(";");
   }
 }
-} // namespace navidog::sql::compiler
+} // namespace quesail::sql::compiler

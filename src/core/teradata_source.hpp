@@ -1,8 +1,8 @@
 #pragma once
 
-#include "navidog/source_design.hpp"
+#include "quesail/source_design.hpp"
 
-namespace navidog {
+namespace quesail {
 CatalogResult loadTeradataSources(Database&,const CatalogNode&,const Cancellation&);
 QString teradataSourceTemplate(const CatalogNode&);
 QString teradataSourceDropSql(const CatalogNode&);

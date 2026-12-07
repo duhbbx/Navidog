@@ -1,12 +1,12 @@
-#include "navidog/sqlserver_view_rename.hpp"
-#include "navidog/sqlserver_schema_export.hpp"
-#include "navidog/source_design.hpp"
-#include "navidog/view_design.hpp"
-#include "navidog/sql.hpp"
+#include "quesail/sqlserver_view_rename.hpp"
+#include "quesail/sqlserver_schema_export.hpp"
+#include "quesail/source_design.hpp"
+#include "quesail/view_design.hpp"
+#include "quesail/sql.hpp"
 
 #include <algorithm>
 
-namespace navidog {
+namespace quesail {
 namespace {
 constexpr auto driver = DatabaseKind::SQLServer;
 

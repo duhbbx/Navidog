@@ -1,10 +1,10 @@
 #pragma once
 
-#include "navidog/vector_service.hpp"
-#include "navidog/types.hpp"
+#include "quesail/vector_service.hpp"
+#include "quesail/types.hpp"
 #include <QJsonArray>
 
-namespace navidog::vector_service {
+namespace quesail::vector_service {
 
 VectorServiceRequest milvusRequest(const ConnectionProfile&, const QJsonObject&, QueryLimits);
 QueryResult decodeMilvusResult(const VectorServiceRequest&, int status, const QByteArray&, QueryLimits,

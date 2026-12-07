@@ -1,6 +1,6 @@
 #include "parser.hpp"
 
-namespace navidog::sql::compiler {
+namespace quesail::sql::compiler {
 Statement Parser::preparedStatement() {
   Statement statement;
   statement.kind = StatementKind::Prepared;
@@ -35,4 +35,4 @@ Statement Parser::preparedStatement() {
   }
   return statement;
 }
-} // namespace navidog::sql::compiler
+} // namespace quesail::sql::compiler

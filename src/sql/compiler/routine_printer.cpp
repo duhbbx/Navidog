@@ -1,5 +1,5 @@
 #include "conversion_internal.hpp"
-#include "navidog/sql/compiler/dialect_features.hpp"
+#include "quesail/sql/compiler/dialect_features.hpp"
 #include "sqlserver_local_scalar.hpp"
 #include <utility>
 #include <algorithm>
@@ -7,7 +7,7 @@
 #include <set>
 #include <stdexcept>
 
-namespace navidog::sql::compiler {
+namespace quesail::sql::compiler {
 namespace {
 struct EmitFailure {
   Diagnostic diagnostic;
@@ -2147,11 +2147,11 @@ class RoutineEmitter {
       block(ast().body, true);
     }
     auto body = std::exchange(output, std::move(previous));
-    std::string tag = "$navidog$";
+    std::string tag = "$quesail$";
     for (std::size_t suffix = 1; body.find(tag) != std::string::npos; ++suffix) {
       if (options.generation.shouldStop && options.generation.shouldStop())
         throw EmitFailure{{DiagnosticCode::Stopped, ast().origin, "routine generation cancelled"}};
-      tag = "$navidog" + std::to_string(suffix) + "$";
+      tag = "$quesail" + std::to_string(suffix) + "$";
     }
     line(std::string(introducer) + " " + tag);
     append(body);
@@ -2457,4 +2457,4 @@ GeneratedSql emitRoutine(const RoutineModel &model, Dialect target,
                          const ConversionOptions &options) {
   return RoutineEmitter(model, target, options).run();
 }
-} // namespace navidog::sql::compiler
+} // namespace quesail::sql::compiler

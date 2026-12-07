@@ -1,11 +1,11 @@
-#include "navidog/pubsub_commands.hpp"
+#include "quesail/pubsub_commands.hpp"
 
 #include "../drivers/collector.hpp"
 
 #include <QJsonArray>
 #include <QRegularExpression>
 
-namespace navidog {
+namespace quesail {
 namespace {
 using native::fail;
 

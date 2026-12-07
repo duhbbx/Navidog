@@ -5,7 +5,7 @@
 #include <array>
 #include <limits>
 
-namespace navidog::sql::compiler {
+namespace quesail::sql::compiler {
 namespace {
 using Operation = OracleIndexOperation;
 using Kind = OracleIndexOptionKind;
@@ -308,4 +308,4 @@ void validateOracleIndex(Compilation &c, const ModelStatement &statement) {
       report(index->origin, "a temporary Oracle table cannot have a bitmap index");
   }
 }
-} // namespace navidog::sql::compiler
+} // namespace quesail::sql::compiler

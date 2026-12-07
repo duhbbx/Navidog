@@ -1,8 +1,8 @@
 #pragma once
-#include "navidog/database_tools.hpp"
-#include "navidog/metadata_cache.hpp"
+#include "quesail/database_tools.hpp"
+#include "quesail/metadata_cache.hpp"
 #include <QRegularExpression>
-namespace navidog::search_detail {
+namespace quesail::search_detail {
 QString literal(QString, DatabaseKind);
 bool isSystemDatabase(DatabaseKind, const QString&);
 class TextMatcher {

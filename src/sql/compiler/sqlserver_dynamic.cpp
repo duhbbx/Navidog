@@ -6,7 +6,7 @@
 #include <algorithm>
 #include <unordered_map>
 
-namespace navidog::sql::compiler {
+namespace quesail::sql::compiler {
 namespace {
 const SqlType *declaredType(const ModelStatement &call, const ModelExpression &expression) {
   if (expression.sqlServerScalar && call.context.sqlServerScalars)
@@ -314,4 +314,4 @@ std::shared_ptr<const SqlServerBatchAnalysis> analyzeSqlServerDynamicBatch(
   return batch;
 }
 
-} // namespace navidog::sql::compiler
+} // namespace quesail::sql::compiler

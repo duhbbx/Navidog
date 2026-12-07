@@ -2,7 +2,7 @@
 #include <algorithm>
 #include <string_view>
 
-namespace navidog::sql::compiler {
+namespace quesail::sql::compiler {
 bool EmbeddedJavaParser::customIdentityOptions(BasicColumnSpec<NamePart, QualifiedName> &column) {
   if (!eat("(")) return true;
   do {
@@ -820,4 +820,4 @@ std::pair<std::string, int> DerbyParser::binaryOperator() const {
   if (at("||")) return {"CONCAT", 65};
   return Parser::binaryOperator();
 }
-} // namespace navidog::sql::compiler
+} // namespace quesail::sql::compiler

@@ -1,4 +1,4 @@
-# Navidog 0.58.9
+# Quesail 0.58.9
 
 - Run SQL and InfluxQL against InfluxDB 3.x through its native HTTP query endpoints. Use the connection's default database or set the database and query parameters in a JSON query command.
 - Browse JSONL results and apply offline WHERE filters. Result cells preserve numeric precision and null values.

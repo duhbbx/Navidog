@@ -1,4 +1,4 @@
-# Navidog 0.58.64
+# Quesail 0.58.64
 
 - Milvus results can open a single entity for deletion or native partial update. The editor discovers the actual primary key and verifies the collection, partition and current row before sending the request.
 - Editing applies to manual-primary-key collections with an explicit partition and an unchanged required vector. This protects against inserting a replacement if the original entity disappears.

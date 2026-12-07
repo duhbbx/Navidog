@@ -1,11 +1,11 @@
-#include "navidog/database.hpp"
+#include "quesail/database.hpp"
 #include "collector.hpp"
 #include "http_json.hpp"
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QUrl>
 
-namespace navidog {
+namespace quesail {
 namespace {
 using native::fail;
 

@@ -120,7 +120,7 @@ QVariant ResultModel::headerData(int section, Qt::Orientation orientation, int r
     if (role != Qt::DisplayRole) return {};
     return orientation == Qt::Horizontal ? QVariant(result_.columns.value(section)+(result_.columnTypes.value(section).isEmpty()?QString{}:"\n"+result_.columnTypes.value(section))) : QVariant(section + 1);
 }
-void ResultModel::setResult(navidog::QueryResult result) {
+void ResultModel::setResult(quesail::QueryResult result) {
     beginResetModel();
     result_ = std::move(result);
     filter_.reset();
@@ -131,7 +131,7 @@ void ResultModel::setResult(navidog::QueryResult result) {
     endResetModel();
 }
 
-navidog::QueryResult ResultModel::displayedResult() const {
+quesail::QueryResult ResultModel::displayedResult() const {
     if (!hasView()) return result_;
     auto result = result_;
     result.rows.clear();
@@ -199,7 +199,7 @@ void ResultModel::rebuildView() {
     });
 }
 
-void ResultModel::appendPreview(const navidog::QueryResult &batch) {
+void ResultModel::appendPreview(const quesail::QueryResult &batch) {
     if (batch.rows.isEmpty()) return;
     if (hasView()) {
         beginResetModel();
@@ -216,7 +216,7 @@ void ResultModel::appendPreview(const navidog::QueryResult &batch) {
     endInsertRows();
 }
 
-void ResultModel::finishPreview(const navidog::QueryResult &result) {
+void ResultModel::finishPreview(const quesail::QueryResult &result) {
     const auto oldCount = result_.rows.size();
     if (result_.columns != result.columns || oldCount > result.rows.size()) {
         setResult(result);

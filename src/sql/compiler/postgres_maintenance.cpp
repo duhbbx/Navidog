@@ -1,6 +1,6 @@
 #include "postgres_maintenance.hpp"
 #include "frontends/frontends.hpp"
-#include "navidog/sql/compiler/dialect_features.hpp"
+#include "quesail/sql/compiler/dialect_features.hpp"
 #include "postgresql_keywords.hpp"
 #include <algorithm>
 #include <array>
@@ -10,7 +10,7 @@
 #include <cstdlib>
 #include <limits>
 
-namespace navidog::sql::compiler {
+namespace quesail::sql::compiler {
 namespace {
 constexpr std::array waitModes{PgWalWaitMode::StandbyReplay, PgWalWaitMode::StandbyWrite,
                               PgWalWaitMode::StandbyFlush, PgWalWaitMode::PrimaryFlush};
@@ -498,4 +498,4 @@ std::shared_ptr<const ModelPgReindex> lowerPgReindex(Compilation &compilation, c
                        "REINDEX on a partitioned table requires PostgreSQL 14 or later");
   return model;
 }
-} // namespace navidog::sql::compiler
+} // namespace quesail::sql::compiler

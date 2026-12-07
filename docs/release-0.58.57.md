@@ -1,11 +1,11 @@
-# Navidog 0.58.57
+# Quesail 0.58.57
 
 ## English
 
 - Custom JDBC and JDBCX now discover the active catalog, schemas, tables, views, columns, keys and available routine parameters through JDBC metadata.
 - The data pane supports bounded pages, column filters, WHERE expressions, multi-column sorting, automatic refresh and object properties. Query results can also be filtered locally.
 - Export table CSV files and dictionaries. Supported transactional tables also offer CSV import and editing from simple, fully qualified query results.
-- For supported transactional products, table edits require a full primary key and supported scalar fields. Navidog rechecks the original record inside a serializable transaction before updating or deleting it.
+- For supported transactional products, table edits require a full primary key and supported scalar fields. Quesail rechecks the original record inside a serializable transaction before updating or deleting it.
 
 ## 简体中文
 

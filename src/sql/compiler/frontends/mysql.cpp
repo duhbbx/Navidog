@@ -1,7 +1,7 @@
 #include "frontends.hpp"
-#include "navidog/sql/compiler/dialect_features.hpp"
+#include "quesail/sql/compiler/dialect_features.hpp"
 #include "../mysql_variables.hpp"
-namespace navidog::sql::compiler {
+namespace quesail::sql::compiler {
 namespace {
 MySqlSetScope mySqlSetScope(std::string_view value) {
   const auto word = asciiUpper(std::string(value));
@@ -545,4 +545,4 @@ int MySQLParser::precedence(std::string_view op) const {
   if (op == "IN" || op == "LIKE") return 60;
   return Parser::precedence(op);
 }
-} // namespace navidog::sql::compiler
+} // namespace quesail::sql::compiler

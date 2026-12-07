@@ -1,12 +1,12 @@
 #include "frontends.hpp"
-#include "navidog/sql/compiler/script_context.hpp"
+#include "quesail/sql/compiler/script_context.hpp"
 
 #include <algorithm>
 #include <array>
 #include <charconv>
 #include <iterator>
 
-namespace navidog::sql::compiler {
+namespace quesail::sql::compiler {
 namespace {
 
 std::optional<StructuredTypeKind> collectionKind(std::string_view keyword) {
@@ -641,4 +641,4 @@ void validateCubrid(Compilation &c, QueryId root, const ScriptContext &catalog) 
   }
 }
 
-} // namespace navidog::sql::compiler
+} // namespace quesail::sql::compiler

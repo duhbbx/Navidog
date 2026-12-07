@@ -1,13 +1,13 @@
-#include "navidog/snowflake_catalog.hpp"
-#include "navidog/metadata_cache.hpp"
-#include "navidog/vendor_routines.hpp"
+#include "quesail/snowflake_catalog.hpp"
+#include "quesail/metadata_cache.hpp"
+#include "quesail/vendor_routines.hpp"
 #include <QFileInfo>
 #include <QHash>
 #include <QMap>
 #include <QTemporaryFile>
 #include <algorithm>
 
-namespace navidog {
+namespace quesail {
 namespace {
 constexpr auto kind = DatabaseKind::Snowflake;
 
@@ -422,7 +422,7 @@ QString exportSnowflakeNamespace(const ConnectionProfile& profile, const Catalog
             fail("未读取到完整的 Snowflake 结构。");
         if (!ddl.endsWith(';')) ddl+=';';
         const auto bytes=(ddl+'\n').toUtf8();
-        QTemporaryFile file(QFileInfo(path).absolutePath()+"/.navidog-snowflake-XXXXXX");
+        QTemporaryFile file(QFileInfo(path).absolutePath()+"/.quesail-snowflake-XXXXXX");
         if (!file.open() || !file.setPermissions(QFileDevice::ReadOwner|QFileDevice::WriteOwner) ||
             file.write(bytes)!=bytes.size() || !file.flush()) fail(file.errorString());
         file.close();

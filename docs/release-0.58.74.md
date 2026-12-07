@@ -1,4 +1,4 @@
-# Navidog 0.58.74
+# Quesail 0.58.74
 
 - Edit the query of an existing OSCAR materialized view when it has a populated, on-demand complete refresh and the connected user owns it. The workflow verifies the original view and rebuilds it in a transaction using restrictive deletion.
 - The editor preserves column names, the tablespace, and the query rewrite setting. It requires support for transactional DDL. Views with separate grants, indexes, triggers, comments, or a refresh job require their original migration workflow.

@@ -2,7 +2,7 @@
 #include <unordered_map>
 #include <unordered_set>
 
-namespace navidog::sql::compiler {
+namespace quesail::sql::compiler {
 
 void FlinkParser::pagination(SelectStatement &query) {
   limitOffset(query, false, false);
@@ -184,4 +184,4 @@ void validateFlinkLayouts(Compilation &c) {
     }
   }
 }
-} // namespace navidog::sql::compiler
+} // namespace quesail::sql::compiler

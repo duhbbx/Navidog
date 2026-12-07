@@ -1,4 +1,4 @@
-#include "navidog/catalog.hpp"
+#include "quesail/catalog.hpp"
 #include "collector.hpp"
 
 #include <QCoreApplication>
@@ -12,7 +12,7 @@
 #include <QRegularExpression>
 #include <limits>
 
-namespace navidog {
+namespace quesail {
 namespace {
 constexpr int maxRequestBytes = 4 * 1024 * 1024;
 constexpr int maxReplyBytes = 8 * 1024 * 1024;
@@ -22,14 +22,14 @@ struct Interrupted {};
 
 QString workerPath() {
     auto directory = QCoreApplication::applicationDirPath();
-    QString name = "navidog-nebula-worker";
+    QString name = "quesail-nebula-worker";
 #ifdef Q_OS_WIN
     name += ".exe";
 #endif
 #ifdef Q_OS_MACOS
     const auto bundled = directory + "/../Helpers/" + name;
     if (QFileInfo(bundled).isExecutable()) return bundled;
-    if (directory.endsWith("/navidog.app/Contents/MacOS")) directory += "/../../..";
+    if (directory.endsWith("/quesail.app/Contents/MacOS")) directory += "/../../..";
 #endif
     const auto path = directory + '/' + name;
     return QFileInfo(path).isExecutable() ? path : QString{};

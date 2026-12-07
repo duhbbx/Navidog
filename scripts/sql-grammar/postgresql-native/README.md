@@ -2,7 +2,7 @@
 
 This optional offline tool uses the pinned pglast 8.9 wheel, which packages
 libpg_query's PostgreSQL 18.6 raw parser. The adapter is GPL-3.0-or-later and
-stays entirely in the ignored audit cache; it is not a Navidog dependency.
+stays entirely in the ignored audit cache; it is not a Quesail dependency.
 Both artifact/native-library hashes and source revisions are in the source
 lock. The current reviewed artifact is CPython 3.15 on macOS ARM64; a different
 Python/OS needs a separately reviewed matching wheel and lock entry.

@@ -71,7 +71,7 @@ QString tooltip(const QString &title,const QJsonObject &item) {
 }
 }
 
-QWidget *neo4jGraphView(const navidog::QueryResult &result,QWidget *parent) {
+QWidget *neo4jGraphView(const quesail::QueryResult &result,QWidget *parent) {
     QVector<int> columns;
     for (int i=0;i<result.columnTypes.size();++i) {
         const auto &type = result.columnTypes[i];

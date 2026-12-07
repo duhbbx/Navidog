@@ -1,4 +1,4 @@
-# Navidog 0.57.49
+# Quesail 0.57.49
 
 - Dolt supports database browsing, table design, data editing and import, searchable user objects, and database SQL export.
 - Row changes target the branch that supplied the data. Cached query edits verify the working branch, commit and table content before writing.

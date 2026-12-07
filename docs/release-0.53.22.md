@@ -1,4 +1,4 @@
-# Navidog 0.53.22
+# Quesail 0.53.22
 
 - MySQL 与 MariaDB 支持存储过程内的预处理语句。补全可提示过程里已出现的语句名和 `FROM`、`USING`、`DEALLOCATE PREPARE`。在可确认的路径上，编辑器提示参数数量不匹配和执行已释放语句。
 - 临时 MySQL 与 MariaDB 核对了会话变量绑定、重复调用、释放语句和存储函数内事务控制的服务端报错。

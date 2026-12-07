@@ -1,4 +1,4 @@
-# Navidog 0.53.97
+# Quesail 0.53.97
 
 - 数据库与 Schema 节点增加 SQL 命令列、运行 SQL 文件、数据库字典和按表统计的查找工作区。
 - SQLite、MySQL 系与 PostgreSQL 可以转储结构或结构与数据。转储使用相应数据库客户端工具。

@@ -37,7 +37,7 @@ SELECT account FROM TABLE(dfs.tmp.`example.csv`(
 SQL
 case external-schema-path-valid valid <<SQL
 SELECT points FROM TABLE(dfs.tmp.`example.csv`(
-  type => 'text', extractHeader => true, schema => 'path=`/tmp/navidog-schema.json`'));
+  type => 'text', extractHeader => true, schema => 'path=`/tmp/quesail-schema.json`'));
 SQL
 case inline-keyword-case-insensitive valid <<SQL
 SELECT * FROM TABLE(dfs.tmp.`example.csv`(

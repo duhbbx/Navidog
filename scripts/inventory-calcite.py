@@ -165,9 +165,9 @@ def inventory(archive):
     modules = Counter(path.split('/')[1] for path in paths)
     rules = [p.split('/', 1)[1] for p in paths if '/rel/rules/' in p and p.endswith('Rule.java')]
     cmake = (Path(__file__).resolve().parents[1] / 'CMakeLists.txt').read_text(encoding='utf-8')
-    native_version = re.search(r'^project\(Navidog VERSION (\d+\.\d+\.\d+)\b', cmake, re.MULTILINE)
+    native_version = re.search(r'^project\(Quesail VERSION (\d+\.\d+\.\d+)\b', cmake, re.MULTILINE)
     if not native_version:
-        raise SystemExit('Navidog project version was not found in CMakeLists.txt.')
+        raise SystemExit('Quesail project version was not found in CMakeLists.txt.')
     return {
         'baseline': {'version': VERSION, 'commit': COMMIT, 'sha512': digest,
                      'source': f'https://downloads.apache.org/calcite/apache-calcite-{VERSION}/apache-calcite-{VERSION}-src.tar.gz'},

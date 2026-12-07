@@ -1,4 +1,4 @@
-# Navidog 0.55.1
+# Quesail 0.55.1
 
 - Routine debugging connects to PostgreSQL `pldbgapi`, Oracle `DBMS_DEBUG` and openGauss `DBE_PLDEBUGGER`. The editor checks server prerequisites and supports breakpoints, stepping, variables, watches and call frames.
 - Assisted debugging includes generated output statements, trace tables with run filters and execution of selected SQL. SQL Server offers assisted tools and invocation SQL for external debugging.

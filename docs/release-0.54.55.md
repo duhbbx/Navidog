@@ -1,4 +1,4 @@
-# Navidog 0.54.55
+# Quesail 0.54.55
 
 ## PostgreSQL routine signatures and table result completion
 

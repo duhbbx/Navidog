@@ -3,7 +3,7 @@
 #include <charconv>
 #include <set>
 
-namespace navidog::sql::compiler {
+namespace quesail::sql::compiler {
 namespace {
 using Action = MySqlAccountAction;
 using Method = MySqlAuthenticationMethod;
@@ -428,4 +428,4 @@ Statement Parser::mySqlAccountStatement() {
   }
   return result;
 }
-} // namespace navidog::sql::compiler
+} // namespace quesail::sql::compiler

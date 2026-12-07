@@ -5,7 +5,7 @@
 #include <unordered_map>
 #include <unordered_set>
 
-namespace navidog::sql::compiler {
+namespace quesail::sql::compiler {
 namespace {
 struct ColumnType {
   std::string_view name;
@@ -362,4 +362,4 @@ void validatePinotTable(Compilation &c, const ModelStatement &query) {
   }
 }
 
-} // namespace navidog::sql::compiler
+} // namespace quesail::sql::compiler

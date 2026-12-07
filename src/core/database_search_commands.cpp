@@ -1,19 +1,19 @@
 #include "database_search_internal.hpp"
-#include "navidog/document_commands.hpp"
-#include "navidog/etcd_commands.hpp"
-#include "navidog/consul_commands.hpp"
-#include "navidog/nacos_commands.hpp"
-#include "navidog/redis_commands.hpp"
-#include "navidog/metadata_cache.hpp"
-#include "navidog/vector_service.hpp"
-#include "navidog/zookeeper_commands.hpp"
+#include "quesail/document_commands.hpp"
+#include "quesail/etcd_commands.hpp"
+#include "quesail/consul_commands.hpp"
+#include "quesail/nacos_commands.hpp"
+#include "quesail/redis_commands.hpp"
+#include "quesail/metadata_cache.hpp"
+#include "quesail/vector_service.hpp"
+#include "quesail/zookeeper_commands.hpp"
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QRegularExpression>
 #include <QSet>
 #include <QVersionNumber>
 
-namespace navidog::search_detail {
+namespace quesail::search_detail {
 namespace {
 bool valueMatches(const QJsonValue& value, const TextMatcher& matcher, QSet<QString>& fields,
                   DatabaseSearchSnippet& sample, int depth = 0) {
@@ -498,7 +498,7 @@ DatabaseSearchResult vectorObjects(const ConnectionProfile& profile, const QStri
     const bool chroma = profile.driver == DatabaseKind::ChromaDb;
     const bool collectionChildren = collections || fields || indexes || propertyIndexes || partitions || tenants;
     const bool needsChildren = collectionChildren || aliases;
-    const QString cacheScope = QString(chroma ? "navidog-chroma-search-v1" : "navidog-vector-search") + (fields ? "-fields" : "") +
+    const QString cacheScope = QString(chroma ? "quesail-chroma-search-v1" : "quesail-vector-search") + (fields ? "-fields" : "") +
         (indexes ? "-indexes" : "") + (propertyIndexes ? "-property-indexes" : "") +
         (partitions ? "-partitions" : "") + (tenants ? "-tenants" : "") +
         (aliases ? "-aliases" : "") +

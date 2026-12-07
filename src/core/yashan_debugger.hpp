@@ -1,8 +1,8 @@
 #pragma once
 
-#include "navidog/debugger.hpp"
+#include "quesail/debugger.hpp"
 
-namespace navidog {
+namespace quesail {
 
 class YashanDebugger {
 public:

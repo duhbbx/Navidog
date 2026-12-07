@@ -4,7 +4,7 @@
 #include <array>
 #include <limits>
 
-namespace navidog::sql::compiler {
+namespace quesail::sql::compiler {
 namespace {
 using Option = SqlServerBulkOptionKind;
 using Format = SqlServerBulkFormat;
@@ -217,4 +217,4 @@ std::optional<Statement> SQLServerParser::dialectStatement() {
   statement.sqlServerBulkInsert = std::move(bulk);
   return statement;
 }
-} // namespace navidog::sql::compiler
+} // namespace quesail::sql::compiler

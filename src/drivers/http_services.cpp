@@ -1,20 +1,20 @@
-#include "navidog/salesforce_commands.hpp"
-#include "navidog/pubsub_commands.hpp"
-#include "navidog/sqs_commands.hpp"
-#include "navidog/service_bus_commands.hpp"
-#include "navidog/artemis_commands.hpp"
+#include "quesail/salesforce_commands.hpp"
+#include "quesail/pubsub_commands.hpp"
+#include "quesail/sqs_commands.hpp"
+#include "quesail/service_bus_commands.hpp"
+#include "quesail/artemis_commands.hpp"
 #include "rabbitmq_stomp.hpp"
 #include "pulsar_websocket.hpp"
-#include "navidog/json_integer.hpp"
-#include "navidog/catalog.hpp"
-#include "navidog/http_services.hpp"
-#include "navidog/http_documents.hpp"
-#include "navidog/vector_service.hpp"
-#include "navidog/meilisearch.hpp"
-#include "navidog/dynamodb.hpp"
-#include "navidog/remote_sqlite.hpp"
-#include "navidog/search_index.hpp"
-#include "navidog/solr.hpp"
+#include "quesail/json_integer.hpp"
+#include "quesail/catalog.hpp"
+#include "quesail/http_services.hpp"
+#include "quesail/http_documents.hpp"
+#include "quesail/vector_service.hpp"
+#include "quesail/meilisearch.hpp"
+#include "quesail/dynamodb.hpp"
+#include "quesail/remote_sqlite.hpp"
+#include "quesail/search_index.hpp"
+#include "quesail/solr.hpp"
 #include "collector.hpp"
 #include "http_json.hpp"
 #include "http_service_probes.hpp"
@@ -32,12 +32,12 @@
 #include <QSet>
 #include <QThread>
 #include <QVersionNumber>
-#include "navidog/consul_commands.hpp"
-#include "navidog/consul_acl.hpp"
-#include "navidog/nacos_commands.hpp"
-#include "navidog/nacos_accounts.hpp"
+#include "quesail/consul_commands.hpp"
+#include "quesail/consul_acl.hpp"
+#include "quesail/nacos_commands.hpp"
+#include "quesail/nacos_accounts.hpp"
 
-namespace navidog {
+namespace quesail {
 namespace {
 using K = DatabaseKind;
 using Auth = HttpServiceAuth;
@@ -978,7 +978,7 @@ class HttpServiceDatabase final : public Database {
                 const auto cleanupCancel=cancellation();
                 const auto config=pubSubRequest("GET",subscription,{},qMin(timeout_,5000),cleanupCancel);
                 if (config.value("name").toString()!=temporary ||
-                    config.value("labels").toObject().value("navidog-preview").toString()!=temporary.section("navidog-preview-",-1))
+                    config.value("labels").toObject().value("quesail-preview").toString()!=temporary.section("quesail-preview-",-1))
                     fail("订阅标识已变化。");
                 pubSubRequest("DELETE",subscription,{},qMin(timeout_,5000),cleanupCancel);
             } catch (...) {
@@ -989,11 +989,11 @@ class HttpServiceDatabase final : public Database {
             if (pubSubRequest("GET",operation.path,{},timeout_,cancel).value("name").toString()!=target)
                 fail("Pub/Sub 未确认现有 Topic。");
             const auto label=QUuid::createUuid().toString(QUuid::Id128);
-            const auto name="navidog-preview-"+label;
+            const auto name="quesail-preview-"+label;
             subscription=pubSubResourcePath(profile_,name,false);
             const QJsonObject body{{"topic",target},{"ackDeadlineSeconds",10},{"messageRetentionDuration","600s"},
                 {"expirationPolicy",QJsonObject{{"ttl","86400s"}}},
-                {"labels",QJsonObject{{"navidog-preview",label}}}};
+                {"labels",QJsonObject{{"quesail-preview",label}}}};
             const auto created=pubSubRequest("PUT",subscription,body,timeout_,cancel,&result);
             temporary=QString::fromUtf8(subscription.mid(4));
             if (result.executionUnknown) {
@@ -1001,7 +1001,7 @@ class HttpServiceDatabase final : public Database {
                 return;
             }
             if (created.value("name").toString()!=temporary || created.value("topic").toString()!=target ||
-                created.value("labels").toObject().value("navidog-preview")!=label) {
+                created.value("labels").toObject().value("quesail-preview")!=label) {
                 result.executionUnknown=true;
                 result.error="临时订阅未确认，请核对 "+temporary+"。";
                 return;
@@ -2180,7 +2180,7 @@ public:
         }
         if (info_.kind==K::Solr) {
             const auto system=json("/solr/admin/info/system?wt=json",cancellation());
-            solrMode_=navidog::solrMode(system);
+            solrMode_=quesail::solrMode(system);
             version_=system.value("lucene").toObject().value("solr-spec-version").toString();
         } else version_ = detect(cancellation());
         static const QRegularExpression release(R"(^[A-Za-z0-9][A-Za-z0-9._+\-]{0,127}$)");

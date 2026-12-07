@@ -2,17 +2,17 @@
 
 #include "collector.hpp"
 
-#ifdef NAVIDOG_HAS_RABBITMQ_STOMP
+#ifdef QUESAIL_HAS_RABBITMQ_STOMP
 #include <QEventLoop>
 #include <QNetworkProxy>
 #include <QTimer>
 #include <QWebSocket>
 #endif
 
-namespace navidog {
+namespace quesail {
 
 bool rabbitMqStreamAvailable() {
-#ifdef NAVIDOG_HAS_RABBITMQ_STOMP
+#ifdef QUESAIL_HAS_RABBITMQ_STOMP
     return true;
 #else
     return false;
@@ -113,7 +113,7 @@ QueryResult rabbitMqStream(HttpJsonTransport& transport,const QByteArray& author
                            const QString& user,const QString& password,
                            const RabbitMqMessageCommand& command,QueryLimits limits,int timeoutMs,
                            const Cancellation& cancel) {
-#ifndef NAVIDOG_HAS_RABBITMQ_STOMP
+#ifndef QUESAIL_HAS_RABBITMQ_STOMP
     Q_UNUSED(transport);
     Q_UNUSED(authorization);
     Q_UNUSED(user);
@@ -201,13 +201,13 @@ QueryResult rabbitMqStream(HttpJsonTransport& transport,const QByteArray& author
                     connected=true;
                     // Use manual acknowledgements solely for bounded prefetch. This
                     // session never acknowledges messages or persists a reader offset.
-                    send("SUBSCRIBE\nid:navidog\nreceipt:subscribe\nack:client-individual\nprefetch-count:"+
+                    send("SUBSCRIBE\nid:quesail\nreceipt:subscribe\nack:client-individual\nprefetch-count:"+
                          QByteArray::number(count)+"\ndestination:"+destinationPath+
                          "\nx-stream-offset:"+command.streamOffset+"\n\n");
                 } else if (connected && frame->command=="RECEIPT" && headers.value("receipt-id")=="subscribe") {
                     if (!subscribed) deadline.start(command.seconds*1000);
                     subscribed=true;
-                } else if (connected && frame->command=="MESSAGE" && headers.value("subscription")=="navidog") {
+                } else if (connected && frame->command=="MESSAGE" && headers.value("subscription")=="quesail") {
                     if (!subscribed) deadline.start(command.seconds*1000);
                     subscribed=true;
                     const auto offset=headers.value("x-stream-offset");

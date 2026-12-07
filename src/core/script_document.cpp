@@ -1,11 +1,11 @@
-#include "navidog/script_document.hpp"
+#include "quesail/script_document.hpp"
 #include <QFile>
 #include <QFileInfo>
 #include <QDir>
 #include <QSaveFile>
 #include <QCryptographicHash>
 #include <QTextCodec>
-namespace navidog {
+namespace quesail {
 namespace {
 QString limitLabel(int maxBytes){return QString::number(maxBytes / (1024 * 1024)) + " MiB";}
 [[noreturn]] void fail(const QString& text){throw std::runtime_error(text.toStdString());}

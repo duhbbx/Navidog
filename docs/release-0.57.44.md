@@ -1,4 +1,4 @@
-# Navidog 0.57.44
+# Quesail 0.57.44
 
 - OceanBase MySQL table data pages support transactional editing and eligible cached query edits. Cached changes verify the tenant, table, tablets, and original row values. Table tools support bound CSV import and consistent data export.
 - OceanBase MySQL supports bound routine calls, assisted routine debugging, view renames, and independent view compilation on 5.0.1 or later. Supported servers can browse, create, change settings, refresh, and drop materialized views.

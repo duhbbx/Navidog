@@ -1,7 +1,7 @@
 #include "quick_entry_bar.hpp"
 #include "quick_action_icons.hpp"
 
-namespace navidog::ui {
+namespace quesail::ui {
 
 QuickEntryBar::QuickEntryBar(QWidget *parent) : OverflowStrip(parent) {
     setObjectName("globalToolbar");
@@ -89,4 +89,4 @@ void QuickEntryBar::setModelActions(const QList<QAction *> &actions) {
     modelMenu_->addActions(actions);
 }
 
-} // namespace navidog::ui
+} // namespace quesail::ui

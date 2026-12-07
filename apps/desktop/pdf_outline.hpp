@@ -7,7 +7,7 @@
 #include <functional>
 #include <stdexcept>
 
-namespace navidog::ui {
+namespace quesail::ui {
 struct PdfOutlineEntry { QString title; int page; bool group = true; };
 // Incremental outlines for our own QPdfWriter output only. Existing objects,
 // page streams, links and fonts remain byte-for-byte intact. No external PDFs.

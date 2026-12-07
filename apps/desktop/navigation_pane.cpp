@@ -5,11 +5,11 @@
 #include "hover_details.hpp"
 #include "database_job.hpp"
 #include "search_highlights.hpp"
-#include "navidog/metadata_cache.hpp"
-#include "navidog/node_actions.hpp"
-#include "navidog/operation_timing.hpp"
-#include "navidog/profile_store.hpp"
-#include "navidog/query_service.hpp"
+#include "quesail/metadata_cache.hpp"
+#include "quesail/node_actions.hpp"
+#include "quesail/operation_timing.hpp"
+#include "quesail/profile_store.hpp"
+#include "quesail/query_service.hpp"
 #include <QCache>
 #include <QDrag>
 #include <QDropEvent>
@@ -147,16 +147,16 @@ QIcon navigationObjectIcon(const QString& kind, bool expandable = false) {
         add("query", {"querySnippet", "queryLibraryFile"});
         return result;
     }();
-    using Icon = navidog::ui::QuickActionIcon;
-    if (kind == "tablespace") return navidog::ui::quickActionIcon(Icon::Backup, false);
-    if (kind == "check" || kind == "checks") return navidog::ui::quickActionIcon(Icon::Check, false);
+    using Icon = quesail::ui::QuickActionIcon;
+    if (kind == "tablespace") return quesail::ui::quickActionIcon(Icon::Backup, false);
+    if (kind == "check" || kind == "checks") return quesail::ui::quickActionIcon(Icon::Check, false);
     const auto icon = icons.constFind(kind);
-    return icon != icons.cend() ? *icon : navidog::ui::objectIcon(kind, expandable);
+    return icon != icons.cend() ? *icon : quesail::ui::objectIcon(kind, expandable);
 }
 
 // Keep local snippets and connection tools below catalog rows added by a refresh.
-int catalogInsertionRow(const QTreeWidgetItem *parent, const navidog::CatalogNode& node = {}) {
-    const bool connection = parent->data(0, CatalogRole).value<navidog::CatalogNode>().kind == "connection";
+int catalogInsertionRow(const QTreeWidgetItem *parent, const quesail::CatalogNode& node = {}) {
+    const bool connection = parent->data(0, CatalogRole).value<quesail::CatalogNode>().kind == "connection";
     const auto priority = [connection](const QString& kind) {
         if (kind == "querySnippets" || kind == "queryLibrary") return 1;
         if (connection && kind == "serverAccounts") return 2;
@@ -166,7 +166,7 @@ int catalogInsertionRow(const QTreeWidgetItem *parent, const navidog::CatalogNod
     const int rank = priority(node.kind);
     int row = parent->childCount();
     for (; row > 0; --row) {
-        const auto previous = parent->child(row - 1)->data(0, CatalogRole).value<navidog::CatalogNode>();
+        const auto previous = parent->child(row - 1)->data(0, CatalogRole).value<quesail::CatalogNode>();
         if (priority(previous.kind) > rank)
             continue;
         if (node.kind == "redisDatabase" &&
@@ -180,7 +180,7 @@ int catalogInsertionRow(const QTreeWidgetItem *parent, const navidog::CatalogNod
 
 bool isConnectionRow(const QTreeWidgetItem *item) {
     return item && !item->data(0, ProfileRole).toString().isEmpty() &&
-           item->data(0, CatalogRole).value<navidog::CatalogNode>().kind ==
+           item->data(0, CatalogRole).value<quesail::CatalogNode>().kind ==
                "connection";
 }
 
@@ -195,11 +195,11 @@ class NavigationOrderItem final : public QTreeWidgetItem {
 };
 
 bool batchSelectable(const QModelIndex& index) {
-    const auto kind = index.data(CatalogRole).value<navidog::CatalogNode>().kind;
-    return kind == "table" || navidog::isSourceRelation(kind) || navidog::isRoutineObject(kind);
+    const auto kind = index.data(CatalogRole).value<quesail::CatalogNode>().kind;
+    return kind == "table" || quesail::isSourceRelation(kind) || quesail::isRoutineObject(kind);
 }
 
-class NavigationTree final : public navidog::ui::ObjectTree {
+class NavigationTree final : public quesail::ui::ObjectTree {
   public:
     using Reorder =
         std::function<void(QTreeWidgetItem *source, QTreeWidgetItem *parent,
@@ -218,7 +218,7 @@ class NavigationTree final : public navidog::ui::ObjectTree {
   protected:
     void drawBranches(QPainter* painter, const QRect& rect, const QModelIndex& index) const override {
         ObjectTree::drawBranches(painter, rect, index);
-        const auto node = index.data(CatalogRole).value<navidog::CatalogNode>();
+        const auto node = index.data(CatalogRole).value<quesail::CatalogNode>();
         if (node.kind != "column") return;
         const int side = qMin(indentation() - 4, rect.height() - 2);
         if (side <= 0) return;
@@ -389,7 +389,7 @@ class NavigationTree final : public navidog::ui::ObjectTree {
         QTreeWidgetItem *anchor = nullptr;
         bool after = false;
     };
-    static constexpr auto mimeType_ = "application/x-navidog-navigation-row";
+    static constexpr auto mimeType_ = "application/x-quesail-navigation-row";
     const QByteArray dragPrefix_ = QUuid::createUuid().toByteArray();
     std::function<bool()> canReorder_;
     Reorder reorder_;
@@ -465,7 +465,7 @@ class NavigationTree final : public navidog::ui::ObjectTree {
     }
 };
 
-class NavigationIconDelegate final : public navidog::ui::EnlargedItemIconDelegate {
+class NavigationIconDelegate final : public quesail::ui::EnlargedItemIconDelegate {
   public:
     using EnlargedItemIconDelegate::EnlargedItemIconDelegate;
 
@@ -474,8 +474,8 @@ class NavigationIconDelegate final : public navidog::ui::EnlargedItemIconDelegat
 
     void paintItemContents(QPainter *painter, const QStyle &style,
                            const QStyleOptionViewItem &option, const QModelIndex &index) const override {
-        if (navidog::ui::paintSearchHighlights(painter, style, option,
-                index.data(navidog::ui::searchHighlightRole).toList()))
+        if (quesail::ui::paintSearchHighlights(painter, style, option,
+                index.data(quesail::ui::searchHighlightRole).toList()))
             return;
         const auto count = index.data(NavigationCountRole).toString();
         const auto comment = index.data(NavigationCommentRole).toString();
@@ -555,7 +555,7 @@ class NavigationIconDelegate final : public navidog::ui::EnlargedItemIconDelegat
         if (!index.data(MutedIconRole).toBool() || option->icon.isNull())
             return;
 
-        if (index.data(CatalogRole).value<navidog::CatalogNode>().kind == "database") {
+        if (index.data(CatalogRole).value<quesail::CatalogNode>().kind == "database") {
             option->icon = navigationObjectIcon("inactiveDatabase");
             return;
         }
@@ -611,9 +611,9 @@ bool reorderEntries(QVector<Entry> &entries, const QString &id,
 }
 } // namespace
 
-NavigationPane::NavigationPane(navidog::QueryService &service,
-                               QVector<navidog::ConnectionProfile> &profiles,
-                               const navidog::ProfileStore &profileStore,
+NavigationPane::NavigationPane(quesail::QueryService &service,
+                               QVector<quesail::ConnectionProfile> &profiles,
+                               const quesail::ProfileStore &profileStore,
                                QString metadataPath,
                                QJsonObject &tableSettings,
                                SaveTableSettings saveTableSettings,
@@ -626,11 +626,11 @@ NavigationPane::NavigationPane(navidog::QueryService &service,
           [this](auto *source, auto *parent, const auto *anchor, bool after) {
               reorderNavigation(source, parent, anchor, after);
           })),
-      search_(new navidog::ui::TextInput(this)),
-      locate_(new navidog::ui::Button("在完整导航树中定位", "locateNavigationItem", this)),
+      search_(new quesail::ui::TextInput(this)),
+      locate_(new quesail::ui::Button("在完整导航树中定位", "locateNavigationItem", this)),
       metadataPath_(std::move(metadataPath)), cachedResults_(new QWidget(this)),
       cachedResultsTitle_(new QLabel("正在搜索元数据缓存…", cachedResults_)),
-      cachedTree_(new navidog::ui::ObjectTree(cachedResults_)),
+      cachedTree_(new quesail::ui::ObjectTree(cachedResults_)),
       tableSettings_(tableSettings),
       saveTableSettings_(std::move(saveTableSettings)) {
     setObjectName("navigationPane");
@@ -649,12 +649,12 @@ NavigationPane::NavigationPane(navidog::QueryService &service,
     tree_->header()->setSectionResizeMode(0, QHeaderView::ResizeToContents);
     tree_->setContextMenuPolicy(Qt::CustomContextMenu);
     layout->addWidget(tree_, 1);
-    using HoverDetails = navidog::ui::HoverDetails;
+    using HoverDetails = quesail::ui::HoverDetails;
     auto* navigationDetails = new HoverDetails(*tree_->viewport(), HoverDetails::Placement::FollowCursor,
         [this](const QPoint& point) -> HoverDetails::Content {
             auto* item = tree_->itemAt(point);
             if (!item) return {};
-            const auto node = item->data(0, CatalogRole).value<navidog::CatalogNode>();
+            const auto node = item->data(0, CatalogRole).value<quesail::CatalogNode>();
             const bool connection = node.kind == "connection";
             const bool schema = node.kind == "schema";
             if (!connection && !schema && node.kind != "database") return {};
@@ -677,16 +677,16 @@ NavigationPane::NavigationPane(navidog::QueryService &service,
                     content.rows.push_back({"详情", detail});
                 return content;
             }
-            HoverDetails::Content content{anchor, navidog::ui::databaseIcon(profile->driver),
+            HoverDetails::Content content{anchor, quesail::ui::databaseIcon(profile->driver),
                                           profile->name, {}};
             auto& rows = content.rows;
-            rows.push_back({"类型", navidog::databaseKindName(profile->driver)});
-            if (profile->driver == navidog::DatabaseKind::OceanBase ||
-                profile->driver == navidog::DatabaseKind::OceanBaseOracle)
-                rows.push_back({"租户兼容模式", profile->driver == navidog::DatabaseKind::OceanBaseOracle
+            rows.push_back({"类型", quesail::databaseKindName(profile->driver)});
+            if (profile->driver == quesail::DatabaseKind::OceanBase ||
+                profile->driver == quesail::DatabaseKind::OceanBaseOracle)
+                rows.push_back({"租户兼容模式", profile->driver == quesail::DatabaseKind::OceanBaseOracle
                     ? "Oracle 兼容" : "MySQL 兼容"});
             rows.push_back({"状态", service_.isConnected(id) ? "已打开" : "已关闭"});
-            const bool file = navidog::isFileDatabase(profile->driver) || profile->h2File;
+            const bool file = quesail::isFileDatabase(profile->driver) || profile->h2File;
             if (!file && !profile->host.isEmpty()) {
                 rows.push_back({"主机", profile->host});
                 if (profile->port > 0) rows.push_back({"端口", QString::number(profile->port)});
@@ -723,18 +723,18 @@ NavigationPane::NavigationPane(navidog::QueryService &service,
     cachedSearchDelay_.setInterval(150);
     connect(&cachedSearchDelay_, &QTimer::timeout, this,
             &NavigationPane::searchCachedObjects);
-    connect(&service_, &navidog::QueryService::metadataCompleted, this,
-            [this](const QString &, const navidog::MetadataResult &result) {
+    connect(&service_, &quesail::QueryService::metadataCompleted, this,
+            [this](const QString &, const quesail::MetadataResult &result) {
                 if (!search_->text().trimmed().isEmpty() && result.snapshot &&
                     !result.fromDisk && !result.superseded)
                     scheduleCachedSearch();
             });
-    connect(&service_, &navidog::QueryService::catalogCountsCompleted, this,
+    connect(&service_, &quesail::QueryService::catalogCountsCompleted, this,
             &NavigationPane::applyPrefetchedCounts);
-    connect(&service_, &navidog::QueryService::metadataInvalidated, this,
+    connect(&service_, &quesail::QueryService::metadataInvalidated, this,
             [this](const QString &profile, const QString &) { invalidatePrefetchedCounts(profile); });
-    connect(&service_, &navidog::QueryService::catalogCompleted, this,
-            [this](const QString &request, const navidog::CatalogResult &result) {
+    connect(&service_, &quesail::QueryService::catalogCompleted, this,
+            [this](const QString &request, const quesail::CatalogResult &result) {
                 if (request == catalogRequest_ && !catalogRequest_.isEmpty())
                     applyCatalogResult(request, result);
                 else
@@ -753,17 +753,17 @@ NavigationPane::NavigationPane(navidog::QueryService &service,
     search_->setPlaceholderText("搜索缓存对象…");
     search_->setToolTip("搜索所有连接的本地元数据缓存");
     search_->setClearButtonEnabled(true);
-    search_->addAction(navidog::ui::quickActionIcon(navidog::ui::QuickActionIcon::Search, false),
+    search_->addAction(quesail::ui::quickActionIcon(quesail::ui::QuickActionIcon::Search, false),
                        QLineEdit::LeadingPosition);
     auto *searchRow = new QHBoxLayout;
     searchRow->setSpacing(2);
     searchRow->addWidget(search_, 1);
-    locate_->setIcon(navidog::ui::quickActionIcon(navidog::ui::QuickActionIcon::Locate, false));
+    locate_->setIcon(quesail::ui::quickActionIcon(quesail::ui::QuickActionIcon::Locate, false));
     locate_->setToolButtonStyle(Qt::ToolButtonIconOnly);
     locate_->setToolTip("在导航树中打开路径并定位所选对象");
     locate_->setEnabled(false);
     searchRow->addWidget(locate_);
-    auto *collapse = new navidog::ui::Button("收起", "collapseNavigation", navidog::ui::QuickActionIcon::Fold);
+    auto *collapse = new quesail::ui::Button("收起", "collapseNavigation", quesail::ui::QuickActionIcon::Fold);
     collapse->setToolTip("折叠全部导航节点");
     searchRow->addWidget(collapse);
     layout->addLayout(searchRow);
@@ -825,7 +825,7 @@ void NavigationPane::activate(QTreeWidgetItem *item) {
     const auto data = item->data(0, CatalogRole);
     if (!data.isValid())
         return;
-    const auto node = data.value<navidog::CatalogNode>();
+    const auto node = data.value<quesail::CatalogNode>();
     if (node.kind == "connection" && !node.expandable) {
         openConnection(item);
         return;
@@ -852,7 +852,7 @@ void NavigationPane::activate(QTreeWidgetItem *item) {
         emit queryLibraryRequested(item->data(0, ProfileRole).toString(), node.database, node.schema, node.key);
         return;
     }
-    if (node.kind == "table" || navidog::isSourceRelation(node.kind) || node.kind == "redisKey" || node.kind == "mongoCollection" ||
+    if (node.kind == "table" || quesail::isSourceRelation(node.kind) || node.kind == "redisKey" || node.kind == "mongoCollection" ||
         QStringList{"rabbitOverview", "rabbitQueue", "rabbitExchange", "rabbitBindings", "rabbitConsumers", "etcdStatus", "etcdKey", "consulKey", "consulToken", "consulRole", "consulPolicy", "nacosConfig", "zooStatus", "kafkaBrokers", "kafkaGroup", "kafkaPartition", "pulsarPartition", "pulsarSubscription",
                     "rocketBrokers", "rocketQueues", "rocketOffsets", "rocketQueue", "rocketGroup", "searchIndex", "searchAlias",
                     "couchbaseCollection", "firestoreCollection", "cosmosContainer", "ravenCollection", "couchdbDatabase", "hbaseTable", "dynamoTable", "natsConsumer", "natsInfo", "artemisQueue", "artemisAddress", "sqsQueue", "serviceBusQueue", "pubSubTopic", "pubSubSubscription", "mqttTopic", "salesforceField", "salesforceObject",
@@ -860,7 +860,7 @@ void NavigationPane::activate(QTreeWidgetItem *item) {
                     "serviceBusSubscription", "vectorCollection", "vectorPartition", "vectorIndex", "vectorField", "vectorAlias",
                     "vectorTenant", "vectorPropertyIndex"}.contains(node.kind))
         emit previewRequested(item);
-    else if (node.kind=="trigger" && std::any_of(profiles_.cbegin(),profiles_.cend(),[&](const auto& p){return p.id==item->data(0,ProfileRole).toString() && navidog::supportsSourceDesign(p.driver,"trigger");}))
+    else if (node.kind=="trigger" && std::any_of(profiles_.cbegin(),profiles_.cend(),[&](const auto& p){return p.id==item->data(0,ProfileRole).toString() && quesail::supportsSourceDesign(p.driver,"trigger");}))
         emit sourceRequested(item);
     else if (QStringList{"column", "index", "constraint", "foreignKey", "check", "trigger",
                          "primaryKey"}
@@ -894,9 +894,9 @@ void NavigationPane::showContextMenu(QTreeWidgetItem *item,
     const bool partOfSelection = item && tree_->selectionModel()->isSelected(tree_->indexFromItem(item));
     tree_->setCurrentItem(item, 0, partOfSelection ? QItemSelectionModel::NoUpdate : QItemSelectionModel::ClearAndSelect);
     emit selectionChanged();
-    navidog::ui::ContextMenu menu(this);
+    quesail::ui::ContextMenu menu(this);
     menu.setObjectName("nodeContextMenu");
-    QVector<navidog::CatalogNode> selected;
+    QVector<quesail::CatalogNode> selected;
     if (partOfSelection) {
         const auto id = item->data(0, ProfileRole).toString();
         auto rows = tree_->selectedItems();
@@ -905,7 +905,7 @@ void NavigationPane::showContextMenu(QTreeWidgetItem *item,
         });
         for (const auto* row : rows)
             if (!row->isHidden() && row->parent() == item->parent() && row->data(0, ProfileRole).toString() == id)
-                selected << row->data(0, CatalogRole).value<navidog::CatalogNode>();
+                selected << row->data(0, CatalogRole).value<quesail::CatalogNode>();
         if (selected.size() > 1 && !id.isEmpty()) emit populateBatchContextMenu(&menu, id, selected);
     }
     if (menu.isEmpty()) emit populateContextMenu(&menu, item);
@@ -913,13 +913,13 @@ void NavigationPane::showContextMenu(QTreeWidgetItem *item,
         menu.execAt(global, tree_, true);
 }
 
-void NavigationPane::appendGroupAction(QMenu &menu, navidog::NodeAction action,
+void NavigationPane::appendGroupAction(QMenu &menu, quesail::NodeAction action,
                                        QTreeWidgetItem *item) {
     const bool enabled = !service_.busy() && !dialogOpen_;
-    using A = navidog::NodeAction;
-    using Icon = navidog::ui::QuickActionIcon;
-    using navidog::ui::addIconAction;
-    using navidog::ui::addIconMenu;
+    using A = quesail::NodeAction;
+    using Icon = quesail::ui::QuickActionIcon;
+    using quesail::ui::addIconAction;
+    using quesail::ui::addIconMenu;
     if (action == A::NewGroup) {
         menu.addAction("新建分组", this, &NavigationPane::addConnectionGroup)
             ->setEnabled(enabled);
@@ -930,7 +930,7 @@ void NavigationPane::appendGroupAction(QMenu &menu, navidog::NodeAction action,
 
     const auto id = item->data(0, ProfileRole).toString();
     const auto groupId = item->data(0, GroupRole).toString();
-    const auto node = item->data(0, CatalogRole).value<navidog::CatalogNode>();
+    const auto node = item->data(0, CatalogRole).value<quesail::CatalogNode>();
     switch (action) {
     case A::RenameGroup:
         menu.addAction("重命名分组", this,
@@ -1011,13 +1011,13 @@ void NavigationPane::appendGroupAction(QMenu &menu, navidog::NodeAction action,
     }
 }
 
-const QVector<navidog::ConnectionGroup> &
+const QVector<quesail::ConnectionGroup> &
 NavigationPane::connectionGroups() const {
     return groups_;
 }
 
 void NavigationPane::setConnectionGroups(
-    QVector<navidog::ConnectionGroup> groups) {
+    QVector<quesail::ConnectionGroup> groups) {
     groups_ = std::move(groups);
 }
 
@@ -1050,8 +1050,8 @@ QString NavigationPane::askName(const QString &title, const QString &label,
 }
 
 bool NavigationPane::saveConnectionLayout(
-    QVector<navidog::ConnectionProfile> profiles,
-    QVector<navidog::ConnectionGroup> groups) {
+    QVector<quesail::ConnectionProfile> profiles,
+    QVector<quesail::ConnectionGroup> groups) {
     if (!persistConnectionLayout(std::move(profiles), std::move(groups)))
         return false;
     rebuild();
@@ -1059,14 +1059,14 @@ bool NavigationPane::saveConnectionLayout(
 }
 
 bool NavigationPane::persistConnectionLayout(
-    QVector<navidog::ConnectionProfile> profiles,
-    QVector<navidog::ConnectionGroup> groups) {
-    navidog::WorkspaceProfiles workspace{std::move(profiles),
+    QVector<quesail::ConnectionProfile> profiles,
+    QVector<quesail::ConnectionGroup> groups) {
+    quesail::WorkspaceProfiles workspace{std::move(profiles),
                                          std::move(groups)};
     try {
         profileStore_.saveWorkspace(workspace);
     } catch (const std::exception &e) {
-        navidog::ui::MessageDialog::warning(this, "无法保存", QString::fromUtf8(e.what()));
+        quesail::ui::MessageDialog::warning(this, "无法保存", QString::fromUtf8(e.what()));
         return false;
     }
     profiles_ = std::move(workspace.connections);
@@ -1203,7 +1203,7 @@ void NavigationPane::renameSelection() {
     if (isConnectionGroup(item))
         renameConnectionGroup(item->data(0, GroupRole).toString());
     else if (item &&
-             item->data(0, CatalogRole).value<navidog::CatalogNode>().kind ==
+             item->data(0, CatalogRole).value<quesail::CatalogNode>().kind ==
                  "connection")
         renameConnection(item->data(0, ProfileRole).toString());
 }
@@ -1235,7 +1235,7 @@ void NavigationPane::renameConnection(const QString &id) {
     if (std::any_of(profiles_.cbegin(), profiles_.cend(), [&](const auto &p) {
             return p.id != id && p.name.compare(name, Qt::CaseInsensitive) == 0;
         })) {
-        navidog::ui::MessageDialog::information(this, "连接名称重复",
+        quesail::ui::MessageDialog::information(this, "连接名称重复",
                                  "已有同名连接，请使用其他名称。");
         return;
     }
@@ -1286,7 +1286,7 @@ QTreeWidgetItem *NavigationPane::currentItem() const {
 QString NavigationPane::selectedObjectCategory() const {
     static const QStringList categories{"tables", "views", "functions", "procedures"};
     for (auto *item = currentItem(); item; item = item->parent()) {
-        const auto kind = item->data(0, CatalogRole).value<navidog::CatalogNode>().kind;
+        const auto kind = item->data(0, CatalogRole).value<quesail::CatalogNode>().kind;
         if (categories.contains(kind))
             return kind;
     }
@@ -1330,15 +1330,15 @@ NavigationPane::findCatalogItem(const QString &id,
         auto *item = *it;
         const auto data = item->data(0, CatalogRole);
         if (item->data(0, ProfileRole).toString() == id && data.isValid() &&
-            matches(data.value<navidog::CatalogNode>()))
+            matches(data.value<quesail::CatalogNode>()))
             return item;
     }
     return nullptr;
 }
 
-QVector<navidog::CatalogNode>
+QVector<quesail::CatalogNode>
 NavigationPane::namespaces(const QString &id) const {
-    QVector<navidog::CatalogNode> result;
+    QVector<quesail::CatalogNode> result;
     const auto *connection = connectionItem(id);
     if (!connection)
         return result;
@@ -1347,7 +1347,7 @@ NavigationPane::namespaces(const QString &id) const {
         if (child->isHidden())
             continue;
         const auto node =
-            child->data(0, CatalogRole).value<navidog::CatalogNode>();
+            child->data(0, CatalogRole).value<quesail::CatalogNode>();
         if (node.kind == "schema" || node.kind == "nebulaSpace") {
             result << node;
         } else if (node.kind == "database") {
@@ -1356,7 +1356,7 @@ NavigationPane::namespaces(const QString &id) const {
                 const auto *schemaItem = child->child(j);
                 if (schemaItem->isHidden())
                     continue;
-                const auto schema = schemaItem->data(0, CatalogRole).value<navidog::CatalogNode>();
+                const auto schema = schemaItem->data(0, CatalogRole).value<quesail::CatalogNode>();
                 if (schema.kind == "schema")
                     result << schema;
             }
@@ -1370,24 +1370,24 @@ bool NavigationPane::namespaceOpen(QTreeWidgetItem *item) const {
 }
 
 void NavigationPane::updateConnectionTooltip(
-    const navidog::ConnectionProfile &profile) {
+    const quesail::ConnectionProfile &profile) {
     if (auto *item = connectionItem(profile.id))
         item->setToolTip(
             0, profile.name + " · " +
-                   navidog::databaseKindName(profile.driver) + " · " +
+                   quesail::databaseKindName(profile.driver) + " · " +
                    (connectionOpen(profile.id) ? "已打开" : "已关闭") +
                    "\n" + profile.serverVersion + "\n" +
-                   (profile.driver == navidog::DatabaseKind::SQLite
+                   (profile.driver == quesail::DatabaseKind::SQLite
                         ? profile.database
                         : profile.host + ":" + QString::number(profile.port)));
 }
 
 void NavigationPane::invalidateTable(const QString &id,
-                                     const navidog::CatalogNode &table) {
+                                     const quesail::CatalogNode &table) {
     for (QTreeWidgetItemIterator it(tree_); *it; ++it) {
         auto *item = *it;
         const auto node =
-            item->data(0, CatalogRole).value<navidog::CatalogNode>();
+            item->data(0, CatalogRole).value<quesail::CatalogNode>();
         if (item->data(0, ProfileRole).toString() == id &&
             node.database == table.database && node.schema == table.schema &&
             (node.kind == "tables" || node.object == table.object))
@@ -1396,11 +1396,11 @@ void NavigationPane::invalidateTable(const QString &id,
 }
 
 void NavigationPane::refreshFolder(const QString &id,
-                                   const navidog::CatalogNode &context,
+                                   const quesail::CatalogNode &context,
                                    const QString &kind, bool onlyExpanded) {
     if(kind=="packages") {
         for(QTreeWidgetItemIterator it(tree_);*it;++it){
-            auto* item=*it;const auto node=item->data(0,CatalogRole).value<navidog::CatalogNode>();
+            auto* item=*it;const auto node=item->data(0,CatalogRole).value<quesail::CatalogNode>();
             if(item->data(0,ProfileRole).toString()!=id || node.database!=context.database || node.schema!=context.schema ||
                (node.kind!="packages" && !(node.kind=="package" && node.object==context.object)) ||
                (onlyExpanded && !item->isExpanded()))continue;
@@ -1413,7 +1413,7 @@ void NavigationPane::refreshFolder(const QString &id,
         // A trigger is visible in both its database folder and its table folder.
         // Queue both views through the existing catalog worker.
         for(QTreeWidgetItemIterator it(tree_);*it;++it){
-            auto* item=*it;const auto node=item->data(0,CatalogRole).value<navidog::CatalogNode>();
+            auto* item=*it;const auto node=item->data(0,CatalogRole).value<quesail::CatalogNode>();
             if(item->data(0,ProfileRole).toString()!=id || node.kind!=kind ||
                node.database!=context.database || node.schema!=context.schema ||
                (!item->data(0,LoadedRole).toBool() && !item->isExpanded()) ||
@@ -1454,7 +1454,7 @@ void NavigationPane::rebuild() {
         auto *item = *it;
         const auto id = item->data(0, ProfileRole).toString();
         if (!id.isEmpty() &&
-            item->data(0, CatalogRole).value<navidog::CatalogNode>().kind ==
+            item->data(0, CatalogRole).value<quesail::CatalogNode>().kind ==
                 "connection")
             items[id] = item;
         const auto group = item->data(0, GroupRole).toString();
@@ -1478,9 +1478,9 @@ void NavigationPane::rebuild() {
     for (const auto &profile : profiles_) {
         auto *parent = groupItems.value(profile.groupId);
         auto *item = items.take(profile.id);
-        navidog::CatalogNode node;
+        quesail::CatalogNode node;
         node.name = profile.name;
-        node.expandable = profile.driver != navidog::DatabaseKind::Ssh;
+        node.expandable = profile.driver != quesail::DatabaseKind::Ssh;
         if (item) {
             if (parent)
                 parent->addChild(item);
@@ -1491,7 +1491,7 @@ void NavigationPane::rebuild() {
         } else
             item = addCatalogItem(parent, profile.id, node);
         if (!node.expandable) item->setChildIndicatorPolicy(QTreeWidgetItem::DontShowIndicator);
-        item->setIcon(0, navidog::ui::databaseIcon(profile.driver));
+        item->setIcon(0, quesail::ui::databaseIcon(profile.driver));
         item->setData(0, DatabaseArtworkRole, true);
     }
     qDeleteAll(items);
@@ -1548,9 +1548,9 @@ int NavigationPane::refreshConnectionStates(
             font.setBold(connected);
             item->setFont(0, font);
             item->setToolTip(
-                0, p.name + " · " + navidog::databaseKindName(p.driver) +
+                0, p.name + " · " + quesail::databaseKindName(p.driver) +
                        " · " + (connected ? "已打开" : "已关闭") + "\n" +
-                       (p.driver == navidog::DatabaseKind::SQLite
+                       (p.driver == quesail::DatabaseKind::SQLite
                             ? p.database
                             : p.host + ":" + QString::number(p.port)) +
                        (!p.serverVersion.isEmpty() ? "\n" + p.serverVersion
@@ -1561,10 +1561,10 @@ int NavigationPane::refreshConnectionStates(
 }
 void NavigationPane::openConnection(QTreeWidgetItem *item) {
     if (!item ||
-        item->data(0, CatalogRole).value<navidog::CatalogNode>().kind !=
+        item->data(0, CatalogRole).value<quesail::CatalogNode>().kind !=
             "connection")
         return;
-    if (!item->data(0, CatalogRole).value<navidog::CatalogNode>().expandable) {
+    if (!item->data(0, CatalogRole).value<quesail::CatalogNode>().expandable) {
         emit sshRequested(item->data(0, ProfileRole).toString());
         return;
     }
@@ -1583,7 +1583,7 @@ void NavigationPane::setSshConnected(const QString &id, bool connected) {
 
 QTreeWidgetItem *
 NavigationPane::addCatalogItem(QTreeWidgetItem *parent, const QString &id,
-                               const navidog::CatalogNode &node) {
+                               const quesail::CatalogNode &node) {
     auto *item = node.kind == "connection"
                      ? (parent ? new NavigationOrderItem(parent, {node.name})
                                : new NavigationOrderItem(tree_, {node.name}))
@@ -1598,7 +1598,7 @@ NavigationPane::addCatalogItem(QTreeWidgetItem *parent, const QString &id,
     item->setData(0, RequestRole, QUuid::createUuid().toString());
     if ((node.kind == "function" || node.kind == "procedure") &&
         !node.key.isEmpty())
-        item->setText(0, navidog::catalogNodeLabel(node));
+        item->setText(0, quesail::catalogNodeLabel(node));
     if (node.kind == "column" && !node.detail.isEmpty())
         item->setText(0, node.name + ' ' + node.detail);
     item->setToolTip(0, node.detail);
@@ -1611,7 +1611,7 @@ NavigationPane::addCatalogItem(QTreeWidgetItem *parent, const QString &id,
     item->setIcon(0, navigationObjectIcon(node.kind, node.expandable));
     if (node.kind == "redisDatabase") {
         item->setData(0, LoadedRole, true);
-        navidog::CatalogNode query;
+        quesail::CatalogNode query;
         query.kind = "redisQuery";
         query.name = "查询";
         query.database = node.database;
@@ -1628,7 +1628,7 @@ void NavigationPane::expandCatalog(QTreeWidgetItem *item, bool refresh,
                                    bool isolated) {
     if (!item || dialogOpen_ || !item->data(0, GroupRole).toString().isEmpty())
         return;
-    auto node = item->data(0, CatalogRole).value<navidog::CatalogNode>();
+    auto node = item->data(0, CatalogRole).value<quesail::CatalogNode>();
     if (node.kind == "queryLibrary" || node.kind == "querySnippets" ||
         node.kind == "snippetGroup" || node.kind == "querySnippet") return;
     if (node.kind == "tableGroup") {
@@ -1673,25 +1673,25 @@ void NavigationPane::expandCatalog(QTreeWidgetItem *item, bool refresh,
     }
 }
 QString NavigationPane::tableSettingsKey(const QString &id,
-                                         const navidog::CatalogNode &n) {
+                                         const quesail::CatalogNode &n) {
     return id + QChar(0x1f) + n.database + QChar(0x1f) + n.schema;
 }
 QString NavigationPane::databaseKey(QTreeWidgetItem *item) const {
     return tableSettingsKey(
         item->data(0, ProfileRole).toString(),
-        item->data(0, CatalogRole).value<navidog::CatalogNode>());
+        item->data(0, CatalogRole).value<quesail::CatalogNode>());
 }
 void NavigationPane::openDatabase(QTreeWidgetItem *item) {
     if (!item)
         return;
-    auto n = item->data(0, CatalogRole).value<navidog::CatalogNode>();
+    auto n = item->data(0, CatalogRole).value<quesail::CatalogNode>();
     if (n.kind != "database" && n.kind != "schema")
         return;
     item->setExpanded(true);
     requestLoad(item);
 }
 void NavigationPane::clearNamespace(QTreeWidgetItem *item) {
-    const auto n = item->data(0, CatalogRole).value<navidog::CatalogNode>();
+    const auto n = item->data(0, CatalogRole).value<quesail::CatalogNode>();
     const auto key = databaseKey(item);
     for (auto it = openedDatabases_.begin(); it != openedDatabases_.end();)
         if (*it == key ||
@@ -1714,26 +1714,26 @@ void NavigationPane::clearNamespace(QTreeWidgetItem *item) {
 }
 
 namespace {
-bool same(const navidog::CatalogNode &a, const navidog::CatalogNode &b) {
+bool same(const quesail::CatalogNode &a, const quesail::CatalogNode &b) {
     return a.kind == b.kind && a.database == b.database &&
            a.schema == b.schema && a.object == b.object && a.key == b.key;
 }
-auto childIdentity(const navidog::CatalogNode &node) {
+auto childIdentity(const quesail::CatalogNode &node) {
     return std::make_tuple(node.kind, node.database, node.schema, node.object,
                            node.key, node.name);
 }
 } // namespace
 void NavigationPane::reconcileCatalogChildren(
-    QTreeWidgetItem *parent, const QVector<navidog::CatalogNode> &nodes,
+    QTreeWidgetItem *parent, const QVector<quesail::CatalogNode> &nodes,
     bool truncated) {
 
     auto children = nodes;
-    const auto parentNode = parent->data(0,CatalogRole).value<navidog::CatalogNode>();
+    const auto parentNode = parent->data(0,CatalogRole).value<quesail::CatalogNode>();
     const auto parentProfile = parent->data(0,ProfileRole).toString();
     const auto profile = std::find_if(profiles_.cbegin(),profiles_.cend(),[&](const auto &p){return p.id == parentProfile;});
     if ((parentNode.kind == "database" || parentNode.kind == "schema") && profile != profiles_.cend()) {
-        const bool canUseSnippets = parentNode.kind == "database" && navidog::isMySqlFamily(profile->driver);
-        navidog::CatalogNode root;
+        const bool canUseSnippets = parentNode.kind == "database" && quesail::isMySqlFamily(profile->driver);
+        quesail::CatalogNode root;
         root.kind = canUseSnippets ? "querySnippets" : "queryLibrary";
         root.name = "查询库";
         root.database = parentNode.database;
@@ -1741,13 +1741,13 @@ void NavigationPane::reconcileCatalogChildren(
         root.expandable = canUseSnippets;
         children.append(root);
     }
-    using Identity = decltype(childIdentity(navidog::CatalogNode{}));
+    using Identity = decltype(childIdentity(quesail::CatalogNode{}));
     std::multimap<Identity, QTreeWidgetItem *> current;
     for (int i = parent->childCount() - 1; i >= 0; --i) {
         auto *child = parent->child(i);
         const auto data = child->data(0, CatalogRole);
         if (data.isValid())
-            current.emplace(childIdentity(data.value<navidog::CatalogNode>()),
+            current.emplace(childIdentity(data.value<quesail::CatalogNode>()),
                             child);
         else
             delete child;
@@ -1761,7 +1761,7 @@ void NavigationPane::reconcileCatalogChildren(
         }
         auto *child = entry->second;
         const auto previous =
-            child->data(0, CatalogRole).value<navidog::CatalogNode>();
+            child->data(0, CatalogRole).value<quesail::CatalogNode>();
         if (previous.comment != node.comment || previous.detail != node.detail ||
             previous.tableProperties != node.tableProperties)
             child->setData(0, CatalogRole, QVariant::fromValue(node));
@@ -1773,7 +1773,7 @@ void NavigationPane::reconcileCatalogChildren(
                                                    : ' ' + node.detail));
             else if ((node.kind == "function" || node.kind == "procedure") &&
                      !node.key.isEmpty())
-                child->setText(0, navidog::catalogNodeLabel(node));
+                child->setText(0, quesail::catalogNodeLabel(node));
         }
         current.erase(entry);
     }
@@ -1784,7 +1784,7 @@ void NavigationPane::reconcileCatalogChildren(
         std::function<void(QTreeWidgetItem *)> forget =
             [&](QTreeWidgetItem *item) {
                 const auto node =
-                    item->data(0, CatalogRole).value<navidog::CatalogNode>();
+                    item->data(0, CatalogRole).value<quesail::CatalogNode>();
                 if (node.kind == "database" || node.kind == "schema")
                     openedDatabases_.remove(databaseKey(item));
                 for (int i = 0; i < item->childCount(); ++i)
@@ -1802,9 +1802,9 @@ void NavigationPane::queueRefresh(const QString &profileId) {
     if (profile == profiles_.cend())
         return;
     const bool schemaList =
-        navidog::usesNativePostgres(profile->driver) ||
-        profile->driver == navidog::DatabaseKind::SQLServer ||
-        navidog::isMongoFamily(profile->driver);
+        quesail::usesNativePostgres(profile->driver) ||
+        profile->driver == quesail::DatabaseKind::SQLServer ||
+        quesail::isMongoFamily(profile->driver);
     const QStringList folders{
         "tables",  "views", "materializedViews", "functions", "procedures", "columns",
         "indexes", "foreignKeys", "checks", "constraints", "triggers", "parameters", "packages", "package", "mongoCollection", "tablespaces",
@@ -1817,10 +1817,10 @@ void NavigationPane::queueRefresh(const QString &profileId) {
             !item->data(0, LoadedRole).toBool())
             continue;
         const auto node =
-            item->data(0, CatalogRole).value<navidog::CatalogNode>();
+            item->data(0, CatalogRole).value<quesail::CatalogNode>();
         if (!folders.contains(node.kind) &&
             !(node.kind == "connection" &&
-              profile->driver != navidog::DatabaseKind::SQLite) &&
+              profile->driver != quesail::DatabaseKind::SQLite) &&
             !(node.kind == "database" && schemaList))
             continue;
         const QPersistentModelIndex index(tree_->indexFromItem(item));
@@ -1832,7 +1832,7 @@ void NavigationPane::queueRefresh(const QString &profileId) {
 
 void NavigationPane::requestLoad(QTreeWidgetItem *item) {
     if (!item || !item->data(0, CatalogRole).isValid() ||
-        !item->data(0, CatalogRole).value<navidog::CatalogNode>().expandable)
+        !item->data(0, CatalogRole).value<quesail::CatalogNode>().expandable)
         return;
     if (item->data(0, LoadedRole).toBool()) {
         queueCountPrefetch(item);
@@ -1888,15 +1888,15 @@ void NavigationPane::refreshNextItem() {
         if (profile == profiles_.cend())
             continue;
         const auto request = item->data(0, RequestRole).toString();
-        auto node = item->data(0, CatalogRole).value<navidog::CatalogNode>();
+        auto node = item->data(0, CatalogRole).value<quesail::CatalogNode>();
         auto connection = *profile;
         if (node.kind == "connection") {
             node.database.clear();
-            if (navidog::isMySqlFamily(connection.driver))
+            if (quesail::isMySqlFamily(connection.driver))
                 connection.database.clear();
-            else if (connection.driver == navidog::DatabaseKind::PostgreSQL)
+            else if (connection.driver == quesail::DatabaseKind::PostgreSQL)
                 connection.database = "postgres";
-            else if (connection.driver == navidog::DatabaseKind::SQLServer)
+            else if (connection.driver == quesail::DatabaseKind::SQLServer)
                 connection.database = "master";
         }
         if (service_.catalog(connection, node, request, true)) {
@@ -1926,7 +1926,7 @@ void NavigationPane::queueCountPrefetch(QTreeWidgetItem *parent) {
     for (int i = 0; i < parent->childCount(); ++i) {
         const auto *child = parent->child(i);
         if (!child->isHidden() && !child->isExpanded() && !child->data(0, LoadedRole).toBool() &&
-            isCountableCatalogFolder(child->data(0, CatalogRole).value<navidog::CatalogNode>().kind)) {
+            isCountableCatalogFolder(child->data(0, CatalogRole).value<quesail::CatalogNode>().kind)) {
             countParents_ << index;
             scheduleRefresh();
             return;
@@ -1949,10 +1949,10 @@ void NavigationPane::prefetchNextCounts() {
             continue;
 
         QVector<QPersistentModelIndex> targets;
-        QVector<navidog::CatalogNode> folders;
+        QVector<quesail::CatalogNode> folders;
         for (int i = 0; i < parent->childCount(); ++i) {
             auto *child = parent->child(i);
-            const auto node = child->data(0, CatalogRole).value<navidog::CatalogNode>();
+            const auto node = child->data(0, CatalogRole).value<quesail::CatalogNode>();
             if (child->isHidden() || child->isExpanded() || child->data(0, LoadedRole).toBool() ||
                 !isCountableCatalogFolder(node.kind))
                 continue;
@@ -1962,7 +1962,7 @@ void NavigationPane::prefetchNextCounts() {
         if (targets.isEmpty())
             continue;
         auto request = QUuid::createUuid().toString();
-        auto stop = navidog::cancellation();
+        auto stop = quesail::cancellation();
         if (service_.catalogCounts(*profile, folders, objectNavigation_.showSystemObjects, request, stop)) {
             countPrefetch_ = CountPrefetch{parentIndex, std::move(targets), std::move(request), std::move(stop)};
             return;
@@ -1971,7 +1971,7 @@ void NavigationPane::prefetchNextCounts() {
 }
 
 void NavigationPane::applyPrefetchedCounts(const QString &request,
-                                           const QVector<navidog::CatalogChildCount> &counts) {
+                                           const QVector<quesail::CatalogChildCount> &counts) {
     if (!countPrefetch_ || countPrefetch_->request != request)
         return;
     const auto completed = std::move(*countPrefetch_);
@@ -2018,23 +2018,23 @@ void NavigationPane::invalidatePrefetchedCounts(const QString &profileId) {
 }
 QTreeWidgetItem *
 NavigationPane::catalogItem(const QString &id,
-                            const navidog::CatalogNode &node) const {
+                            const quesail::CatalogNode &node) const {
     for (QTreeWidgetItemIterator it(tree_); *it; ++it)
         if ((*it)->data(0, ProfileRole).toString() == id &&
-            same((*it)->data(0, CatalogRole).value<navidog::CatalogNode>(),
+            same((*it)->data(0, CatalogRole).value<quesail::CatalogNode>(),
                  node))
             return *it;
     return nullptr;
 }
 void NavigationPane::renderTableFolder(
-    QTreeWidgetItem *folder, const QVector<navidog::CatalogNode> &nodes,
+    QTreeWidgetItem *folder, const QVector<quesail::CatalogNode> &nodes,
     bool truncated) {
     const auto node =
-        folder->data(0, CatalogRole).value<navidog::CatalogNode>();
+        folder->data(0, CatalogRole).value<quesail::CatalogNode>();
     const auto settings = tableSettings_.value(databaseKey(folder)).toObject();
     const auto members = settings["members"].toObject();
-    QVector<navidog::CatalogNode> top;
-    QHash<QString, QVector<navidog::CatalogNode>> groups;
+    QVector<quesail::CatalogNode> top;
+    QHash<QString, QVector<quesail::CatalogNode>> groups;
     for (auto value : settings["groups"].toArray()) {
         auto group = node;
         group.kind = "tableGroup";
@@ -2054,7 +2054,7 @@ void NavigationPane::renderTableFolder(
     for (int i = 0; i < folder->childCount(); ++i) {
         auto *item = folder->child(i);
         const auto group =
-            item->data(0, CatalogRole).value<navidog::CatalogNode>();
+            item->data(0, CatalogRole).value<quesail::CatalogNode>();
         if (group.kind != "tableGroup" || !groups.contains(group.name))
             continue;
         item->setData(0, LoadedRole, true);
@@ -2063,7 +2063,7 @@ void NavigationPane::renderTableFolder(
     }
 }
 void NavigationPane::manageTableGroup(const QString &id,
-                                      const navidog::CatalogNode &node,
+                                      const quesail::CatalogNode &node,
                                       TableGroupAction action, QString name) {
     if (service_.busy() || dialogOpen_)
         return;
@@ -2075,7 +2075,7 @@ void NavigationPane::manageTableGroup(const QString &id,
         if (name.isEmpty())
             return;
         if (name.size() > 64) {
-            navidog::ui::MessageDialog::information(this, "名称过长", "组名最多 64 个字符。");
+            quesail::ui::MessageDialog::information(this, "名称过长", "组名最多 64 个字符。");
             return;
         }
     }
@@ -2085,7 +2085,7 @@ void NavigationPane::manageTableGroup(const QString &id,
     auto names = settings["groups"].toArray();
     auto members = settings["members"].toObject();
     if (naming && names.contains(name) && !(renaming && name == node.name)) {
-        navidog::ui::MessageDialog::information(this, "名称重复", "该表组已存在。");
+        quesail::ui::MessageDialog::information(this, "名称重复", "该表组已存在。");
         return;
     }
 
@@ -2136,7 +2136,7 @@ void NavigationPane::manageTableGroup(const QString &id,
 }
 
 void NavigationPane::updateTableSettingsForObjectChange(
-    const QString &id, const navidog::CatalogNode &node,
+    const QString &id, const quesail::CatalogNode &node,
     const QString &newName) {
     const auto key = tableSettingsKey(id, node);
     auto settings = tableSettings_.value(key).toObject();
@@ -2151,7 +2151,7 @@ void NavigationPane::updateTableSettingsForObjectChange(
     saveTableSettings_(tableSettings_);
 }
 
-void NavigationPane::removeTableSettings(const QString& id, const QVector<navidog::CatalogNode>& nodes) {
+void NavigationPane::removeTableSettings(const QString& id, const QVector<quesail::CatalogNode>& nodes) {
     auto updated = tableSettings_;
     for (const auto& node : nodes) {
         if (node.kind!="table") continue;
@@ -2171,21 +2171,21 @@ void NavigationPane::removeTableSettings(const QString& id, const QVector<navido
 }
 
 void NavigationPane::regroupTables(const QString &id,
-                                   const navidog::CatalogNode &node) {
+                                   const quesail::CatalogNode &node) {
     for (QTreeWidgetItemIterator i(tree_); *i; ++i) {
-        auto n = (*i)->data(0, CatalogRole).value<navidog::CatalogNode>();
+        auto n = (*i)->data(0, CatalogRole).value<quesail::CatalogNode>();
         if ((*i)->data(0, ProfileRole).toString() != id || n.kind != "tables" ||
             n.database != node.database || n.schema != node.schema ||
             !(*i)->data(0, LoadedRole).toBool())
             continue;
         auto *folder = *i;
-        QVector<navidog::CatalogNode> nodes;
+        QVector<quesail::CatalogNode> nodes;
         std::function<void(QTreeWidgetItem *)> collect =
             [&](QTreeWidgetItem *p) {
                 for (int j = 0; j < p->childCount(); ++j) {
                     auto *child = p->child(j);
                     auto n = child->data(0, CatalogRole)
-                                 .value<navidog::CatalogNode>();
+                                 .value<quesail::CatalogNode>();
                     if (n.kind == "table")
                         nodes << n;
                     else if (n.kind == "tableGroup")
@@ -2201,14 +2201,14 @@ void NavigationPane::regroupTables(const QString &id,
     }
 }
 void NavigationPane::applyCatalogResult(const QString &request,
-                                        const navidog::CatalogResult &result) {
+                                        const quesail::CatalogResult &result) {
     // Menu handlers can keep item pointers across the nested menu event loop.
     // Apply completed navigation reads after those handlers have returned.
     if (menuOpen_) {
         deferredResults_.push_back({request, result});
         return;
     }
-    const navidog::OperationTimer timing(navidog::TimedOperation::ApplyCatalog);
+    const quesail::OperationTimer timing(quesail::TimedOperation::ApplyCatalog);
     const bool background = request == refreshRequest_;
     if (background)
         refreshRequest_.clear();
@@ -2254,7 +2254,7 @@ void NavigationPane::applyCatalogResult(const QString &request,
         item->setData(0, LoadedRole, true);
         item->setData(0, CatalogTruncatedRole, result.truncated);
         auto loadedNode =
-            item->data(0, CatalogRole).value<navidog::CatalogNode>();
+            item->data(0, CatalogRole).value<quesail::CatalogNode>();
         if (loadedNode.kind == "database" || loadedNode.kind == "schema") {
             openedDatabases_.insert(databaseKey(item));
             auto font = item->font(0);
@@ -2296,7 +2296,7 @@ void NavigationPane::navigateFolder(const QString &kind) {
     pendingFolder_.reset();
     auto *item = tree_->currentItem();
     while (item) {
-        auto n = item->data(0, CatalogRole).value<navidog::CatalogNode>();
+        auto n = item->data(0, CatalogRole).value<quesail::CatalogNode>();
         if (n.kind == kind) {
             tree_->scrollToItem(item);
             item->setExpanded(true);
@@ -2329,7 +2329,7 @@ bool NavigationPane::openNavigationFolder(QTreeWidgetItem *parent,
                                           const QString &kind) {
     for (int i = 0; i < parent->childCount(); ++i) {
         auto *child = parent->child(i);
-        if (child->data(0, CatalogRole).value<navidog::CatalogNode>().kind !=
+        if (child->data(0, CatalogRole).value<quesail::CatalogNode>().kind !=
             kind)
             continue;
         tree_->setCurrentItem(child);
@@ -2368,22 +2368,22 @@ void NavigationPane::setObjectNavigationSettings(const ObjectNavigationSettings 
 
 void NavigationPane::updateTreePresentation() {
     const QSignalBlocker block(tree_);
-    QHash<QString, navidog::DatabaseKind> drivers;
+    QHash<QString, quesail::DatabaseKind> drivers;
     if (!objectNavigation_.showSystemObjects)
         for (const auto &profile : profiles_)
             drivers.insert(profile.id, profile.driver);
 
-    const auto allowed = [&](QTreeWidgetItem *item, const navidog::CatalogNode &node) {
+    const auto allowed = [&](QTreeWidgetItem *item, const quesail::CatalogNode &node) {
         if (!objectNavigation_.showColumns && (node.kind == "columns" || node.kind == "column"))
             return false;
         const auto driver = drivers.constFind(item->data(0, ProfileRole).toString());
         return driver == drivers.cend() || node.kind == "connection" ||
-               !navidog::isSystemCatalogNode(driver.value(), node);
+               !quesail::isSystemCatalogNode(driver.value(), node);
     };
     std::function<void(QTreeWidgetItem *)> update =
         [&](QTreeWidgetItem *item) {
             const auto data = item->data(0, CatalogRole);
-            const auto node = data.value<navidog::CatalogNode>();
+            const auto node = data.value<quesail::CatalogNode>();
             const bool visible = !data.isValid() || allowed(item, node);
             item->setHidden(!visible);
             if (!visible)
@@ -2401,13 +2401,13 @@ void NavigationPane::updateTreePresentation() {
                 const auto childData = child->data(0, CatalogRole);
                 if (!childData.isValid())
                     continue;
-                const auto entry = childData.value<navidog::CatalogNode>();
+                const auto entry = childData.value<quesail::CatalogNode>();
                 if (node.kind == "tables" && entry.kind == "tableGroup") {
                     if (!allowed(child, entry))
                         continue;
                     for (int j = 0; j < child->childCount(); ++j) {
                         auto *table = child->child(j);
-                        const auto tableNode = table->data(0, CatalogRole).value<navidog::CatalogNode>();
+                        const auto tableNode = table->data(0, CatalogRole).value<quesail::CatalogNode>();
                         if (tableNode.kind == "table" && allowed(table, tableNode))
                             ++count;
                     }
@@ -2442,23 +2442,23 @@ void NavigationPane::updateTreePresentation() {
 }
 
 namespace {
-QVector<navidog::CatalogNode> cachedObjectPath(const navidog::ConnectionProfile &profile,
-                                             const navidog::CachedObjectName &match,
+QVector<quesail::CatalogNode> cachedObjectPath(const quesail::ConnectionProfile &profile,
+                                             const quesail::CachedObjectName &match,
                                              const QJsonObject &tableSettings) {
-    using navidog::DatabaseKind;
+    using quesail::DatabaseKind;
     const auto driver = profile.driver;
-    const bool sparkCatalog = navidog::usesSparkObjectDialect(driver) &&
+    const bool sparkCatalog = quesail::usesSparkObjectDialect(driver) &&
         (driver==DatabaseKind::SparkSql || !match.database.isEmpty());
-    const bool schemaAtRoot = driver!=DatabaseKind::Kylin && !sparkCatalog && (navidog::usesSchemaAtConnection(driver) ||
-                              navidog::isManualJdbc(driver) || driver == DatabaseKind::DuckDb ||
-                              driver == DatabaseKind::IvorySql) && !navidog::hasGaussDatabaseNode(driver) &&
+    const bool schemaAtRoot = driver!=DatabaseKind::Kylin && !sparkCatalog && (quesail::usesSchemaAtConnection(driver) ||
+                              quesail::isManualJdbc(driver) || driver == DatabaseKind::DuckDb ||
+                              driver == DatabaseKind::IvorySql) && !quesail::hasGaussDatabaseNode(driver) &&
                               driver!=DatabaseKind::Snowflake && driver!=DatabaseKind::DatabricksSql;
     const bool hasDatabase = !schemaAtRoot && driver != DatabaseKind::Access;
-    const bool hasSchema = schemaAtRoot || driver==DatabaseKind::KwDb || driver==DatabaseKind::Kylin || sparkCatalog || navidog::usesNativePostgres(driver) ||
-                           navidog::isTrinoFamily(driver) || driver == DatabaseKind::SQLServer ||
-                           navidog::hasGaussDatabaseNode(driver) || usesPostgresDatabaseCatalogJdbc(driver) ||
+    const bool hasSchema = schemaAtRoot || driver==DatabaseKind::KwDb || driver==DatabaseKind::Kylin || sparkCatalog || quesail::usesNativePostgres(driver) ||
+                           quesail::isTrinoFamily(driver) || driver == DatabaseKind::SQLServer ||
+                           quesail::hasGaussDatabaseNode(driver) || usesPostgresDatabaseCatalogJdbc(driver) ||
                            driver==DatabaseKind::Snowflake || driver==DatabaseKind::DatabricksSql;
-    navidog::CatalogNode scope;
+    quesail::CatalogNode scope;
     if (sparkCatalog && driver==DatabaseKind::Kyuubi) scope.tableProperties["kyuubiSparkCatalog"]=true;
     if (driver == DatabaseKind::SQLite) {
         scope.database = scope.schema = "main";
@@ -2471,7 +2471,7 @@ QVector<navidog::CatalogNode> cachedObjectPath(const navidog::ConnectionProfile 
     }
     if (hasSchema)
         scope.schema = match.kind == "schema" ? match.name : match.schema;
-    QVector<navidog::CatalogNode> path;
+    QVector<quesail::CatalogNode> path;
     auto add = [&](const QString &kind, const QString &name, bool folder) {
         auto node = scope;
         node.kind = kind;
@@ -2480,10 +2480,10 @@ QVector<navidog::CatalogNode> cachedObjectPath(const navidog::ConnectionProfile 
         path.push_back(std::move(node));
     };
     if (hasDatabase && !scope.database.isEmpty())
-        add(navidog::isRedisFamily(driver) ? "redisDatabase" : "database", scope.database, true);
+        add(quesail::isRedisFamily(driver) ? "redisDatabase" : "database", scope.database, true);
     if (match.kind == "database")
         return path;
-    if (hasSchema && (!scope.schema.isEmpty() || navidog::isSpanner(driver)))
+    if (hasSchema && (!scope.schema.isEmpty() || quesail::isSpanner(driver)))
         add("schema", scope.schema.isEmpty() ? QString("默认 Schema") : scope.schema, true);
     if (match.kind == "schema")
         return path;
@@ -2525,7 +2525,7 @@ QVector<navidog::CatalogNode> cachedObjectPath(const navidog::ConnectionProfile 
     return path;
 }
 
-QTreeWidgetItem *cachedPathChild(QTreeWidgetItem *parent, const navidog::CatalogNode &target) {
+QTreeWidgetItem *cachedPathChild(QTreeWidgetItem *parent, const quesail::CatalogNode &target) {
     QTreeWidgetItem *candidate = nullptr;
     bool ambiguous = false;
     for (int i = 0; i < parent->childCount(); ++i) {
@@ -2533,7 +2533,7 @@ QTreeWidgetItem *cachedPathChild(QTreeWidgetItem *parent, const navidog::Catalog
         const auto data = child->data(0, CatalogRole);
         if (!data.isValid() || child->isHidden())
             continue;
-        const auto node = data.value<navidog::CatalogNode>();
+        const auto node = data.value<quesail::CatalogNode>();
         if (node.kind != target.kind)
             continue;
         if (node.kind == "database" || node.kind == "redisDatabase") {
@@ -2543,7 +2543,7 @@ QTreeWidgetItem *cachedPathChild(QTreeWidgetItem *parent, const navidog::Catalog
                    target.kind != "schema" && target.kind != "package") {
             return child;
         } else if (node.name == target.name ||
-                   (navidog::isRoutineObject(node.kind) && node.object == target.name)) {
+                   (quesail::isRoutineObject(node.kind) && node.object == target.name)) {
             if (target.key.isEmpty())
                 return child;
             auto identity = node.key;
@@ -2553,7 +2553,7 @@ QTreeWidgetItem *cachedPathChild(QTreeWidgetItem *parent, const navidog::Catalog
                 identity = node.name + ':' + (node.tableProperties.contains("argumentCount") ? node.tableProperties.value("argumentCount").toString() : node.detail.mid(QString("args=").size()).section(" · ",0,0));
             }
             if (!identity.isEmpty() &&
-                navidog::metadataObjectFingerprint(kind, node.schema, identity) == target.key)
+                quesail::metadataObjectFingerprint(kind, node.schema, identity) == target.key)
                 return child;
             ambiguous |= candidate != nullptr;
             candidate = child;
@@ -2575,9 +2575,9 @@ void NavigationPane::locateCachedItem(QTreeWidgetItem *item) {
     const auto id = item->data(0, ProfileRole).toString();
     if (id.isEmpty() || !connectionItem(id))
         return;
-    QVector<navidog::CatalogNode> path;
+    QVector<quesail::CatalogNode> path;
     for (auto *part = item; part && part->data(0, ProfileRole).toString() == id; part = part->parent()) {
-        const auto node = part->data(0, CatalogRole).value<navidog::CatalogNode>();
+        const auto node = part->data(0, CatalogRole).value<quesail::CatalogNode>();
         if (node.kind != "connection")
             path.prepend(node);
     }
@@ -2604,7 +2604,7 @@ void NavigationPane::advanceCachedLocation() {
         const auto loaded = item->data(0, LoadedRole).toBool();
         auto *child = loaded ? cachedPathChild(item, step) : nullptr;
         const auto index = indexFor(item);
-        if (!child && item->data(0, CatalogRole).value<navidog::CatalogNode>().expandable &&
+        if (!child && item->data(0, CatalogRole).value<quesail::CatalogNode>().expandable &&
             !cachedLocation_->checked.contains(index) &&
             (!loaded || !item->data(0, CatalogTruncatedRole).toBool())) {
             cachedLocation_->waiting = index;
@@ -2659,28 +2659,28 @@ void NavigationPane::searchCachedObjects() {
         return;
     struct Connection {
         QString id, identity;
-        navidog::DatabaseKind driver;
+        quesail::DatabaseKind driver;
     };
     QVector<Connection> connections;
     for (const auto &profile : profiles_)
-        connections.push_back({profile.id, navidog::metadataIdentity(profile), profile.driver});
+        connections.push_back({profile.id, quesail::metadataIdentity(profile), profile.driver});
 
     constexpr int displayLimit = 200;
-    using Matches = QVector<QPair<QString, QVector<navidog::CachedObjectName>>>;
+    using Matches = QVector<QPair<QString, QVector<quesail::CachedObjectName>>>;
     cachedSearchRunning_ = true;
     const auto revision = cachedSearchRevision_;
     runDatabaseJob(this, [path = metadataPath_, term, settings = objectNavigation_,
                           connections = std::move(connections)] {
-        navidog::MetadataStore store(path);
+        quesail::MetadataStore store(path);
         Matches result;
         int remaining = displayLimit + 1;
         for (const auto &connection : connections) {
-            QVector<navidog::CachedObjectName> visible;
+            QVector<quesail::CachedObjectName> visible;
             for (auto &match : store.searchObjectNames(connection.id, connection.identity, term, displayLimit + 1)) {
                 if (!settings.showColumns && match.kind == "column")
                     continue;
                 if (!settings.showSystemObjects &&
-                    navidog::isSystemCatalogNode(connection.driver, {match.kind, match.name,
+                    quesail::isSystemCatalogNode(connection.driver, {match.kind, match.name,
                         match.database, match.schema, match.parent.isEmpty() ? match.name : match.parent}))
                     continue;
                 visible.push_back(std::move(match));
@@ -2748,7 +2748,7 @@ void NavigationPane::searchCachedObjects() {
                     QTreeWidgetItem *child = nullptr;
                     for (int i = 0; i < cursor->childCount(); ++i) {
                         auto *existing = cursor->child(i);
-                        const auto node = existing->data(0, CatalogRole).value<navidog::CatalogNode>();
+                        const auto node = existing->data(0, CatalogRole).value<quesail::CatalogNode>();
                         if (node.kind == step.kind && node.name == step.name && node.key == step.key) {
                             child = existing;
                             break;
@@ -2772,7 +2772,7 @@ void NavigationPane::searchCachedObjects() {
                     offset = name.indexOf(term, offset + term.size(), Qt::CaseInsensitive);
                 }
                 if (!highlights.isEmpty())
-                    cursor->setData(0, navidog::ui::searchHighlightRole, highlights);
+                    cursor->setData(0, quesail::ui::searchHighlightRole, highlights);
                 auto font = cursor->font(0);
                 font.setBold(true);
                 cursor->setFont(0, font);
@@ -2787,7 +2787,7 @@ void NavigationPane::searchCachedObjects() {
     });
 }
 
-void NavigationPane::setSnippetLibrary(navidog::QuerySnippetLibrary library) {
+void NavigationPane::setSnippetLibrary(quesail::QuerySnippetLibrary library) {
     snippets_ = std::move(library);
     refreshQueryLibraryTree();
 }
@@ -2797,31 +2797,31 @@ void NavigationPane::refreshQueryLibraryTree() {
 }
 void NavigationPane::renderSnippetChildren(QTreeWidgetItem *parent, const QString &groupId) {
     const auto profile = parent->data(0,ProfileRole).toString();
-    const auto context = parent->data(0,CatalogRole).value<navidog::CatalogNode>();
+    const auto context = parent->data(0,CatalogRole).value<quesail::CatalogNode>();
     const auto connection = std::find_if(profiles_.cbegin(), profiles_.cend(),
         [&](const auto& candidate) { return candidate.id == profile; });
-    const bool sqlite = connection != profiles_.cend() && connection->driver == navidog::DatabaseKind::SQLite;
+    const bool sqlite = connection != profiles_.cend() && connection->driver == quesail::DatabaseKind::SQLite;
     const auto database = sqlite ? QString{} : context.database;
     const auto schema = sqlite ? QString{} : context.schema;
     for (const auto &g : snippets_.groups) if (g.profileId == profile && g.database == database && g.parentId == groupId) {
-        navidog::CatalogNode node;
+        quesail::CatalogNode node;
         node.kind = "snippetGroup"; node.name = g.name; node.key = g.id; node.database = database;
         node.schema = schema; node.expandable = true;
         addCatalogItem(parent,profile,node);
     }
     for (const auto &s : snippets_.snippets) if (!s.archived && s.profileId == profile && s.database == context.database && s.groupId == groupId) {
-        navidog::CatalogNode node;
+        quesail::CatalogNode node;
         node.expandable = false; node.kind = "querySnippet"; node.name = s.name; node.key = s.id; node.database = context.database; node.detail = s.description;
         addCatalogItem(parent,profile,node);
     }
-    const QDir folder(navidog::queryLibraryDirectory(QFileInfo(metadataPath_).absolutePath(), profile, database, schema));
+    const QDir folder(quesail::queryLibraryDirectory(QFileInfo(metadataPath_).absolutePath(), profile, database, schema));
     QHash<QString, QString> groups;
     for (const auto& file : snippets_.files)
         if (file.profileId==profile && file.database==database && file.schema==schema)
             groups.insert(file.fileName,file.groupId);
     for (const auto& file : folder.entryInfoList({"*.sql"}, QDir::Files|QDir::NoSymLinks, QDir::Name|QDir::IgnoreCase)) {
         if (groups.value(file.fileName()) != groupId) continue;
-        navidog::CatalogNode node;
+        quesail::CatalogNode node;
         node.kind = "queryLibraryFile";
         node.name = file.completeBaseName();
         node.key = file.fileName();
@@ -2835,32 +2835,32 @@ void NavigationPane::refreshSnippetNodes() {
     snippetRefreshPending_ = false;
     QSet<QString> expanded;
     QString selected;
-    if (tree_->currentItem()) selected = tree_->currentItem()->data(0,CatalogRole).value<navidog::CatalogNode>().key;
+    if (tree_->currentItem()) selected = tree_->currentItem()->data(0,CatalogRole).value<quesail::CatalogNode>().key;
     QVector<QTreeWidgetItem*> roots, databases;
     for (QTreeWidgetItemIterator it(tree_); *it; ++it) {
-        const auto node = (*it)->data(0,CatalogRole).value<navidog::CatalogNode>();
+        const auto node = (*it)->data(0,CatalogRole).value<quesail::CatalogNode>();
         if (node.kind == "snippetGroup" && (*it)->isExpanded()) expanded.insert(node.key);
         if (node.kind == "querySnippets" || node.kind == "queryLibrary") roots << *it;
         if (node.kind == "database" && (*it)->data(0,LoadedRole).toBool()) {
             const auto id = (*it)->data(0,ProfileRole).toString();
-            if (std::any_of(profiles_.cbegin(),profiles_.cend(),[&](const auto &p){return p.id==id && navidog::isMySqlFamily(p.driver);}))
+            if (std::any_of(profiles_.cbegin(),profiles_.cend(),[&](const auto &p){return p.id==id && quesail::isMySqlFamily(p.driver);}))
                 databases << *it;
         }
     }
     for (auto *database : databases) {
         bool exists = false;
         for (int i=0;i<database->childCount();++i)
-            exists = exists || database->child(i)->data(0,CatalogRole).value<navidog::CatalogNode>().kind == "querySnippets";
+            exists = exists || database->child(i)->data(0,CatalogRole).value<quesail::CatalogNode>().kind == "querySnippets";
         if (!exists) {
-            navidog::CatalogNode node;
+            quesail::CatalogNode node;
             node.kind="querySnippets";node.name="查询库";
-            node.database=database->data(0,CatalogRole).value<navidog::CatalogNode>().database;
+            node.database=database->data(0,CatalogRole).value<quesail::CatalogNode>().database;
             roots << addCatalogItem(database,database->data(0,ProfileRole).toString(),node);
         }
     }
     for (auto *root : roots) { qDeleteAll(root->takeChildren()); renderSnippetChildren(root); }
     for (QTreeWidgetItemIterator it(tree_); *it; ++it) {
-        const auto node = (*it)->data(0,CatalogRole).value<navidog::CatalogNode>();
+        const auto node = (*it)->data(0,CatalogRole).value<quesail::CatalogNode>();
         if (node.kind == "snippetGroup" && expanded.contains(node.key)) (*it)->setExpanded(true);
         if (!selected.isEmpty() && node.key == selected) tree_->setCurrentItem(*it);
     }

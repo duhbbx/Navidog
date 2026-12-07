@@ -1,10 +1,10 @@
-#include "navidog/intersystems.hpp"
+#include "quesail/intersystems.hpp"
 #include "dremio.hpp"
-#include "navidog/kyuubi_backend.hpp"
-#include "navidog/query_context.hpp"
-#include "navidog/catalog.hpp"
-#include "navidog/spark_catalog.hpp"
-namespace navidog {
+#include "quesail/kyuubi_backend.hpp"
+#include "quesail/query_context.hpp"
+#include "quesail/catalog.hpp"
+#include "quesail/spark_catalog.hpp"
+namespace quesail {
 void applyQuerySchema(Database& db,const ConnectionProfile& profile,const QString& schema,const Cancellation& token){
     if(schema.isEmpty())return;
     if (isGenericJdbc(profile.driver)) {

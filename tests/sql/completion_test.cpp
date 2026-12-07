@@ -1,9 +1,9 @@
-#include "navidog/sql/compiler/completion.hpp"
-#include "navidog/sql/compiler/conversion.hpp"
+#include "quesail/sql/compiler/completion.hpp"
+#include "quesail/sql/compiler/conversion.hpp"
 #include <algorithm>
 #include <iostream>
 #include <stdexcept>
-using namespace navidog::sql::compiler;
+using namespace quesail::sql::compiler;
 void check(bool b, const std::string &s) {
   if (!b)
     throw std::runtime_error(s);
@@ -4167,7 +4167,7 @@ int main() {
       const auto layeredLock = complete(mysql, "SELECT 9 AS id UNION ALL "
           "((SELECT c.id FROM claims c LIMIT 3) LIMIT 2) LIMIT 1 FOR UPDATE OF |");
       expect(layeredLock, "c", CompletionKind::Alias);
-      check(!find(layeredLock, "__navidog_query_result", CompletionKind::Alias),
+      check(!find(layeredLock, "__quesail_query_result", CompletionKind::Alias),
             "a layered lock offered an internal output relation instead of an operand alias");
       expect(complete(mysql, "INSERT INTO sales VALUES R|"), "ROW", CompletionKind::Keyword);
       expect(complete(mysql, "INSERT INTO sales VALUES ROW(1), R|"), "ROW", CompletionKind::Keyword);

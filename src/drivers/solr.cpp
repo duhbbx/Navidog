@@ -1,4 +1,4 @@
-#include "navidog/solr.hpp"
+#include "quesail/solr.hpp"
 #include "collector.hpp"
 
 #include <QCryptographicHash>
@@ -7,7 +7,7 @@
 #include <QRegularExpression>
 #include <QUrlQuery>
 
-namespace navidog {
+namespace quesail {
 namespace {
 using native::fail;
 

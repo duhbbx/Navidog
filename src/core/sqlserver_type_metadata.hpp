@@ -1,6 +1,6 @@
 #pragma once
 
-namespace navidog::metadata_detail {
+namespace quesail::metadata_detail {
 // Stored in MetadataObject::type. The member rows use the existing
 // MetadataColumn storage so older caches can keep type names without shapes.
 inline constexpr auto sqlServerTableType = "sqlserver-table-type";

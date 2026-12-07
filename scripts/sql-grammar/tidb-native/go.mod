@@ -1,4 +1,4 @@
-module navidog.local/sql-grammar/tidb-probe
+module quesail.local/sql-grammar/tidb-probe
 
 go 1.27.3
 

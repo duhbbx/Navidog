@@ -10,7 +10,7 @@
 
 class QVBoxLayout;
 
-namespace navidog::ui {
+namespace quesail::ui {
 
 class HoverDetails final : public QFrame {
 public:
@@ -42,4 +42,4 @@ private:
     QTimer expiry_;
 };
 
-} // namespace navidog::ui
+} // namespace quesail::ui

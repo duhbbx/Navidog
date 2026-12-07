@@ -1,4 +1,4 @@
-# Navidog 0.54.88
+# Quesail 0.54.88
 
 - Parse named weak and strong Oracle REF CURSOR types in PL/SQL declarations. Bind type references, aliases through `%TYPE`, and cursor records through `%ROWTYPE`.
 - Complete return-row tables, views, explicit cursors and record variables. Complete scoped cursor types, cursor variables, projected fields and static query objects inside `OPEN FOR`.

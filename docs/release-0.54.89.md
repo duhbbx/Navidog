@@ -1,4 +1,4 @@
-# Navidog 0.54.89
+# Quesail 0.54.89
 
 - Model PL/pgSQL assignment, default, condition and return expressions that include a SELECT tail. Preserve FROM, filters, grouping, windows, ordering, limits and locks in generated PostgreSQL.
 - Complete tables, aliases, fields, functions and local variables at their positions inside those expressions. Diagnose a known multi-column result and ambiguous variable / column references.

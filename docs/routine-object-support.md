@@ -96,7 +96,7 @@ python3 scripts/test-routine-objects.py --build-dir build \
   --engines postgres mysql mariadb firebird firebird3
 ```
 
-其他引擎可通过 `--engines` 选择。JDBC 引擎需要显式传入官方驱动路径，例如 `--dameng-jar`、`--db2-jar`、`--trino-jar`、`--iris-jar`；Spanner 还需要 `--spanner-jar` 和官方 `--spanner-emulator-dir`。H2 临时文件测试通过 `NAVIDOG_ROUTINE_H2_JAR`、`NAVIDOG_ROUTINE_H2_LEGACY_JAR` 指定驱动。脚本生成一次性测试凭据，默认清理自己创建的容器和卷，不复用已有容器。
+其他引擎可通过 `--engines` 选择。JDBC 引擎需要显式传入官方驱动路径，例如 `--dameng-jar`、`--db2-jar`、`--trino-jar`、`--iris-jar`；Spanner 还需要 `--spanner-jar` 和官方 `--spanner-emulator-dir`。H2 临时文件测试通过 `QUESAIL_ROUTINE_H2_JAR`、`QUESAIL_ROUTINE_H2_LEGACY_JAR` 指定驱动。脚本生成一次性测试凭据，默认清理自己创建的容器和卷，不复用已有容器。
 
 本轮新增的隔离验证入口：
 
@@ -105,11 +105,11 @@ python3 scripts/test-standard-routines.py --build-dir build \
   --java /path/to/jdk/bin/java --hsql-jar /path/to/hsqldb.jar \
   --derby-dir /path/to/derby/lib
 python3 scripts/test-package-objects.py gbase8s --build build \
-  --gbase8s-jar /path/to/gbase8s-jdbc.jar --routine-binary build/navidog-routine-tests
+  --gbase8s-jar /path/to/gbase8s-jdbc.jar --routine-binary build/quesail-routine-tests
 python3 scripts/test-package-objects.py gbase8s --build build --routine-sqlmode spl \
-  --gbase8s-jar /path/to/gbase8s-jdbc.jar --routine-binary build/navidog-routine-tests
+  --gbase8s-jar /path/to/gbase8s-jdbc.jar --routine-binary build/quesail-routine-tests
 python3 scripts/test-sequence-objects.py --build-dir build \
-  --engines databend polardbx-standard --routine-binary build/navidog-routine-tests
+  --engines databend polardbx-standard --routine-binary build/quesail-routine-tests
 ```
 
 MogDB、IvorySQL、虚谷使用 `test-package-objects.py` 对应引擎加 `--routine-binary`；MogDB 和虚谷须提供各自官方 JAR。全部连接均由脚本新建，不使用已保存连接。

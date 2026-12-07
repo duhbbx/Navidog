@@ -1,7 +1,7 @@
 #pragma once
-#include "navidog/table_design.hpp"
+#include "quesail/table_design.hpp"
 
-namespace navidog {
+namespace quesail {
 QString clickHouseTableName(const ConnectionProfile&, const CatalogNode&);
 bool clickHouseCachedScalar(const QString&);
 QString clickHouseCachedValue(const QVariant&, const QString&);

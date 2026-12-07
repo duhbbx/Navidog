@@ -1,12 +1,12 @@
-#include "navidog/operation_timing.hpp"
-#include "navidog/database_sql.hpp"
+#include "quesail/operation_timing.hpp"
+#include "quesail/database_sql.hpp"
 #include "sql_optimization.hpp"
 #include "components.hpp"
 #include "editor.hpp"
-#include "navidog/local_store.hpp"
-#include "navidog/sql/compiler/formatter.hpp"
-#include "navidog/sql/optimizer/optimizer.hpp"
-#include "navidog/sql/optimizer/plan_sql.hpp"
+#include "quesail/local_store.hpp"
+#include "quesail/sql/compiler/formatter.hpp"
+#include "quesail/sql/optimizer/optimizer.hpp"
+#include "quesail/sql/optimizer/plan_sql.hpp"
 #include <QApplication>
 #include <QClipboard>
 #include <QDoubleSpinBox>
@@ -24,23 +24,23 @@
 #include <QSignalBlocker>
 #include <QSplitter>
 #include <QStandardItemModel>
-#include "navidog/sql/compiler/worker_stack.hpp"
+#include "quesail/sql/compiler/worker_stack.hpp"
 #include <QThreadPool>
 #include <QVBoxLayout>
 #include <algorithm>
 #include <atomic>
 #include <cmath>
-Q_DECLARE_METATYPE(navidog::sql::optimizer::OptimizationResult)
-Q_DECLARE_METATYPE(navidog::sql::optimizer::MemoryStatistics)
+Q_DECLARE_METATYPE(quesail::sql::optimizer::OptimizationResult)
+Q_DECLARE_METATYPE(quesail::sql::optimizer::MemoryStatistics)
 namespace {
-namespace sc = navidog::sql::compiler;
-namespace opt = navidog::sql::optimizer;
+namespace sc = quesail::sql::compiler;
+namespace opt = quesail::sql::optimizer;
 QSemaphore optimizationSlots(4);
 QThreadPool &pool() {
   static QThreadPool p;
   static const bool initialized = [] {
     p.setMaxThreadCount(2);
-    p.setStackSize(navidog::sql::compiler::workerStackBytes);
+    p.setStackSize(quesail::sql::compiler::workerStackBytes);
     p.setExpiryTimeout(10000);
     return true;
   }();
@@ -59,7 +59,7 @@ opt::MemoryStatistics readManual(const QString &path, const QString &key) {
   opt::MemoryStatistics stats;
   if (path.isEmpty() || key.isEmpty())
     return stats;
-  navidog::LocalStore store(path);
+  quesail::LocalStore store(path);
   const auto bytes = store.document(key);
   if (!bytes)
     return stats;
@@ -96,11 +96,11 @@ struct Request {
   sc::Dialect dialect;
   sc::NameResolutionContext context;
   QString sql, storePath, cacheKey;
-  navidog::MetadataSnapshotPtr metadata;
+  quesail::MetadataSnapshotPtr metadata;
   opt::MemoryStatistics manual;
   opt::PlannerOptions options;
   sc::FormatStyle formatting;
-  navidog::DatabaseKind kind = navidog::DatabaseKind::Unknown;
+  quesail::DatabaseKind kind = quesail::DatabaseKind::Unknown;
   sc::ServerVersionOptions versions;
   bool load = false, save = false, calciteSyntax = false;
 };
@@ -111,7 +111,7 @@ public:
   std::shared_ptr<std::atomic_bool> cancel =
       std::make_shared<std::atomic_bool>(false);
   void run() override {
-    const navidog::OperationTimer timing(navidog::TimedOperation::SqlOptimize);
+    const quesail::OperationTimer timing(quesail::TimedOperation::SqlOptimize);
     opt::OptimizationResult result;
     auto stats = request.manual;
     QString planSql, planSqlError;
@@ -129,7 +129,7 @@ public:
           throw std::runtime_error("手工统计超过 256 KiB");
         if (cancel->load())
           throw std::runtime_error("操作已取消");
-        navidog::LocalStore store(request.storePath);
+        quesail::LocalStore store(request.storePath);
         store.putDocument(request.cacheKey, bytes);
       }
       auto combined = stats;
@@ -139,7 +139,7 @@ public:
               QDateTime::currentMSecsSinceEpoch() &&
           QDateTime::currentMSecsSinceEpoch() -
                   request.metadata->statistics->refreshedMs <
-              navidog::MetadataSnapshot::ttlMs) {
+              quesail::MetadataSnapshot::ttlMs) {
         combined.tables = request.metadata->statistics->tables;
         for (const auto &manual : stats.tables) {
           auto found = std::find_if(combined.tables.begin(),
@@ -166,14 +166,14 @@ public:
           std::chrono::steady_clock::now() + std::chrono::milliseconds(10000);
       sc::LanguageOptions language;
       language.setServerVersions(request.versions);
-      language.extension = navidog::compilerExtensionFor(request.kind);
+      language.extension = quesail::compilerExtensionFor(request.kind);
       language.calciteExtensions=request.calciteSyntax;
       language.limits.sourceBytes = 512 * 1024;
       language.shouldStop = [flag = cancel, deadline] {
         return flag->load() || std::chrono::steady_clock::now() > deadline;
       };
       request.options.shouldStop = language.shouldStop;
-      navidog::MetadataCatalog catalog(request.metadata);
+      quesail::MetadataCatalog catalog(request.metadata);
       auto c = sc::compile(request.dialect, request.sql.toUtf8().toStdString(),
                            language, request.metadata ? &catalog : nullptr,
                            request.context);
@@ -215,12 +215,12 @@ signals:
                  const opt::MemoryStatistics &, const QString &planSql,
                  const QString &planSqlError);
 };
-class Dialog final : public navidog::ui::Dialog {
+class Dialog final : public quesail::ui::Dialog {
   Request base;
   SqlEditor *source;
   QLabel *status;
-  navidog::ui::Button *analyze, *cancel, *save, *copy, *exportReport;
-  navidog::ui::NumberInput *rows, *memory, *milliseconds;
+  quesail::ui::Button *analyze, *cancel, *save, *copy, *exportReport;
+  quesail::ui::NumberInput *rows, *memory, *milliseconds;
   QCheckBox *pushdown, *commute, *associate, *heuristic;
   QCheckBox *calciteSyntax=nullptr;
   QTreeWidget *best, *baseline;
@@ -234,9 +234,9 @@ class Dialog final : public navidog::ui::Dialog {
   QByteArray reportBytes;
   std::vector<opt::TableStatistics> displayed;
   void configureEditor() {
-    const auto kind=base.kind != navidog::DatabaseKind::Unknown ? base.kind : base.metadata?base.metadata->driver:
-        base.dialect==sc::Dialect::PostgreSQL?navidog::DatabaseKind::PostgreSQL:
-        navidog::databaseKindFromKey(QString::fromLatin1(sc::dialectName(base.dialect)));
+    const auto kind=base.kind != quesail::DatabaseKind::Unknown ? base.kind : base.metadata?base.metadata->driver:
+        base.dialect==sc::Dialect::PostgreSQL?quesail::DatabaseKind::PostgreSQL:
+        quesail::databaseKindFromKey(QString::fromLatin1(sc::dialectName(base.dialect)));
     source->setDiagnosticContext(kind,name(base.context.database),name(base.context.schema),
                                  calciteSyntax && calciteSyntax->isChecked(),base.versions);
     source->setMetadataSnapshot(base.metadata);
@@ -497,8 +497,8 @@ class Dialog final : public navidog::ui::Dialog {
   }
 
 public:
-  Dialog(QWidget *parent, Request request, navidog::ui::ExportContext exportContext)
-      : navidog::ui::Dialog(parent), base(std::move(request)) {
+  Dialog(QWidget *parent, Request request, quesail::ui::ExportContext exportContext)
+      : quesail::ui::Dialog(parent), base(std::move(request)) {
     setWindowTitle("SQL 本地优化 · Memo / 成本分析");
     setObjectName("sqlOptimizationDialog");
     resize(1240, 820);
@@ -509,13 +509,13 @@ public:
     intro->setWordWrap(true);
     layout->addWidget(intro);
     auto *controls = new QHBoxLayout;
-    rows = new navidog::ui::NumberInput;
+    rows = new quesail::ui::NumberInput;
     rows->setRange(0, 1000000000);
     rows->setValue(int(base.options.assumedRows));
-    memory = new navidog::ui::NumberInput;
+    memory = new quesail::ui::NumberInput;
     memory->setRange(1, 4096);
     memory->setValue(int(base.options.memoryBytes / 1048576));
-    milliseconds = new navidog::ui::NumberInput;
+    milliseconds = new quesail::ui::NumberInput;
     milliseconds->setRange(50, 10000);
     milliseconds->setValue(int(base.options.maxTimeMs));
     controls->addWidget(new QLabel("缺省表行数"));
@@ -524,8 +524,8 @@ public:
     controls->addWidget(memory);
     controls->addWidget(new QLabel("搜索预算 ms"));
     controls->addWidget(milliseconds);
-    analyze = new navidog::ui::Button("分析 SQL", "optimizeSqlNow");
-    cancel = new navidog::ui::Button("取消分析", "cancelSqlOptimization");
+    analyze = new quesail::ui::Button("分析 SQL", "optimizeSqlNow");
+    cancel = new quesail::ui::Button("取消分析", "cancelSqlOptimization");
     controls->addStretch();
     controls->addWidget(analyze);
     controls->addWidget(cancel);
@@ -568,7 +568,7 @@ public:
                                   "平均行宽（字节），再次分析使用手工估计。");
     statsIntro->setWordWrap(true);
     statsLayout->addWidget(statsIntro);
-    auto *grid = new navidog::ui::ObjectGrid;
+    auto *grid = new quesail::ui::ObjectGrid;
     statistics = new QStandardItemModel(grid);
     statistics->setHorizontalHeaderLabels({"表", "行数", "平均行宽", "来源"});
     grid->setModel(statistics);
@@ -619,15 +619,15 @@ public:
     status->setObjectName("optimizationStatus");
     layout->addWidget(status);
     auto *footer = new QHBoxLayout;
-    save = new navidog::ui::Button("保存手工统计并分析",
+    save = new quesail::ui::Button("保存手工统计并分析",
                                   "saveOptimizationStatistics");
     save->setEnabled(!base.storePath.isEmpty() && !base.cacheKey.isEmpty());
     footer->addWidget(save);
     footer->addStretch();
-    copy = new navidog::ui::Button("复制报告", "copyOptimizationReport");
+    copy = new quesail::ui::Button("复制报告", "copyOptimizationReport");
     exportReport =
-        new navidog::ui::Button("导出报告", "exportOptimizationReport");
-    auto *close = new navidog::ui::Button("关闭", "closeOptimization");
+        new quesail::ui::Button("导出报告", "exportOptimizationReport");
+    auto *close = new quesail::ui::Button("关闭", "closeOptimization");
     footer->addWidget(copy);
     footer->addWidget(exportReport);
     footer->addWidget(close);
@@ -691,14 +691,14 @@ public:
       QApplication::clipboard()->setText(QString::fromUtf8(reportBytes));
     });
     connect(exportReport, &QToolButton::clicked, this, [this, exportContext] {
-      auto path = navidog::ui::chooseExportFile(
+      auto path = quesail::ui::chooseExportFile(
           this, "导出本地优化报告", exportContext, "SQL优化报告", "JSON (*.json)");
       if (path.isEmpty())
         return;
       QSaveFile file(path);
       if (!file.open(QIODevice::WriteOnly) ||
           file.write(reportBytes) != reportBytes.size() || !file.commit())
-        navidog::ui::MessageDialog::warning(this, "导出失败", file.errorString());
+        quesail::ui::MessageDialog::warning(this, "导出失败", file.errorString());
     });
     invalidate();
   }
@@ -707,10 +707,10 @@ public:
 void showSqlOptimization(QWidget *parent, sc::Dialect dialect,
                          const QString &sql,
                          const sc::NameResolutionContext &context,
-                         navidog::MetadataSnapshotPtr metadata,
+                         quesail::MetadataSnapshotPtr metadata,
                          const QString &path, const QString &key,
-                         const ApplicationSettings &settings, navidog::ui::ExportContext exportContext,
-                         navidog::DatabaseKind kind, sc::ServerVersionOptions versions) {
+                         const ApplicationSettings &settings, quesail::ui::ExportContext exportContext,
+                         quesail::DatabaseKind kind, sc::ServerVersionOptions versions) {
   Request r;
   r.dialect = dialect;
   r.kind = kind;

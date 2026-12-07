@@ -21,7 +21,7 @@ import tempfile
 
 def diagnostic_codes():
     """Resolve the CLI's numeric codes from the declared stable C++ enum."""
-    header=(Path(__file__).resolve().parents[1]/'include/navidog/sql/compiler/compiler.hpp').read_text()
+    header=(Path(__file__).resolve().parents[1]/'include/quesail/sql/compiler/compiler.hpp').read_text()
     match=re.search(r'enum class DiagnosticCode\s*\{([^}]+)\}',header,re.S)
     if not match:raise ValueError('diagnostic enum not found')
     names=[part.strip() for part in match[1].split(',') if part.strip()]
@@ -41,7 +41,7 @@ def local_status(parsed,codes):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--compiler", type=Path, default=Path("build-grammar-audit/bin/navidog-sql"))
+    parser.add_argument("--compiler", type=Path, default=Path("build-grammar-audit/bin/quesail-sql"))
     parser.add_argument("--input", type=Path, default=Path(".cache/sql-grammar-20261127/candidates.jsonl"))
     parser.add_argument("--output", type=Path, default=Path(".cache/sql-grammar-20261127/candidate-audit.jsonl"))
     parser.add_argument("--dialect", choices=["mysql", "postgresql", "oracle", "sqlserver", "sqlite", "tidb", "mariadb", "oceanbase"])
@@ -124,7 +124,7 @@ def main():
     args.output.parent.mkdir(parents=True,exist_ok=True)
     with tempfile.TemporaryDirectory(prefix='nvg-candidate-compiler-',dir=args.output.parent) as directory, \
          args.output.open("w") as output, ThreadPoolExecutor(max_workers=args.jobs) as pool:
-        frozen=Path(directory)/'navidog-sql'
+        frozen=Path(directory)/'quesail-sql'
         shutil.copy2(compiler,frozen)
         compiler=frozen
         compiler_sha=hashlib.sha256(frozen.read_bytes()).hexdigest()

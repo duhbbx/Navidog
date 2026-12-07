@@ -1,12 +1,12 @@
 #include "scheduled_jobs_vendor.hpp"
 
-#include "navidog/catalog.hpp"
+#include "quesail/catalog.hpp"
 
 #include <QDateTime>
 #include <QRegularExpression>
 #include <stdexcept>
 
-namespace navidog::scheduler {
+namespace quesail::scheduler {
 namespace {
 using Kind = DatabaseKind;
 using Action = ScheduledJobAction;
@@ -164,8 +164,8 @@ QStringList damengSave(const ScheduledJob &old, const ScheduledJob &job) {
     const auto commit = call("SP_JOB_CONFIG_COMMIT", {name});
     if (creating) {
         QStringList statements{call("SP_CREATE_JOB", {name, "0", "0", "''", "0", "0", "''", "0", optional(job.comment)}),
-            start, damengStep("SP_ADD_JOB_STEP", name, "'NAVIDOG_SQL'", job.body),
-            damengSchedule("SP_ADD_JOB_SCHEDULE", name, "'NAVIDOG_PLAN'", job), commit};
+            start, damengStep("SP_ADD_JOB_STEP", name, "'QUESAIL_SQL'", job.body),
+            damengSchedule("SP_ADD_JOB_SCHEDULE", name, "'QUESAIL_PLAN'", job), commit};
         if (job.enabled) statements << call("SP_ENABLE_JOB", {name, "1"});
         return statements;
     }
@@ -237,8 +237,8 @@ QString listSql(Kind kind, const ScheduledJob &old, bool details) {
             QString("SELECT JOB_NAME, PROGRAM_NAME, SCHEDULE_NAME, ENABLED, STATE, NEXT_RUN_DATE, REPEAT_INTERVAL "
                     "FROM KDB_SCHEDULE.ALL_SCHEDULER_JOBS ORDER BY JOB_NAME");
     case Kind::OceanBaseOracle:
-        if (details) return "SELECT j.*, TO_CHAR(j.START_DATE, 'YYYY-MM-DD HH24:MI:SS TZH:TZM') NAVIDOG_START, "
-            "TO_CHAR(j.END_DATE, 'YYYY-MM-DD HH24:MI:SS TZH:TZM') NAVIDOG_END "
+        if (details) return "SELECT j.*, TO_CHAR(j.START_DATE, 'YYYY-MM-DD HH24:MI:SS TZH:TZM') QUESAIL_START, "
+            "TO_CHAR(j.END_DATE, 'YYYY-MM-DD HH24:MI:SS TZH:TZM') QUESAIL_END "
             "FROM ALL_SCHEDULER_JOBS j WHERE OWNER = " + quoted(old.owner) + " AND JOB_NAME = " + quoted(old.name);
         return "SELECT OWNER, JOB_NAME, ENABLED, STATE, NEXT_RUN_DATE, REPEAT_INTERVAL "
                "FROM ALL_SCHEDULER_JOBS ORDER BY OWNER, JOB_NAME";
@@ -270,8 +270,8 @@ void damengDetails(Database &db, ScheduledJob &job, const QString &id, const Can
     job.endAt = field(plans, plan, "DURING_END_DATE").left(10);
     // Only rewrite steps and schedules whose complete shape was created by this editor.
     job.editable = steps.rows.size() == 1 && plans.rows.size() == 1 && !steps.truncated && !plans.truncated &&
-        !steps.cellTruncated && !plans.cellTruncated && job.stepName.compare("NAVIDOG_SQL", Qt::CaseInsensitive) == 0 &&
-        job.scheduleName.compare("NAVIDOG_PLAN", Qt::CaseInsensitive) == 0 && field(steps, step, "TYPE") == "0" &&
+        !steps.cellTruncated && !plans.cellTruncated && job.stepName.compare("QUESAIL_SQL", Qt::CaseInsensitive) == 0 &&
+        job.scheduleName.compare("QUESAIL_PLAN", Qt::CaseInsensitive) == 0 && field(steps, step, "TYPE") == "0" &&
         field(steps, step, "SUCC_ACTION") == "1" && field(steps, step, "FAIL_ACTION") == "1" &&
         field(steps, step, "RETRY_ATTEMPTS") == "0" && field(steps, step, "RETRY_INTERVAL") == "0" &&
         field(steps, step, "OUTPUT_FILE_PATH").isEmpty() &&
@@ -392,8 +392,8 @@ ScheduledJobResult readVendorJobs(Database &db, Kind kind, const ScheduledJob &o
                 job.endAt = seconds(get("END_DATE"));
                 job.editable = false;
             } else {
-                job.startAt = get("NAVIDOG_START");
-                job.endAt = get("NAVIDOG_END");
+                job.startAt = get("QUESAIL_START");
+                job.endAt = get("QUESAIL_END");
                 job.preserve = !isTrue(get("AUTO_DROP"));
                 const auto type = get("SCHEDULE_TYPE");
                 job.editable = get("JOB_TYPE") == "PLSQL_BLOCK" && job.program.isEmpty() &&
@@ -433,4 +433,4 @@ void applyVendorJob(Database &db, Kind kind, const ScheduledJobRequest &request,
     }
 }
 
-} // namespace navidog::scheduler
+} // namespace quesail::scheduler

@@ -1,13 +1,13 @@
 #pragma once
 
-#include "navidog/database_tools.hpp"
+#include "quesail/database_tools.hpp"
 #include <QColor>
 #include <QImage>
 #include <QJsonObject>
 #include <QMap>
 #include <QPageLayout>
 
-namespace navidog::ui {
+namespace quesail::ui {
 
 enum class DictionaryTheme { Amber, Carmine, Ink, Lake, Jade };
 enum class DictionaryBackground { Theme, Image, None };
@@ -24,7 +24,7 @@ struct DictionaryLayout {
     DictionaryTheme theme = DictionaryTheme::Lake;
     bool cover = true, contents = true, introduction = true, header = true, footer = true,
          pageNumbers = true, comments = true, details = true;
-    QString title, subtitle = "数据字典", coverHeader, notes, coverFooter = "Navidog";
+    QString title, subtitle = "数据字典", coverHeader, notes, coverFooter = "Quesail";
     QString introductionText = "本文档记录所选数据库的对象结构、字段和约束。";
     QString headerText, footerText;
     DictionaryFont coverHeaderFont{{}, 11}, titleFont{{}, 30, true}, subtitleFont{{}, 17},

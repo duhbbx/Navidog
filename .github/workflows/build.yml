@@ -52,25 +52,25 @@ jobs:
         env:
           ARCHITECTURES: ${{ matrix.architectures }}
           EDITION: ${{ matrix.edition }}
-          NAVIDOG_BUILD_DIR: build-macos
-          NAVIDOG_JOBS: '3'
+          QUESAIL_BUILD_DIR: build-macos
+          QUESAIL_JOBS: '3'
         run: |
           dependency_args=()
           if [[ "$EDITION" == Universal ]]; then
             # The runner's Homebrew libraries only contain its host architecture.
             dependency_args+=(-DCMAKE_DISABLE_FIND_PACKAGE_PkgConfig=ON
-              -DNAVIDOG_WITH_POSTGRES=OFF -DNAVIDOG_WITH_MYSQL=OFF)
+              -DQUESAIL_WITH_POSTGRES=OFF -DQUESAIL_WITH_MYSQL=OFF)
           fi
-          cmake -S . -B "$NAVIDOG_BUILD_DIR" -G Ninja -DCMAKE_BUILD_TYPE=Release \
+          cmake -S . -B "$QUESAIL_BUILD_DIR" -G Ninja -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_PREFIX_PATH="$QT_ROOT_DIR" -DCMAKE_OSX_ARCHITECTURES="$ARCHITECTURES" \
             -DCMAKE_OSX_DEPLOYMENT_TARGET=12.0 -DBUILD_TESTING=OFF \
-            -DNAVIDOG_BUNDLE_HIREDIS=ON -DNAVIDOG_WITH_SQLSERVER=OFF "${dependency_args[@]}"
+            -DQUESAIL_BUNDLE_HIREDIS=ON -DQUESAIL_WITH_SQLSERVER=OFF "${dependency_args[@]}"
           ./scripts/package-macos.sh
           IFS=';' read -r -a architectures <<< "$ARCHITECTURES"
-          lipo dist/Navidog.app/Contents/MacOS/navidog -verify_arch "${architectures[@]}"
+          lipo dist/Quesail.app/Contents/MacOS/quesail -verify_arch "${architectures[@]}"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: Navidog-macOS-${{ matrix.edition }}
+          name: Quesail-macOS-${{ matrix.edition }}
           path: |
             dist/*.zip
             dist/*.pkg
@@ -129,7 +129,7 @@ jobs:
             throw 'Unexpected SQLite source archive checksum'
           }
           Expand-Archive $zip $env:RUNNER_TEMP
-          "NAVIDOG_SQLITE_SOURCE=$env:RUNNER_TEMP/sqlite-amalgamation-3510000" >> $env:GITHUB_ENV
+          "QUESAIL_SQLITE_SOURCE=$env:RUNNER_TEMP/sqlite-amalgamation-3510000" >> $env:GITHUB_ENV
       - name: Build legacy edition and audit PE imports
         if: matrix.legacy
         shell: pwsh
@@ -140,13 +140,13 @@ jobs:
           cmake -S . -B build -G 'MinGW Makefiles' -DCMAKE_BUILD_TYPE=Release `
             "-DCMAKE_C_COMPILER=$mingw/bin/gcc.exe" "-DCMAKE_CXX_COMPILER=$mingw/bin/g++.exe" `
             "-DCMAKE_MAKE_PROGRAM=$mingw/bin/mingw32-make.exe" "-DCMAKE_PREFIX_PATH=$env:QT_ROOT_DIR" `
-            "-DNAVIDOG_SQLITE_SOURCE=$env:NAVIDOG_SQLITE_SOURCE" -DNAVIDOG_WIN7=ON `
-            "-DNAVIDOG_LEGACY_WINDOWS_VERSION=$env:EDITION" -DBUILD_TESTING=OFF `
-            -DNAVIDOG_WITH_ORACLE=OFF -DNAVIDOG_WITH_POSTGRES=OFF -DNAVIDOG_WITH_MYSQL=OFF -DNAVIDOG_WITH_SQLSERVER=OFF
+            "-DQUESAIL_SQLITE_SOURCE=$env:QUESAIL_SQLITE_SOURCE" -DQUESAIL_WIN7=ON `
+            "-DQUESAIL_LEGACY_WINDOWS_VERSION=$env:EDITION" -DBUILD_TESTING=OFF `
+            -DQUESAIL_WITH_ORACLE=OFF -DQUESAIL_WITH_POSTGRES=OFF -DQUESAIL_WITH_MYSQL=OFF -DQUESAIL_WITH_SQLSERVER=OFF
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          cmake --build build --target navidog --parallel 3
+          cmake --build build --target quesail --parallel 3
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          & "$env:pythonLocation/python.exe" scripts/package-windows7.py build/navidog.exe $env:QT_ROOT_DIR $mingw $env:EDITION
+          & "$env:pythonLocation/python.exe" scripts/package-windows7.py build/quesail.exe $env:QT_ROOT_DIR $mingw $env:EDITION
       - name: Build and deploy modern edition
         if: '!matrix.legacy'
         shell: pwsh
@@ -164,20 +164,20 @@ jobs:
             default { throw "Unsupported Visual Studio version $($visualStudio.installationVersion)" }
           }
           cmake -S . -B build -G $generator -A x64 "-DCMAKE_CXX_FLAGS=/MP3 /EHsc" `
-            "-DCMAKE_PREFIX_PATH=$env:QT_ROOT_DIR" "-DNAVIDOG_SQLITE_SOURCE=$env:NAVIDOG_SQLITE_SOURCE" `
-            -DBUILD_TESTING=OFF -DNAVIDOG_BUNDLE_HIREDIS=ON
+            "-DCMAKE_PREFIX_PATH=$env:QT_ROOT_DIR" "-DQUESAIL_SQLITE_SOURCE=$env:QUESAIL_SQLITE_SOURCE" `
+            -DBUILD_TESTING=OFF -DQUESAIL_BUNDLE_HIREDIS=ON
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          cmake --build build --config Release --target navidog --parallel 3
+          cmake --build build --config Release --target quesail --parallel 3
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          $package = "dist/Navidog-Win$env:EDITION-x64"
+          $package = "dist/Quesail-Win$env:EDITION-x64"
           New-Item -ItemType Directory -Path $package -Force | Out-Null
-          Copy-Item build/Release/navidog.exe $package
-          if (Test-Path 'build/navidog-servicebus-worker.exe') {
-            Copy-Item build/navidog-servicebus-worker.exe $package
+          Copy-Item build/Release/quesail.exe $package
+          if (Test-Path 'build/quesail-servicebus-worker.exe') {
+            Copy-Item build/quesail-servicebus-worker.exe $package
           }
-          if (Test-Path 'build/jdbc/navidog-jdbc-bridge.jar') {
+          if (Test-Path 'build/jdbc/quesail-jdbc-bridge.jar') {
             New-Item -ItemType Directory -Path "$package/jdbc" -Force | Out-Null
-            Copy-Item build/jdbc/navidog-jdbc-bridge.jar "$package/jdbc"
+            Copy-Item build/jdbc/quesail-jdbc-bridge.jar "$package/jdbc"
           }
           if ($env:EDITION -eq '10') {
             & "$env:pythonLocation/python.exe" scripts/package-driver-components.py build dist windows-x86_64
@@ -193,19 +193,19 @@ jobs:
             Where-Object { Test-Path "$_/vcruntime140.dll" } |
             Select-Object -First 1
           if (-not $redist) { throw 'Official Visual C++ redistributable DLLs unavailable' }
-          & "$env:QT_ROOT_DIR/bin/windeployqt.exe" --release --no-compiler-runtime "$package/navidog.exe"
+          & "$env:QT_ROOT_DIR/bin/windeployqt.exe" --release --no-compiler-runtime "$package/quesail.exe"
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           Copy-Item "$redist/*.dll" $package
           Copy-Item LICENSE,NOTICE $package
           $version = (Select-String -Path build/CMakeCache.txt '^CMAKE_PROJECT_VERSION:STATIC=(.+)$').Matches[0].Groups[1].Value
-          Compress-Archive "$package/*" "dist/Navidog-$version-Win$env:EDITION-x64-Portable.zip"
+          Compress-Archive "$package/*" "dist/Quesail-$version-Win$env:EDITION-x64-Portable.zip"
       - name: Build and verify installer
         shell: pwsh
         env:
           EDITION: ${{ matrix.edition }}
         run: |
           if ($env:EDITION -in '10','11') {
-            & "$env:pythonLocation/python.exe" scripts/check-windows-startup.py "dist/Navidog-Win$env:EDITION-x64/navidog.exe"
+            & "$env:pythonLocation/python.exe" scripts/check-windows-startup.py "dist/Quesail-Win$env:EDITION-x64/quesail.exe"
             if ($LASTEXITCODE) { exit $LASTEXITCODE }
           }
           choco install nsis --version 3.11 --yes --no-progress
@@ -214,17 +214,17 @@ jobs:
           & "$env:pythonLocation/python.exe" scripts/package-windows-setup.py $env:EDITION $compiler
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           $version = (Select-String -Path build/CMakeCache.txt '^CMAKE_PROJECT_VERSION:STATIC=(.+)$').Matches[0].Groups[1].Value
-          $output = Join-Path (Resolve-Path dist).Path "Navidog-$version-Win$env:EDITION-x64-Setup.exe"
-          $testDir = Join-Path $env:RUNNER_TEMP NavidogInstallCheck
+          $output = Join-Path (Resolve-Path dist).Path "Quesail-$version-Win$env:EDITION-x64-Setup.exe"
+          $testDir = Join-Path $env:RUNNER_TEMP QuesailInstallCheck
           $setup = Start-Process $output -ArgumentList '/S', "/D=$testDir" -Wait -PassThru
-          if ($setup.ExitCode -or -not (Test-Path "$testDir/application/navidog.exe")) { throw 'Installer smoke test failed' }
-          & "$env:pythonLocation/python.exe" scripts/check-windows-startup.py "$testDir/application/navidog.exe"
+          if ($setup.ExitCode -or -not (Test-Path "$testDir/application/quesail.exe")) { throw 'Installer smoke test failed' }
+          & "$env:pythonLocation/python.exe" scripts/check-windows-startup.py "$testDir/application/quesail.exe"
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           $uninstall = Start-Process "$testDir/Uninstall.exe" /S -Wait -PassThru
-          if ($uninstall.ExitCode -or (Test-Path "$testDir/application/navidog.exe")) { throw 'Uninstaller smoke test failed' }
+          if ($uninstall.ExitCode -or (Test-Path "$testDir/application/quesail.exe")) { throw 'Uninstaller smoke test failed' }
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: Navidog-Win${{ matrix.edition }}-x64
+          name: Quesail-Win${{ matrix.edition }}-x64
           path: |
             dist/*.zip
             dist/*.zip.sha256
@@ -259,7 +259,7 @@ jobs:
           IMAGE: ${{ matrix.image }}
           EDITION: ${{ matrix.edition }}
         run: |
-          docker run --rm -e EDITION -e JAVA_HOME=/opt/navidog-jdk --mount "type=bind,src=$JAVA_HOME,dst=/opt/navidog-jdk,readonly" --mount "type=bind,src=$PWD,dst=/src" "$IMAGE" bash -ec '
+          docker run --rm -e EDITION -e JAVA_HOME=/opt/quesail-jdk --mount "type=bind,src=$JAVA_HOME,dst=/opt/quesail-jdk,readonly" --mount "type=bind,src=$PWD,dst=/src" "$IMAGE" bash -ec '
             if [[ "$EDITION" == archlinux ]]; then
               pacman -Syu --noconfirm --needed cmake ninja python qt6-base qt6-5compat sqlite openssl postgresql-libs mariadb-libs libssh2 unixodbc ca-certificates hiredis
             else
@@ -267,11 +267,11 @@ jobs:
               apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=20 update
               apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=20 install -y --no-install-recommends build-essential cmake ninja-build python3 pkg-config ca-certificates qt6-base-dev qt6-qpa-plugins qt6-5compat-dev qt6-websockets-dev libsqlite3-dev libssl-dev libpq-dev default-libmysqlclient-dev libhiredis-dev libssh2-1-dev unixodbc-dev dpkg-dev file
             fi
-            /src/scripts/build-linux.sh "$EDITION" -DNAVIDOG_BUNDLE_HIREDIS=ON
+            /src/scripts/build-linux.sh "$EDITION" -DQUESAIL_BUNDLE_HIREDIS=ON
           '
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: Navidog-${{ matrix.edition }}-x64
+          name: Quesail-${{ matrix.edition }}-x64
           path: |
             dist/${{ matrix.edition }}/*.deb
             dist/${{ matrix.edition }}/*.pkg.tar.zst

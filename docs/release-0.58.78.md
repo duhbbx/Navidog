@@ -1,4 +1,4 @@
-# Navidog 0.58.78
+# Quesail 0.58.78
 
 - Open a PrestoSQL or H2 materialized view's definition and choose **Save as New Revision** to edit its query in a separate draft. Saving creates a new view at the selected name. PrestoSQL storage options may be specified in the new definition.
 

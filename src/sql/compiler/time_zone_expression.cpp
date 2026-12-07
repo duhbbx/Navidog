@@ -1,7 +1,7 @@
-#include "navidog/sql/compiler/dialect_features.hpp"
+#include "quesail/sql/compiler/dialect_features.hpp"
 #include "parser.hpp"
 
-namespace navidog::sql::compiler {
+namespace quesail::sql::compiler {
 std::optional<ExprId> Parser::timeZoneSuffix(ExprId input, std::size_t begin, int minimum) {
   // T-SQL shares the additive operator level. PostgreSQL and Oracle place
   // datetime conversion above arithmetic and require parentheses for compound inputs.
@@ -86,4 +86,4 @@ ExprId Parser::mySqlUtcCast(ExprId input, std::size_t begin) {
   result.castType = std::make_shared<const BasicTypeSpec<QualifiedName>>(std::move(type));
   return node(std::move(result));
 }
-} // namespace navidog::sql::compiler
+} // namespace quesail::sql::compiler

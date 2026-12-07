@@ -1,6 +1,6 @@
 #pragma once
 
-#include "navidog/er_model.hpp"
+#include "quesail/er_model.hpp"
 #include <QSet>
 #include <QWidget>
 #include <functional>
@@ -8,29 +8,29 @@
 
 class QImage;
 
-namespace navidog::ui::er {
+namespace quesail::ui::er {
 struct CardAnnotations {
     int table;
     QRectF tableNote;
     qreal fieldsTop;
     qreal contentBottom;
 };
-QImage groupImage(const navidog::er::Project&, const navidog::er::Graph&,
-                  const navidog::er::Arrangement&, const navidog::er::SpatialIndex&,
-                  const navidog::er::Group&);
+QImage groupImage(const quesail::er::Project&, const quesail::er::Graph&,
+                  const quesail::er::Arrangement&, const quesail::er::SpatialIndex&,
+                  const quesail::er::Group&);
 
 class Canvas final : public QWidget {
 public:
     explicit Canvas(QWidget* parent = nullptr);
-    void reset(const navidog::er::Project&, const navidog::er::Graph&, navidog::er::Arrangement,
-               navidog::er::SpatialIndex, bool keepCardState = false);
+    void reset(const quesail::er::Project&, const quesail::er::Graph&, quesail::er::Arrangement,
+               quesail::er::SpatialIndex, bool keepCardState = false);
     void select(int table, bool locate);
     void fit();
     void zoom(qreal factor);
     bool canShowAnnotations() const;
     bool annotationsVisible() const;
     void setAnnotationsVisible(bool visible);
-    const navidog::er::Arrangement& arrangement() const { return expanded_ ? expanded_->scene : arrangement_; }
+    const quesail::er::Arrangement& arrangement() const { return expanded_ ? expanded_->scene : arrangement_; }
     std::function<void(int)> selected;
     std::function<void(int)> opened;
     std::function<void(int,const QPointF&)> moved;
@@ -46,17 +46,17 @@ protected:
     void mouseDoubleClickEvent(QMouseEvent*) override;
     void keyPressEvent(QKeyEvent*) override;
 private:
-    const navidog::er::Project* project_ = nullptr;
-    const navidog::er::Graph* graph_ = nullptr;
-    navidog::er::Arrangement arrangement_;
-    navidog::er::SpatialIndex index_;
+    const quesail::er::Project* project_ = nullptr;
+    const quesail::er::Graph* graph_ = nullptr;
+    quesail::er::Arrangement arrangement_;
+    quesail::er::SpatialIndex index_;
     struct ExpandedLayout {
-        navidog::er::Arrangement scene;
-        navidog::er::SpatialIndex index;
+        quesail::er::Arrangement scene;
+        quesail::er::SpatialIndex index;
         QHash<int,CardAnnotations> annotations;
     };
     std::optional<ExpandedLayout> expanded_;
-    QSet<navidog::er::EntityId> expandedFields_;
+    QSet<quesail::er::EntityId> expandedFields_;
     bool showComments_ = false;
     QHash<int, QVector<QPointF>> routes_;
     QPointF origin_, anchor_, draggingStart_, last_;

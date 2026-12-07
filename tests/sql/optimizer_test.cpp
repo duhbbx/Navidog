@@ -1,14 +1,14 @@
-#include "navidog/sql/optimizer/optimizer.hpp"
-#include "navidog/sql/optimizer/materialized_view.hpp"
-#include "navidog/sql/optimizer/plan_sql.hpp"
-#include "navidog/sql/compiler/script_context.hpp"
+#include "quesail/sql/optimizer/optimizer.hpp"
+#include "quesail/sql/optimizer/materialized_view.hpp"
+#include "quesail/sql/optimizer/plan_sql.hpp"
+#include "quesail/sql/compiler/script_context.hpp"
 #include <algorithm>
 #include <cmath>
 #include <iostream>
 #include <random>
 #include <set>
 #include <stdexcept>
-using namespace navidog::sql;
+using namespace quesail::sql;
 namespace sc = compiler;
 namespace opt = optimizer;
 void check(bool value, const std::string &message) {

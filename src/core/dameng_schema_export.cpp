@@ -1,12 +1,12 @@
-#include "navidog/dameng_schema_export.hpp"
-#include "navidog/query_context.hpp"
-#include "navidog/sql.hpp"
+#include "quesail/dameng_schema_export.hpp"
+#include "quesail/query_context.hpp"
+#include "quesail/sql.hpp"
 
 #include <QFileInfo>
 #include <QScopeGuard>
 #include <QTemporaryFile>
 
-namespace navidog {
+namespace quesail {
 namespace {
 constexpr auto driver = DatabaseKind::Dameng;
 constexpr auto dialect = sql::Dialect::Oracle;
@@ -74,7 +74,7 @@ void writeDamengSchemaSql(Database& db, const QString& schema, QIODevice& output
         if (task.cancel->load()) fail("操作已停止");
         if (output.write(bytes) != bytes.size()) fail(output.errorString());
     };
-    write("-- Navidog DM8 schema export\n-- Prepare referenced schemas and storage before restoring.\n\n");
+    write("-- Quesail DM8 schema export\n-- Prepare referenced schemas and storage before restoring.\n\n");
     constexpr qint64 maxItems = 10000;
     constexpr qint64 maxBytes = 256 * 1024 * 1024;
     qint64 total = 0;
@@ -100,7 +100,7 @@ QString exportDamengSchemaSql(const ConnectionProfile& profile, const CatalogNod
             isSystemCatalogNode(driver, scope) || profile.http.enabled)
             fail("请选择可通过原生目录读取的达梦用户 Schema。");
         if (destination.isEmpty() || QFileInfo::exists(destination)) fail("请选择尚不存在的 SQL 文件。");
-        QTemporaryFile staging(QFileInfo(destination).absolutePath() + "/.navidog-schema-XXXXXX");
+        QTemporaryFile staging(QFileInfo(destination).absolutePath() + "/.quesail-schema-XXXXXX");
         if (!staging.open() || !staging.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner))
             fail(staging.errorString());
         auto connection = profile;

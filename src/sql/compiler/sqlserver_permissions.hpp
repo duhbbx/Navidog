@@ -1,8 +1,8 @@
 #pragma once
 
-#include "navidog/sql/compiler/compiler.hpp"
+#include "quesail/sql/compiler/compiler.hpp"
 
-namespace navidog::sql::compiler {
+namespace quesail::sql::compiler {
 std::string_view sqlServerSecurableName(SqlServerSecurable);
 bool sqlServerPermissionPhrase(std::string_view);
 std::shared_ptr<const ModelSqlServerPermission> lowerSqlServerPermissions(

@@ -1,4 +1,4 @@
-# Navidog 0.58.8
+# Quesail 0.58.8
 
 - Run read-only InfluxQL against InfluxDB 1.x and Flux against InfluxDB 2.x in the query workspace. Set the initial database or default organization on the connection. For Flux you can also pass `org` or `orgID` in a query command.
 - Browse typed annotated CSV results, retain nanosecond timestamps and unsigned integers, and filter cached rows using a local WHERE expression.

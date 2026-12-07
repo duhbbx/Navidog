@@ -1,11 +1,11 @@
-#include "navidog/sql/compiler/dialect_features.hpp"
-#include "navidog/sql/compiler/compiler.hpp"
-#include "navidog/sql/compiler/conversion.hpp"
+#include "quesail/sql/compiler/dialect_features.hpp"
+#include "quesail/sql/compiler/compiler.hpp"
+#include "quesail/sql/compiler/conversion.hpp"
 
-#include "navidog/sql/compiler/formatter.hpp"
-#include "navidog/sql/compiler/outline.hpp"
-#include "navidog/sql/compiler/operator_catalog.hpp"
-#include "navidog/sql/compiler/script_context.hpp"
+#include "quesail/sql/compiler/formatter.hpp"
+#include "quesail/sql/compiler/outline.hpp"
+#include "quesail/sql/compiler/operator_catalog.hpp"
+#include "quesail/sql/compiler/script_context.hpp"
 #include <algorithm>
 #include <functional>
 #include <future>
@@ -13,7 +13,7 @@
 #include <random>
 #include <stdexcept>
 
-using namespace navidog::sql::compiler;
+using namespace quesail::sql::compiler;
 namespace {
 void check(bool value, const char *expression, int line) {
   if (!value)
@@ -3540,7 +3540,7 @@ void goldenDbAndManticoreFrontends() {
   options.extension = SqlExtension::ManticoreSearch;
   const auto search = compile(Dialect::MySQL,
       "CREATE TABLE posts (title TEXT, tag STRING ATTRIBUTE INDEXED, content TEXT STORED) morphology='stem_en'; "
-      "SELECT id, WEIGHT() FROM posts WHERE MATCH('@title navidog') "
+      "SELECT id, WEIGHT() FROM posts WHERE MATCH('@title quesail') "
       "OPTION ranker=expr('sum(lcs)'), max_matches=100, field_weights=(title=10); SHOW META LIKE 'total%';", options);
   success(*search);
   const auto &fields = search->model.at(0).ddl->definitions;
@@ -11762,8 +11762,8 @@ void sourceOutlineNavigatesNestedSql() {
   CHECK(gaussPackage.roots.size()==1);
   CHECK(outlineNode(gaussPackage.roots[0].children,"PROCEDURE run"));
   const std::string quotedPackageSql=
-      "CREATE OR REPLACE NONEDITIONABLE PACKAGE BODY \"public\".\"API\" AS $navidog$\n"
-      "PROCEDURE run(p INT) AS BEGIN NULL; END; BEGIN NULL; END;\n$navidog$;\nSELECT 2;";
+      "CREATE OR REPLACE NONEDITIONABLE PACKAGE BODY \"public\".\"API\" AS $quesail$\n"
+      "PROCEDURE run(p INT) AS BEGIN NULL; END; BEGIN NULL; END;\n$quesail$;\nSELECT 2;";
   const auto quotedPackage=outlineSql(Dialect::PostgreSQL,quotedPackageSql);
   CHECK(quotedPackage.roots.size()==2);
   CHECK(quotedPackage.roots[0].label.find("PACKAGE BODY")!=std::string::npos);

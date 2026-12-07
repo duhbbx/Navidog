@@ -5,7 +5,7 @@
 #include <streambuf>
 #include <string>
 
-namespace navidog::sql::compiler {
+namespace quesail::sql::compiler {
 // Shared by model and procedural reports. The legacy MSVCRT streambuf ABI
 // needs explicit seek overrides; no seeks are supported by this append sink.
 class BoundedOutputBuffer final : public std::streambuf {
@@ -49,4 +49,4 @@ public:
   }
   std::size_t remaining() const { return maximum_ - value.size(); }
 };
-} // namespace navidog::sql::compiler
+} // namespace quesail::sql::compiler

@@ -1,4 +1,4 @@
-# Navidog 0.54.64
+# Quesail 0.54.64
 
 ## Completion inside prepared SQL text
 

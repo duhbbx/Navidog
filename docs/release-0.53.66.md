@@ -1,4 +1,4 @@
-# Navidog 0.53.66
+# Quesail 0.53.66
 
 - Calcite `PIVOT` 可按多个轴列转列，例如 `FOR (year_no, quarter_no) IN ((2025, 1) AS q1, (2025, 2) AS q2)`。输入元组与轴列按位置绑定。
 - 本地解释器按整个整数元组匹配桶。生成的 PostgreSQL 计划用同一组列的比较条件过滤聚合，保留未命中的分组和重复桶。

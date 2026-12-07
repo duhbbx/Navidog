@@ -1,6 +1,6 @@
-#include "navidog/spanner.hpp"
-#include "navidog/database_sql.hpp"
-#include "navidog/metadata_cache.hpp"
+#include "quesail/spanner.hpp"
+#include "quesail/database_sql.hpp"
+#include "quesail/metadata_cache.hpp"
 
 #include <QCryptographicHash>
 #include <QRegularExpression>
@@ -9,7 +9,7 @@
 #include <algorithm>
 #include <stdexcept>
 
-namespace navidog {
+namespace quesail {
 namespace {
 using K=DatabaseKind;
 [[noreturn]] void fail(const QString& message) { throw std::runtime_error(message.toStdString()); }

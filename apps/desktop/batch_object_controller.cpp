@@ -1,10 +1,10 @@
-#include "navidog/package_design.hpp"
+#include "quesail/package_design.hpp"
 #include "main_window.hpp"
 #include "components.hpp"
 #include "data_pane.hpp"
 #include "export_paths.hpp"
 #include "navigation_pane.hpp"
-#include "navidog/database_tools.hpp"
+#include "quesail/database_tools.hpp"
 #include "object_dialogs.hpp"
 #include "source_pane.hpp"
 #include "table_pane.hpp"
@@ -20,7 +20,7 @@
 #include <algorithm>
 
 namespace {
-using namespace navidog;
+using namespace quesail;
 struct TemplateChoice { const char* title; std::optional<StatementTemplate> type; };
 const TemplateChoice choices[] = {{"对象定义", {}}, {"SELECT", StatementTemplate::Select},
     {"INSERT", StatementTemplate::Insert}, {"UPDATE", StatementTemplate::Update}, {"DELETE", StatementTemplate::Delete}};
@@ -49,7 +49,7 @@ bool matchesPane(QWidget* widget, const QString& id, const CatalogNode& node, bo
 }
 }
 
-void MainWindow::populateBatchObjectMenu(QMenu* menu, const QString& id, const QVector<navidog::CatalogNode>& nodes) {
+void MainWindow::populateBatchObjectMenu(QMenu* menu, const QString& id, const QVector<quesail::CatalogNode>& nodes) {
     const auto profile=std::find_if(profiles_.cbegin(),profiles_.cend(),[&](const auto& entry) { return entry.id==id; });
     if (profile==profiles_.cend() || nodes.size()<2) return;
     const auto& kind=nodes.front().kind;
@@ -57,67 +57,67 @@ void MainWindow::populateBatchObjectMenu(QMenu* menu, const QString& id, const Q
     auto* heading=menu->addAction(QString("已选择 %1 个对象").arg(nodes.size()));
     heading->setEnabled(false);
     menu->addSeparator();
-    auto* generate=navidog::ui::addIconMenu(*menu, navidog::ui::QuickActionIcon::Query, "批量生成 SQL");
+    auto* generate=quesail::ui::addIconMenu(*menu, quesail::ui::QuickActionIcon::Query, "批量生成 SQL");
     generate->setObjectName("contextGenerateBatchSql");
-    auto* exportMenu=navidog::ui::addIconMenu(*menu, navidog::ui::QuickActionIcon::Export, "批量导出 SQL");
+    auto* exportMenu=quesail::ui::addIconMenu(*menu, quesail::ui::QuickActionIcon::Export, "批量导出 SQL");
     exportMenu->setObjectName("contextExportBatchSql");
     for (const auto& choice : choices) {
-        if (!navidog::supportsObjectBatchSql(driver,kind,choice.type)) continue;
+        if (!quesail::supportsObjectBatchSql(driver,kind,choice.type)) continue;
         const auto type=choice.type;
-        navidog::ui::addIconAction(*generate, navidog::ui::QuickActionIcon::Query, choice.title,this,[this,id,nodes,type] { submitBatchObjectSql(id,nodes,type,false); });
-        navidog::ui::addIconAction(*exportMenu, navidog::ui::QuickActionIcon::Export, choice.title,this,[this,id,nodes,type] { submitBatchObjectSql(id,nodes,type,true); });
+        quesail::ui::addIconAction(*generate, quesail::ui::QuickActionIcon::Query, choice.title,this,[this,id,nodes,type] { submitBatchObjectSql(id,nodes,type,false); });
+        quesail::ui::addIconAction(*exportMenu, quesail::ui::QuickActionIcon::Export, choice.title,this,[this,id,nodes,type] { submitBatchObjectSql(id,nodes,type,true); });
     }
     generate->setEnabled(!service_.busy() && !generate->isEmpty());
     exportMenu->setEnabled(!service_.busy() && !exportMenu->isEmpty());
-    if (navidog::supportsObjectBatchDrop(driver,kind)) {
+    if (quesail::supportsObjectBatchDrop(driver,kind)) {
         const bool writable=!profile->readOnly && !profile->http.enabled && !service_.busy();
         menu->addSeparator();
-        auto* drop=navidog::ui::addIconAction(*menu, navidog::ui::QuickActionIcon::Remove, "批量删除",this,[this,id,nodes] { deleteSelectedObjects(id,nodes,false); });
+        auto* drop=quesail::ui::addIconAction(*menu, quesail::ui::QuickActionIcon::Remove, "批量删除",this,[this,id,nodes] { deleteSelectedObjects(id,nodes,false); });
         drop->setObjectName("contextBatchDrop");
         drop->setEnabled(writable);
-        if (navidog::supportsObjectCascade(driver,kind)) {
-            auto* cascade=navidog::ui::addIconAction(*menu, navidog::ui::QuickActionIcon::Remove, "批量级联删除",this,[this,id,nodes] { deleteSelectedObjects(id,nodes,true); });
+        if (quesail::supportsObjectCascade(driver,kind)) {
+            auto* cascade=quesail::ui::addIconAction(*menu, quesail::ui::QuickActionIcon::Remove, "批量级联删除",this,[this,id,nodes] { deleteSelectedObjects(id,nodes,true); });
             cascade->setObjectName("contextBatchCascadeDrop");
             cascade->setEnabled(writable);
         }
     }
     menu->addSeparator();
-    navidog::ui::addIconAction(*menu, navidog::ui::QuickActionIcon::Copy, "复制名称",this,[nodes] {
+    quesail::ui::addIconAction(*menu, quesail::ui::QuickActionIcon::Copy, "复制名称",this,[nodes] {
         QStringList names;
         for (const auto& node : nodes) names << node.name;
         QApplication::clipboard()->setText(names.join('\n'));
     });
 }
 
-void MainWindow::submitBatchObjectSql(const QString& id, const QVector<navidog::CatalogNode>& nodes,
-                                      std::optional<navidog::StatementTemplate> statement, bool saveFile) {
+void MainWindow::submitBatchObjectSql(const QString& id, const QVector<quesail::CatalogNode>& nodes,
+                                      std::optional<quesail::StatementTemplate> statement, bool saveFile) {
     if (nodes.size()<2 || service_.busy() || workspaceCloseFlow_) return;
     if (nodes.size()>128) { showError("选中对象过多","单批最多处理 128 个对象"); return; }
     const auto& context=nodes.front();
     const auto profile=databaseToolProfile(id,context);
-    if (!profile || !navidog::supportsObjectBatchSql(profile->driver,context.kind,statement)) return;
+    if (!profile || !quesail::supportsObjectBatchSql(profile->driver,context.kind,statement)) return;
     QString path;
     const auto title=saveFile ? QString("批量导出 SQL") : QString("批量生成 SQL");
     if (saveFile) {
-        path=navidog::ui::chooseExportFile(this,title,navidog::ui::exportContext(*profile,context.database,context.schema),
+        path=quesail::ui::chooseExportFile(this,title,quesail::ui::exportContext(*profile,context.database,context.schema),
                                            title,"SQL (*.sql)");
         if (path.isEmpty()) return;
     }
     QString rejection;
     const auto job=tasks_->submit({title,QString("%1 · %2 个对象").arg(profile->name).arg(nodes.size()),{},path},
-        [profile=*profile,nodes,statement,path](const navidog::TaskContext& task) {
-            navidog::TaskResult result;
+        [profile=*profile,nodes,statement,path](const quesail::TaskContext& task) {
+            quesail::TaskResult result;
             if (!path.isEmpty()) {
                 QSaveFile file(path);
                 if (!file.open(QIODevice::WriteOnly)) throw std::runtime_error(file.errorString().toStdString());
-                navidog::writeCatalogBatchSql(profile,nodes,statement,file,task);
+                quesail::writeCatalogBatchSql(profile,nodes,statement,file,task);
                 if (task.cancel->load()) { result.cancelled=true; return result; }
                 if (!file.commit()) throw std::runtime_error(file.errorString().toStdString());
                 result.artifacts << QFileInfo(path).absoluteFilePath();
             } else {
                 QBuffer temporary;
                 temporary.open(QIODevice::WriteOnly);
-                navidog::writeCatalogBatchSql(profile,nodes,statement,temporary,task,4*1024*1024);
+                quesail::writeCatalogBatchSql(profile,nodes,statement,temporary,task,4*1024*1024);
                 if (task.cancel->load()) { result.cancelled=true; return result; }
                 result.payload=temporary.data();
             }
@@ -128,22 +128,22 @@ void MainWindow::submitBatchObjectSql(const QString& id, const QVector<navidog::
     status_->setText("已提交"+title+"任务");
     if (!saveFile) {
         auto* scope=new QObject(this);
-        connect(tasks_,&navidog::BackgroundTasks::finished,scope,
-            [this,scope,job,id,context](const QString& done,const navidog::TaskResult& result) {
+        connect(tasks_,&quesail::BackgroundTasks::finished,scope,
+            [this,scope,job,id,context](const QString& done,const quesail::TaskResult& result) {
                 if (done!=job) return;
                 scope->deleteLater();
                 if (result.cancelled) status_->setText("已取消生成 SQL");
                 else if (!result.error.isEmpty()) showError("批量生成 SQL 失败",result.error);
                 else {
                     newQuery(QString::fromUtf8(result.payload.toByteArray()),id,context.database,
-                             navidog::WorkspaceTabKind::Query,context.schema);
+                             quesail::WorkspaceTabKind::Query,context.schema);
                     status_->setText("已生成 SQL 草稿");
                 }
             });
     }
 }
 
-void MainWindow::deleteSelectedObjects(const QString& id, const QVector<navidog::CatalogNode>& nodes, bool cascade) {
+void MainWindow::deleteSelectedObjects(const QString& id, const QVector<quesail::CatalogNode>& nodes, bool cascade) {
     if (nodes.size()<2 || service_.busy() || workspaceCloseFlow_) return;
     const auto saved=std::find_if(profiles_.cbegin(),profiles_.cend(),[&](const auto& profile) { return profile.id==id; });
     if (saved==profiles_.cend()) return;
@@ -155,16 +155,16 @@ void MainWindow::deleteSelectedObjects(const QString& id, const QVector<navidog:
     };
     if (haveDrafts()) {showError("还有未保存的草稿","请先处理所选对象的编辑草稿。");return;}
     try {
-        const auto preview=navidog::scopeDatabase(*saved,nodes.front());
-        const auto sql=navidog::catalogBatchDropSql(preview,nodes,cascade);
-        if (!navidog::ui::confirmObjectBatchDrop(this,preview.driver,int(nodes.size()),cascade,sql)) return;
+        const auto preview=quesail::scopeDatabase(*saved,nodes.front());
+        const auto sql=quesail::catalogBatchDropSql(preview,nodes,cascade);
+        if (!quesail::ui::confirmObjectBatchDrop(this,preview.driver,int(nodes.size()),cascade,sql)) return;
         const auto target=databaseToolProfile(id,nodes.front());
         if (!target || target->driver!=preview.driver || workspaceCloseFlow_ || haveDrafts()) return;
         const auto request=QUuid::createUuid().toString(QUuid::Id128);
         if (!service_.dropObjects(*target,nodes,cascade,request)) return;
         auto* scope=new QObject(this);
-        connect(&service_,&navidog::QueryService::objectBatchDropCompleted,scope,
-            [this,scope,id,request,total=nodes.size()](const QString& done,const navidog::CatalogBatchDropResult& result) {
+        connect(&service_,&quesail::QueryService::objectBatchDropCompleted,scope,
+            [this,scope,id,request,total=nodes.size()](const QString& done,const quesail::CatalogBatchDropResult& result) {
                 if (done!=request) return;
                 scope->deleteLater();
                 for (int i=tabs_->count()-1;i>=0;--i) {

@@ -1,6 +1,6 @@
-# Navidog 0.58.63
+# Quesail 0.58.63
 
-- Qdrant results support editing a point’s payload or vectors and deleting a point. Navidog rechecks the physical collection, shard key and point before writing.
+- Qdrant results support editing a point’s payload or vectors and deleting a point. Quesail rechecks the physical collection, shard key and point before writing.
 - Writes wait for Qdrant to acknowledge completion and reread the point. Point IDs preserve their full unsigned range.
 
 ## 中文

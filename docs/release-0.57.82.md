@@ -1,4 +1,4 @@
-# Navidog 0.57.82
+# Quesail 0.57.82
 
 - Teradata CREATE TABLE AS now binds source tables and queries, retaining projected column names and types, data and statistics copying, primary indexes, and temporary-table commit policy.
 - MonetDB supports U& strings, escaped identifiers, UESCAPE, and continued strings. Decoded identifiers participate in catalog lookup, and formatting retains the original source spelling.

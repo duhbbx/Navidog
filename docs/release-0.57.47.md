@@ -1,4 +1,4 @@
-# Navidog 0.57.47
+# Quesail 0.57.47
 
 - PolarDB-X Standard supports the native MySQL database and table workflows, bound routine calls, trigger editing, and transactional InnoDB data and cached result editing.
 - Sequence Engine entries appear in the sequence directory and support same-database renames without resetting values.

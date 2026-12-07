@@ -1,4 +1,4 @@
-# Navidog 0.57.88
+# Quesail 0.57.88
 
 - MonetDB supports declared, IMPRINTS, and ORDERED indexes. The analyzer checks known index columns and access restrictions, and tracks index lifecycle and table access across script transactions. Native checks used MonetDB 11.55.1.
 - CnosDB `SHOW` and `DESCRIBE` populate the IR with the native inspection result columns. Tested against a scratch CnosDB 2.4.3.4 instance.

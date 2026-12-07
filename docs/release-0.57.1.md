@@ -1,4 +1,4 @@
-# Navidog 0.57.1 · Redis 预览与前缀操作
+# Quesail 0.57.1 · Redis 预览与前缀操作
 
 - JSON 预览支持 UTF-8 BOM、Java 长整数后缀以及被字符串包裹的 JSON 对象或数组，字符串预览上限提至 256 KiB。
 - Redis 命令台恢复 SELECT 命令和参数提示。提交命令后，执行层继续拦截切库操作。

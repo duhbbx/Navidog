@@ -4,7 +4,7 @@
 #include <locale>
 #include <sstream>
 
-namespace navidog::sql::compiler {
+namespace quesail::sql::compiler {
 Statement Parser::h2Explain() {
   expect("EXPLAIN");
   const auto offer = [&](std::initializer_list<std::string_view> words) {
@@ -730,4 +730,4 @@ std::pair<std::string, int> H2Parser::binaryOperator() const {
   if (at("ILIKE")) return {"ILIKE", precedence("ILIKE")};
   return Parser::binaryOperator();
 }
-} // namespace navidog::sql::compiler
+} // namespace quesail::sql::compiler

@@ -1,6 +1,6 @@
 #include "frontends.hpp"
 #include <unordered_set>
-namespace navidog::sql::compiler {
+namespace quesail::sql::compiler {
 void CloudflareD1Parser::validateDialectStatement(const Statement &statement) {
   if (statement.kind != StatementKind::Transaction) return;
   context_.report(DiagnosticCode::UnsupportedSyntax, statement.range,
@@ -318,4 +318,4 @@ int SQLiteParser::precedence(std::string_view op) const {
     return 70;
   return Parser::precedence(op);
 }
-} // namespace navidog::sql::compiler
+} // namespace quesail::sql::compiler

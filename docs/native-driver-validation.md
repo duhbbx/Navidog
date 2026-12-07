@@ -48,7 +48,7 @@
 
 ## Firebird 构建与使用
 
-- 将官方客户端 SDK 路径传给 CMake，例如 `-DNAVIDOG_FIREBIRD_ROOT=/path/to/Firebird.framework`。在 macOS 上也可以展开官方安装包并使用 `Firebird.pkg/Payload`。兼容的 CPU 架构由所选 SDK 决定。 [Firebird 5.0.4 官方发布](https://github.com/FirebirdSQL/firebird/releases/tag/v5.0.4)
+- 将官方客户端 SDK 路径传给 CMake，例如 `-DQUESAIL_FIREBIRD_ROOT=/path/to/Firebird.framework`。在 macOS 上也可以展开官方安装包并使用 `Firebird.pkg/Payload`。兼容的 CPU 架构由所选 SDK 决定。 [Firebird 5.0.4 官方发布](https://github.com/FirebirdSQL/firebird/releases/tag/v5.0.4)
 - 连接页填写主机、端口、服务端别名或路径及凭据。默认端口为 3050。服务端需提供支持 WireCrypt 的认证与加密插件。 [Firebird 配置参考](https://firebirdsql.org/file/documentation/html/en/refdocs/fbconf/firebird-configuration-reference.html)
 - macOS 打包只携带远程客户端、SRP 和 ChaCha 插件及相关许可。通过远程连接验证了过程定义、字符和整数参数、输出参数及返回行。Firebird ARRAY 支持带边界和多维下标的 SQL。结果预览验证了整数、精确 DECIMAL、布尔、NULL 和截断状态。字符数组、较新的元素类型以及超过原生客户端描述范围的数组仍可在 SQL 中按下标读取。
 
@@ -61,39 +61,39 @@
 
 ## 回归
 
-- `navidog-native-drivers` 的 DuckDB 用例创建临时数据库。Firebird 用例通过 `NAVIDOG_TEST_FIREBIRD_PORT`、`NAVIDOG_TEST_FIREBIRD_DATABASE`、`NAVIDOG_TEST_FIREBIRD_USER` 和 `NAVIDOG_TEST_FIREBIRD_PASSWORD` 连接自建 Firebird 实例。
-- `navidog-jdbc` 通过 `NAVIDOG_JDBC_TEST_H2_JAR` 和 `NAVIDOG_JDBC_TEST_H2_1X_JAR` 指定两个 H2 JAR。测试在临时目录内建库和迁移。
-- MongoDB 4.2 用例通过 `NAVIDOG_TEST_MONGO_LEGACY_PORT` 和 `NAVIDOG_TEST_MONGO_LEGACY_PASSWORD` 连接启用认证的自建实例，使用账号 `navidog_fixture`。
-- RabbitMQ 用例通过 `NAVIDOG_TEST_RABBITMQ_PORT`、`NAVIDOG_TEST_RABBITMQ_TLS_PORT`、`NAVIDOG_TEST_RABBITMQ_CA` 和 `NAVIDOG_TEST_RABBITMQ_PASSWORD` 使用自建实例及 `navidog_monitor` 账号。
+- `quesail-native-drivers` 的 DuckDB 用例创建临时数据库。Firebird 用例通过 `QUESAIL_TEST_FIREBIRD_PORT`、`QUESAIL_TEST_FIREBIRD_DATABASE`、`QUESAIL_TEST_FIREBIRD_USER` 和 `QUESAIL_TEST_FIREBIRD_PASSWORD` 连接自建 Firebird 实例。
+- `quesail-jdbc` 通过 `QUESAIL_JDBC_TEST_H2_JAR` 和 `QUESAIL_JDBC_TEST_H2_1X_JAR` 指定两个 H2 JAR。测试在临时目录内建库和迁移。
+- MongoDB 4.2 用例通过 `QUESAIL_TEST_MONGO_LEGACY_PORT` 和 `QUESAIL_TEST_MONGO_LEGACY_PASSWORD` 连接启用认证的自建实例，使用账号 `quesail_fixture`。
+- RabbitMQ 用例通过 `QUESAIL_TEST_RABBITMQ_PORT`、`QUESAIL_TEST_RABBITMQ_TLS_PORT`、`QUESAIL_TEST_RABBITMQ_CA` 和 `QUESAIL_TEST_RABBITMQ_PASSWORD` 使用自建实例及 `quesail_monitor` 账号。
 
 ## Kafka 与 ZooKeeper
 
-- Kafka SDK 通过 `-DNAVIDOG_RDKAFKA_ROOT=/path/to/sdk` 指定。连接地址填写可访问的 Broker 公告地址。查询 `{"operation":"preview","topic":"events","partition":0,"offset":"0"}` 从指定分区和位点读取。预览使用独立会话，关闭自动提交与自动储存位点。
-- ZooKeeper SDK 通过 `-DNAVIDOG_ZOOKEEPER_ROOT=/path/to/sdk` 指定。SDK 提供 `include/zookeeper/zookeeper.h` 及多线程 `libzookeeper_mt`。上游 CMake 构建的静态 SDK 还需提供同版本 `libhashtable`。填写起始路径后，可运行 `{"operation":"get","path":"/example"}`，并使用 `children`、`stat`、`acl` 与 `watch`。
+- Kafka SDK 通过 `-DQUESAIL_RDKAFKA_ROOT=/path/to/sdk` 指定。连接地址填写可访问的 Broker 公告地址。查询 `{"operation":"preview","topic":"events","partition":0,"offset":"0"}` 从指定分区和位点读取。预览使用独立会话，关闭自动提交与自动储存位点。
+- ZooKeeper SDK 通过 `-DQUESAIL_ZOOKEEPER_ROOT=/path/to/sdk` 指定。SDK 提供 `include/zookeeper/zookeeper.h` 及多线程 `libzookeeper_mt`。上游 CMake 构建的静态 SDK 还需提供同版本 `libhashtable`。填写起始路径后，可运行 `{"operation":"get","path":"/example"}`，并使用 `children`、`stat`、`acl` 与 `watch`。
 
 ## SQLite SSH Worker
 
-- 在远端使用 Qt 6 Core、SQLite 3.37 或更高版本及 C++20 构建工具。只构建 Worker 时使用 `cmake -S . -B build-worker -DNAVIDOG_SQLITE_WORKER_ONLY=ON`，随后运行 `cmake --build build-worker` 和 `cmake --install build-worker --prefix <安装目录>`。
-- 确保 SSH 非交互会话可从 PATH 找到 `navidog-sqlite-worker`，或将该程序作为专用 SSH 密钥的固定命令，并附加 `--stdio-v1`。可在服务器配置 `NAVIDOG_SQLITE_ROOT` 限制文件访问目录。
-- 在 Navidog 新建 SQLite 连接并启用 SSH，填写远端数据库文件的绝对路径。Worker 直接执行读写，保留 SQLite 的文件锁和事务。勾选只读后，Worker 以 SQLite 的只读标志打开文件。
+- 在远端使用 Qt 6 Core、SQLite 3.37 或更高版本及 C++20 构建工具。只构建 Worker 时使用 `cmake -S . -B build-worker -DQUESAIL_SQLITE_WORKER_ONLY=ON`，随后运行 `cmake --build build-worker` 和 `cmake --install build-worker --prefix <安装目录>`。
+- 确保 SSH 非交互会话可从 PATH 找到 `quesail-sqlite-worker`，或将该程序作为专用 SSH 密钥的固定命令，并附加 `--stdio-v1`。可在服务器配置 `QUESAIL_SQLITE_ROOT` 限制文件访问目录。
+- 在 Quesail 新建 SQLite 连接并启用 SSH，填写远端数据库文件的绝对路径。Worker 直接执行读写，保留 SQLite 的文件锁和事务。勾选只读后，Worker 以 SQLite 的只读标志打开文件。
 - Worker 通过标准输入输出交换查询与结果。结果行、单元格和单次缓存均有上限，查询取消会发送给远端进程。SSH 断开时会话关闭，未提交的事务由 SQLite 回滚。
 
 ## TDengine
 
-- 构建时使用 `-DNAVIDOG_TDENGINE_ROOT=/path/to/sdk`，SDK 目录需包含 `include/taosws.h`。应用在运行时使用连接配置指定的厂家 `libtaosws` 动态库。
+- 构建时使用 `-DQUESAIL_TDENGINE_ROOT=/path/to/sdk`，SDK 目录需包含 `include/taosws.h`。应用在运行时使用连接配置指定的厂家 `libtaosws` 动态库。
 - 常规设置填写 taosAdapter 主机和 WebSocket 端口，默认 6041。高级设置选择客户端动态库。展开数据库后可分别浏览超级表、子表和普通表。
 
 ## Apache Ignite
 
 - Ignite 2 使用 2.17.0 官方 JDBC Thin。安装托管 JAR 后，填写客户端监听主机、端口和初始 Schema。Java 模块兼容选项限于这个驱动的独立桥接进程。
-- 构建 Ignite 3 适配器时设置 `-DNAVIDOG_IGNITE3_ROOT=/path/to/sdk`。若 SDK 安装没有完整的头文件，可用 `-DNAVIDOG_IGNITE3_HEADERS=/path/to/ignite-3/modules/platforms/cpp` 指向匹配版本源码。SDK 路径下的 `share/licenses/ignite3` 可放入上游 LICENSE 和 NOTICE 供打包。
+- 构建 Ignite 3 适配器时设置 `-DQUESAIL_IGNITE3_ROOT=/path/to/sdk`。若 SDK 安装没有完整的头文件，可用 `-DQUESAIL_IGNITE3_HEADERS=/path/to/ignite-3/modules/platforms/cpp` 指向匹配版本源码。SDK 路径下的 `share/licenses/ignite3` 可放入上游 LICENSE 和 NOTICE 供打包。
 
-- `navidog-jdbc hiveThriftOwnedFixture` 读取 `NAVIDOG_TEST_HIVE_JAR`、`NAVIDOG_TEST_HIVE_PORT`、`NAVIDOG_TEST_HIVE_HTTP_PORT` 和 `NAVIDOG_TEST_SPARK_THRIFT_PORT`。HTTP 测试配置路径为 `navidog/hive`，每次运行在环回测试服务中创建独立 Schema。
+- `quesail-jdbc hiveThriftOwnedFixture` 读取 `QUESAIL_TEST_HIVE_JAR`、`QUESAIL_TEST_HIVE_PORT`、`QUESAIL_TEST_HIVE_HTTP_PORT` 和 `QUESAIL_TEST_SPARK_THRIFT_PORT`。HTTP 测试配置路径为 `quesail/hive`，每次运行在环回测试服务中创建独立 Schema。
 
-- `navidog-native-driver-tests cassandraOwnedFixture cassandraOwnedTlsAndAuthentication` 使用环回 Cassandra。选配 SDK 前缀 `NAVIDOG_CASSANDRA_ROOT`。本机 ARM 构建使用 Apache C/C++ 2.17.1，构建其 SDK 时适配了 AppleClang 识别和新 OpenSSL 头文件的 const 类型。
-- `navidog-jdbc hiveKerberosOwnedFixture` 另外使用 `NAVIDOG_TEST_HIVE_KRB_PORT`、`NAVIDOG_TEST_HIVE_KRB_JAVA`、`NAVIDOG_TEST_HIVE_KRB_CONFIG` 和 `KRB5CCNAME`。客户端使用已取得的票据，服务主体、Java 与 krb5.conf 在连接的高级配置中设置。
+- `quesail-native-driver-tests cassandraOwnedFixture cassandraOwnedTlsAndAuthentication` 使用环回 Cassandra。选配 SDK 前缀 `QUESAIL_CASSANDRA_ROOT`。本机 ARM 构建使用 Apache C/C++ 2.17.1，构建其 SDK 时适配了 AppleClang 识别和新 OpenSSL 头文件的 const 类型。
+- `quesail-jdbc hiveKerberosOwnedFixture` 另外使用 `QUESAIL_TEST_HIVE_KRB_PORT`、`QUESAIL_TEST_HIVE_KRB_JAVA`、`QUESAIL_TEST_HIVE_KRB_CONFIG` 和 `KRB5CCNAME`。客户端使用已取得的票据，服务主体、Java 与 krb5.conf 在连接的高级配置中设置。
 
-- `navidog-native-driver-tests iotDbOwnedModels` 使用 `NAVIDOG_TEST_IOTDB_PORT` 与环回测试账号，覆盖同一 2.0.11 实例中的树与表两种模型。选配 `NAVIDOG_IOTDB_ROOT` 指向官方 SDK 安装目录。
+- `quesail-native-driver-tests iotDbOwnedModels` 使用 `QUESAIL_TEST_IOTDB_PORT` 与环回测试账号，覆盖同一 2.0.11 实例中的树与表两种模型。选配 `QUESAIL_IOTDB_ROOT` 指向官方 SDK 安装目录。
 
-- `navidog-jdbc neo4jOwnedFixture` 使用 `NAVIDOG_TEST_NEO4J_PORT`、`NAVIDOG_TEST_NEO4J_JAR` 和自建实例账号。图结果 UI 由 `navidog-ui-tests graphResultsAppearOnlyForGraphColumns` 验证。
-- `navidog-native-driver-tests nebulaOwnedGraph nebulaOwnedTlsAndCancellation` 使用 `NAVIDOG_TEST_NEBULA_PORT`、`NAVIDOG_TEST_NEBULA_TLS_PORT`、`NAVIDOG_TEST_NEBULA_CA`、`NAVIDOG_TEST_NEBULA_BLOCKED_PORT` 和自建实例账号。构建客户端组件需要 Go 1.21 或更高版本。
+- `quesail-jdbc neo4jOwnedFixture` 使用 `QUESAIL_TEST_NEO4J_PORT`、`QUESAIL_TEST_NEO4J_JAR` 和自建实例账号。图结果 UI 由 `quesail-ui-tests graphResultsAppearOnlyForGraphColumns` 验证。
+- `quesail-native-driver-tests nebulaOwnedGraph nebulaOwnedTlsAndCancellation` 使用 `QUESAIL_TEST_NEBULA_PORT`、`QUESAIL_TEST_NEBULA_TLS_PORT`、`QUESAIL_TEST_NEBULA_CA`、`QUESAIL_TEST_NEBULA_BLOCKED_PORT` 和自建实例账号。构建客户端组件需要 Go 1.21 或更高版本。

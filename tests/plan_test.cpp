@@ -1,7 +1,7 @@
-#include "navidog/estimated_plan.hpp"
-#include "navidog/types.hpp"
+#include "quesail/estimated_plan.hpp"
+#include "quesail/types.hpp"
 #include <QtTest>
-using namespace navidog;
+using namespace quesail;
 QueryResult document(const QString &text) {
   QueryResult r;
   r.columns = {"plan"};

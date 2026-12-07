@@ -1,9 +1,9 @@
 #include "server_accounts_internal.hpp"
-#include "navidog/catalog.hpp"
-#include "navidog/redis_commands.hpp"
+#include "quesail/catalog.hpp"
+#include "quesail/redis_commands.hpp"
 #include <QJsonDocument>
 
-namespace navidog {
+namespace quesail {
 
 using E = AccountEngine;
 using A = AccountAction;
@@ -666,4 +666,4 @@ QJsonObject mongoResponse(Database &db, const QString &command, const Cancellati
 }
 
 } // namespace accounts
-} // namespace navidog
+} // namespace quesail

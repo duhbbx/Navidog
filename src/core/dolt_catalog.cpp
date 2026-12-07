@@ -2,7 +2,7 @@
 
 #include <stdexcept>
 
-namespace navidog {
+namespace quesail {
 namespace {
 
 void requireComplete(const QueryResult& result, const Cancellation& cancel) {
@@ -68,4 +68,4 @@ void prepareDoltgresWrite(Database& db, const QString& expected, const Cancellat
     requireComplete(db.execute("SET dolt_allow_commit_conflicts TO 0", {}, cancel),cancel);
 }
 
-} // namespace navidog
+} // namespace quesail

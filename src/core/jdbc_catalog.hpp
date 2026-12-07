@@ -1,11 +1,11 @@
 #pragma once
 
-#include "navidog/catalog.hpp"
-#include "navidog/data_edit.hpp"
-#include "navidog/metadata_cache.hpp"
-#include "navidog/table_design.hpp"
+#include "quesail/catalog.hpp"
+#include "quesail/data_edit.hpp"
+#include "quesail/metadata_cache.hpp"
+#include "quesail/table_design.hpp"
 
-namespace navidog {
+namespace quesail {
 bool genericJdbcTransactionalProduct(const QString&);
 DatabaseKind genericJdbcStructuralDialect(const QString& product,const QString& version);
 struct GenericJdbcNames {

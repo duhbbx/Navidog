@@ -1,11 +1,11 @@
-#include "navidog/analytical_jdbc.hpp"
-#include "navidog/olap_workbench.hpp"
-#include "navidog/table_design.hpp"
+#include "quesail/analytical_jdbc.hpp"
+#include "quesail/olap_workbench.hpp"
+#include "quesail/table_design.hpp"
 #include "export_paths.hpp"
-#include "navidog/iotdb.hpp"
+#include "quesail/iotdb.hpp"
 #include "task_center.hpp"
-#include "navidog/result_export.hpp"
-#include "navidog/types.hpp"
+#include "quesail/result_export.hpp"
+#include "quesail/types.hpp"
 #include <QDir>
 #include <QFileInfo>
 #include <QInputDialog>
@@ -16,9 +16,9 @@
 #include <QStringList>
 #include <stdexcept>
 
-namespace navidog::ui {
+namespace quesail::ui {
 namespace {
-constexpr auto directoryProperty = "navidogExportDirectory";
+constexpr auto directoryProperty = "quesailExportDirectory";
 
 QString namePart(QString part) {
   static const QRegularExpression unsafe(R"re([<>:"/\\|?*\x{0000}-\x{001f}\x{007f}])re");
@@ -86,7 +86,7 @@ QString exportDirectory(const QWidget *widget) {
 QString exportStem(const ExportContext &context, const QString &purpose, const QDateTime &time) {
   auto connection = namePart(context.connection);
   if (connection.isEmpty())
-    connection = "Navidog";
+    connection = "Quesail";
   QStringList parts{connection};
   for (const auto &scope : {context.database, context.schema}) {
     const auto name = namePart(scope);
@@ -135,7 +135,7 @@ QString chooseExportFile(QWidget *parent, const QString &title, const ExportCont
       QFileInfo(path).fileName() == filename(stem, suffix)) {
     const auto corrected = QFileInfo(path).dir().filePath(filename(stem, extension));
     if (!(options & QFileDialog::DontConfirmOverwrite) && QFileInfo::exists(corrected) &&
-        navidog::ui::MessageDialog::question(parent, "替换文件", "是否替换已有文件？\n" + corrected,
+        quesail::ui::MessageDialog::question(parent, "替换文件", "是否替换已有文件？\n" + corrected,
                               QMessageBox::Yes | QMessageBox::Cancel,
                               QMessageBox::Cancel) != QMessageBox::Yes)
       return {};
@@ -189,8 +189,8 @@ QString exportCachedResult(QWidget *parent, const QueryResult &result,
     } else work({cancellation(),{}});
     return path;
   }
-  QString schema=(isTrinoFamily(kind) || kind==DatabaseKind::Snowflake || kind==DatabaseKind::DatabricksSql || kind==DatabaseKind::Hive || navidog::usesSparkObjectDialect(kind) || kind==DatabaseKind::DuckDb || kind==DatabaseKind::Phoenix) ? context.schema : QString{};
-  const auto database=(isTrinoFamily(kind) || kind==DatabaseKind::Snowflake || kind==DatabaseKind::DatabricksSql || navidog::usesSparkObjectDialect(kind)) ? context.database : QString{};
+  QString schema=(isTrinoFamily(kind) || kind==DatabaseKind::Snowflake || kind==DatabaseKind::DatabricksSql || kind==DatabaseKind::Hive || quesail::usesSparkObjectDialect(kind) || kind==DatabaseKind::DuckDb || kind==DatabaseKind::Phoenix) ? context.schema : QString{};
+  const auto database=(isTrinoFamily(kind) || kind==DatabaseKind::Snowflake || kind==DatabaseKind::DatabricksSql || quesail::usesSparkObjectDialect(kind)) ? context.database : QString{};
   if (kind==DatabaseKind::CnosDb || kind==DatabaseKind::Tdengine || kind==DatabaseKind::Impala || kind==DatabaseKind::ClickHouse || kind==DatabaseKind::Databend || hasOlapWorkbench(kind) || analyticalJdbcDatabaseScope(kind)) schema=context.database;
   bool identityInsert = false;
   QueryResult exported = result;
@@ -223,4 +223,4 @@ QString exportCachedResult(QWidget *parent, const QueryResult &result,
   }
   return path;
 }
-} // namespace navidog::ui
+} // namespace quesail::ui

@@ -14,8 +14,8 @@
 #include <QTreeView>
 
 namespace {
-using namespace navidog;
-using namespace navidog::ui;
+using namespace quesail;
+using namespace quesail::ui;
 
 QLabel *plain(const QString &text = {}) {
     auto *label = new QLabel(text);
@@ -88,13 +88,13 @@ QPlainTextEdit *sqlDisplay(const QString &name) {
 }
 } // namespace
 
-MySqlAccountsPane::MySqlAccountsPane(const navidog::ConnectionProfile &profile,
+MySqlAccountsPane::MySqlAccountsPane(const quesail::ConnectionProfile &profile,
                                      Authenticate authenticate)
     : driver_(profile.driver),
       writable_(!profile.readOnly && !profile.http.enabled),
       authenticate_(std::move(authenticate)), worker_(new QObject) {
-    using namespace navidog;
-    using namespace navidog::ui;
+    using namespace quesail;
+    using namespace quesail::ui;
     profileId = profile.id;
     kind = WorkspaceTabKind::Definition;
     setObjectName("mysqlAccountsWorkspace");
@@ -211,7 +211,7 @@ MySqlAccountsPane::MySqlAccountsPane(const navidog::ConnectionProfile &profile,
     scope_->setObjectName("mysqlPrivilegeScope");
     scope_->addItem("数据库", int(MySqlPrivilegeScope::Database));
     scope_->addItem("单表 / 视图", int(MySqlPrivilegeScope::Table));
-    if (driver_ != navidog::DatabaseKind::PolarDbX)
+    if (driver_ != quesail::DatabaseKind::PolarDbX)
         scope_->addItem("全局 (*.*)", int(MySqlPrivilegeScope::Global));
     database_ = new Select;
     database_->setObjectName("mysqlPrivilegeDatabase");
@@ -338,7 +338,7 @@ void MySqlAccountsPane::schedule(Task task) {
     profile->advanced.readTimeout = qBound(
         1, profile->advanced.readTimeout ? profile->advanced.readTimeout : 15,
         20);
-    cancel_ = navidog::cancellation();
+    cancel_ = quesail::cancellation();
     busy_ = true;
     status_->setText("正在与服务器通信…");
     renderActions();
@@ -349,7 +349,7 @@ void MySqlAccountsPane::schedule(Task task) {
             Completion done;
             QString error;
             try {
-                auto db = navidog::connectDatabase(profile);
+                auto db = quesail::connectDatabase(profile);
                 done = task(*db, profile, cancel);
             } catch (const std::exception &e) {
                 error = QString::fromUtf8(e.what()).left(4096);
@@ -373,7 +373,7 @@ void MySqlAccountsPane::refresh() {
     const auto key = displayed_;
     schedule([this, key](auto &db, const auto &profile, const auto &cancel) {
         auto result =
-            navidog::readMySqlAccountCatalog(db, profile.driver, cancel);
+            quesail::readMySqlAccountCatalog(db, profile.driver, cancel);
         return [this, key, result = std::move(result)] {
             installCatalog(result, key);
         };
@@ -478,7 +478,7 @@ void MySqlAccountsPane::selectAccount(bool fetch) {
     if (changed || fetch) {
         grants_->clear();
         schedule([this, key](auto &db, const auto &, const auto &cancel) {
-            auto grants = navidog::readMySqlAccountGrants(db, key, cancel);
+            auto grants = quesail::readMySqlAccountGrants(db, key, cancel);
             return [this, key, grants = std::move(grants)] {
                 if (key == displayed_) {
                     grants_->setPlainText(grants.join("\n"));
@@ -577,7 +577,7 @@ void MySqlAccountsPane::renderActions() {
     accountsView_->setEnabled(!busy_);
     accountFilter_->setEnabled(!busy_);
     stateFilter_->setEnabled(!busy_);
-    rename_->setEnabled(canWrite && account && driver_ != navidog::DatabaseKind::PolarDbX);
+    rename_->setEnabled(canWrite && account && driver_ != quesail::DatabaseKind::PolarDbX);
     password_->setEnabled(canWrite && account);
     drop_->setEnabled(canWrite && account);
     lock_->setEnabled(canWrite && account && catalog_.accountLocking &&
@@ -693,7 +693,7 @@ void MySqlAccountsPane::editPrivileges(MySqlAccountAction action) {
 void MySqlAccountsPane::confirmChange(MySqlAccountChange change) {
     QString sql;
     try {
-        sql = navidog::previewMySqlAccountChange(driver_, change,
+        sql = quesail::previewMySqlAccountChange(driver_, change,
                                                  catalog_.partialRevokes);
     } catch (const std::exception &e) {
         status_->setText(QString::fromUtf8(e.what()));

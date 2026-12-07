@@ -1,8 +1,8 @@
-#include "navidog/risingwave.hpp"
-#include "navidog/database_sql.hpp"
-#include "navidog/database_tools.hpp"
-#include "navidog/metadata_cache.hpp"
-#include "navidog/background_tasks.hpp"
+#include "quesail/risingwave.hpp"
+#include "quesail/database_sql.hpp"
+#include "quesail/database_tools.hpp"
+#include "quesail/metadata_cache.hpp"
+#include "quesail/background_tasks.hpp"
 #include "table_design_internal.hpp"
 
 #include <QRegularExpression>
@@ -12,7 +12,7 @@
 #include <QUrl>
 #include <algorithm>
 
-namespace navidog {
+namespace quesail {
 namespace {
 constexpr auto driver=DatabaseKind::RisingWave;
 
@@ -933,7 +933,7 @@ SourceDesignResult applyRisingWaveSource(const ConnectionProfile& profile,const 
             requireComplete(grants);
             if (!dependencies.rows.isEmpty() || grants.rows.size()!=1 || grants.rows.front().value(0).toInt()>1)
                 fail("此对象有依赖或授权，请在 SQL 工作区编排迁移。");
-            temporary="navidog_"+QUuid::createUuid().toString(QUuid::Id128);
+            temporary="quesail_"+QUuid::createUuid().toString(QUuid::Id128);
             auto staged=node;
             staged.object=temporary;
             staged.key.clear();

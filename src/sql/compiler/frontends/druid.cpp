@@ -3,7 +3,7 @@
 #include <charconv>
 #include <unordered_set>
 
-namespace navidog::sql::compiler {
+namespace quesail::sql::compiler {
 namespace {
 using Granularity = DruidGranularitySyntax;
 using Overwrite = DruidOverwriteMode;
@@ -206,4 +206,4 @@ void validateDruidIngestion(Compilation &c, ModelStatement &query, const ModelSt
 
   if (load.overwriteWhere) validateDruidOverwrite(c, query);
 }
-} // namespace navidog::sql::compiler
+} // namespace quesail::sql::compiler

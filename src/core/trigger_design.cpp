@@ -1,16 +1,16 @@
 #include "postgres_catalog_names.hpp"
 #include "hsql_objects.hpp"
 #include "derby_objects.hpp"
-#include "navidog/database_tools.hpp"
-#include "navidog/routine_design.hpp"
-#include "navidog/query_context.hpp"
-#include "navidog/trigger_design.hpp"
-#include "navidog/iris_sources.hpp"
-#include "navidog/ivorysql_identifiers.hpp"
-#include "navidog/database_sql.hpp"
+#include "quesail/database_tools.hpp"
+#include "quesail/routine_design.hpp"
+#include "quesail/query_context.hpp"
+#include "quesail/trigger_design.hpp"
+#include "quesail/iris_sources.hpp"
+#include "quesail/ivorysql_identifiers.hpp"
+#include "quesail/database_sql.hpp"
 #include "jdbc_catalog.hpp"
-#include "navidog/sql.hpp"
-#include "navidog/table_design.hpp"
+#include "quesail/sql.hpp"
+#include "quesail/table_design.hpp"
 #include <QCryptographicHash>
 #include <QJsonArray>
 #include <QMap>
@@ -18,7 +18,7 @@
 #include <QUuid>
 #include <algorithm>
 #include <stdexcept>
-namespace navidog {
+namespace quesail {
 namespace {
 using K = DatabaseKind;
 [[noreturn]] void fail(const QString &s) {
@@ -181,7 +181,7 @@ QString functionName(const QString &name, const QString &table = QString{}) {
                                 QCryptographicHash::Sha256)
                                 .toHex()
                                 .left(8));
-    return "navidog_trigger_" + hash + "_fn";
+    return "quesail_trigger_" + hash + "_fn";
 }
 QString cleanOracle(QString text) {
     text = text.trimmed();
@@ -500,8 +500,8 @@ QString triggerTemplate(const ConnectionProfile &p, const CatalogNode &n) {
                 "\nFOR EACH ROW EXECUTE PROCEDURE "+fn+"();";
         return "CREATE FUNCTION " + fn +
                "() RETURNS trigger\nLANGUAGE plpgsql" + (k==K::Cloudberry ? " IMMUTABLE" : "") +
-               " AS $navidog$\nBEGIN\n    RETURN "
-               "NEW;\nEND;\n$navidog$;\n\nCREATE TRIGGER " +
+               " AS $quesail$\nBEGIN\n    RETURN "
+               "NEW;\nEND;\n$quesail$;\n\nCREATE TRIGGER " +
                name + "\nBEFORE INSERT ON " + table + "\nFOR EACH ROW EXECUTE PROCEDURE " + fn +
                "();";
     }
@@ -1027,7 +1027,7 @@ QString rewriteTriggerTarget(const QString &sql, const ConnectionProfile &p, con
     parts.back() = QString::fromUtf8(b);
     if (parts.size() == 2 && usesPostgresTriggers(p.driver)) {
         auto f = header(parts.front(), p.driver, "FUNCTION");
-        if (f.name.name.startsWith("navidog_trigger_") && f.name.name.endsWith("_fn")) {
+        if (f.name.name.startsWith("quesail_trigger_") && f.name.name.endsWith("_fn")) {
             const auto replacement =
                 qualified(schema(p, n), functionName(n.object, h.table.name), p.driver);
             auto functionBytes = parts.front().toUtf8();
@@ -1346,4 +1346,4 @@ SourceDesignResult applyTriggerChanges(const ConnectionProfile &p, const SourceD
         out.warning="YugabyteDB 触发器编辑使用自动提交的删除重建；失败时会尝试恢复原触发器。";
     return out;
 }
-} // namespace navidog
+} // namespace quesail

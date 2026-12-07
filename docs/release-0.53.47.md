@@ -1,4 +1,4 @@
-# Navidog 0.53.47
+# Quesail 0.53.47
 
 - SQL Server `MERGE` 支持 `OUTPUT`、`OUTPUT INTO` 和第二个返回给客户端的 `OUTPUT`。输出列表可补全 `$action`、`INSERTED.`、`DELETED.` 和来源表字段。
 - `$action` 在 AST 和 SQL IR 中有独立节点，类型为 `nvarchar(10)`。输出中的虚拟行及可能缺失的来源行按可空类型处理。

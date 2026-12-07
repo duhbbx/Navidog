@@ -1,11 +1,11 @@
-#include "navidog/zookeeper_commands.hpp"
+#include "quesail/zookeeper_commands.hpp"
 #include "../drivers/collector.hpp"
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <cmath>
 #include <limits>
 
-namespace navidog {
+namespace quesail {
 namespace {
 using native::fail;
 

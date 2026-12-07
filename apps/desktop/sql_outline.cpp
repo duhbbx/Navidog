@@ -1,7 +1,7 @@
 #include "sql_outline.hpp"
 #include "components.hpp"
 #include "editor.hpp"
-#include "navidog/sql/compiler/outline.hpp"
+#include "quesail/sql/compiler/outline.hpp"
 
 #include <QApplication>
 #include <QClipboard>
@@ -12,12 +12,12 @@
 #include <QSignalBlocker>
 #include <QTreeWidgetItemIterator>
 #include <QTextBlock>
-#include "navidog/sql/compiler/worker_stack.hpp"
+#include "quesail/sql/compiler/worker_stack.hpp"
 #include <QThreadPool>
 #include <QVBoxLayout>
 #include <chrono>
 
-namespace sc = navidog::sql::compiler;
+namespace sc = quesail::sql::compiler;
 
 namespace {
 constexpr int outlineBytes = 1024 * 1024;
@@ -78,7 +78,7 @@ QThreadPool &outlinePool() {
     static auto pool = [] {
         auto threads = std::make_unique<QThreadPool>();
         threads->setMaxThreadCount(2);
-        threads->setStackSize(navidog::sql::compiler::workerStackBytes);
+        threads->setStackSize(quesail::sql::compiler::workerStackBytes);
         return threads;
     }();
     return *pool;
@@ -118,7 +118,7 @@ void populateTree(QTreeWidgetItem &parent, const std::vector<sc::SqlOutlineNode>
 
 SqlEditorArea::SqlEditorArea(SqlEditor *editor, QToolButton *outlineToggle, bool open, QWidget *parent)
     : QSplitter(Qt::Horizontal, parent), editor_(editor), toggle_(outlineToggle),
-      outline_(new QWidget(this)), tree_(new navidog::ui::ObjectTree(outline_)),
+      outline_(new QWidget(this)), tree_(new quesail::ui::ObjectTree(outline_)),
       status_(new QLabel(outline_)) {
     setObjectName("sqlEditorArea");
     setChildrenCollapsible(false);
@@ -298,12 +298,12 @@ void SqlEditorArea::nodeMenu(const QPoint &position) {
     if (!item || !current()) return;
     tree_->setCurrentItem(item);
     const QPersistentModelIndex index(tree_->indexFromItem(item));
-    navidog::ui::ContextMenu menu(this);
-    auto *jump = navidog::ui::addIconAction(menu, navidog::ui::QuickActionIcon::Locate, "定位到开头", this, [this, index] { if (index.isValid()) locate(tree_->itemFromIndex(index), false); });
+    quesail::ui::ContextMenu menu(this);
+    auto *jump = quesail::ui::addIconAction(menu, quesail::ui::QuickActionIcon::Locate, "定位到开头", this, [this, index] { if (index.isValid()) locate(tree_->itemFromIndex(index), false); });
     jump->setObjectName("sqlOutlineLocate");
-    auto *select = navidog::ui::addIconAction(menu, navidog::ui::QuickActionIcon::SelectAll, "选中 SQL", this, [this, index] { if (index.isValid()) locate(tree_->itemFromIndex(index), true); });
+    auto *select = quesail::ui::addIconAction(menu, quesail::ui::QuickActionIcon::SelectAll, "选中 SQL", this, [this, index] { if (index.isValid()) locate(tree_->itemFromIndex(index), true); });
     select->setObjectName("sqlOutlineSelect");
-    auto *copyAction = navidog::ui::addIconAction(menu, navidog::ui::QuickActionIcon::Copy, "复制 SQL", this, [this, index] { if (index.isValid()) copy(tree_->itemFromIndex(index)); });
+    auto *copyAction = quesail::ui::addIconAction(menu, quesail::ui::QuickActionIcon::Copy, "复制 SQL", this, [this, index] { if (index.isValid()) copy(tree_->itemFromIndex(index)); });
     copyAction->setObjectName("sqlOutlineCopy");
     menu.execAt(tree_->viewport()->mapToGlobal(position), tree_);
 }

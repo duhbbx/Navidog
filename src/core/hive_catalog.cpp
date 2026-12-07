@@ -1,10 +1,10 @@
-#include "navidog/hive_catalog.hpp"
-#include "navidog/transwarp_catalog.hpp"
-#include "navidog/package_design.hpp"
-#include "navidog/sequence_design.hpp"
-#include "navidog/metadata_cache.hpp"
-#include "navidog/source_design.hpp"
-#include "navidog/sql.hpp"
+#include "quesail/hive_catalog.hpp"
+#include "quesail/transwarp_catalog.hpp"
+#include "quesail/package_design.hpp"
+#include "quesail/sequence_design.hpp"
+#include "quesail/metadata_cache.hpp"
+#include "quesail/source_design.hpp"
+#include "quesail/sql.hpp"
 #include "table_design_internal.hpp"
 #include <QMap>
 #include <algorithm>
@@ -12,7 +12,7 @@
 #include <QSaveFile>
 #include <QSet>
 
-namespace navidog {
+namespace quesail {
 namespace {
 constexpr auto hive=DatabaseKind::Hive;
 

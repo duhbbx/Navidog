@@ -3,7 +3,7 @@
 #include <algorithm>
 #include <charconv>
 
-namespace navidog::sql::compiler {
+namespace quesail::sql::compiler {
 bool Parser::postgresRoleAhead() const {
   return context_.dialect == Dialect::PostgreSQL && usesCoreSqlGrammar(context_.options.extension) &&
          (at("CREATE") || at("ALTER") || at("DROP")) &&
@@ -221,4 +221,4 @@ ModelPgRole lowerPostgresRole(Compilation &c, const PgRoleSyntax &syntax) {
   }
   return role;
 }
-} // namespace navidog::sql::compiler
+} // namespace quesail::sql::compiler

@@ -1,9 +1,9 @@
 #include <QUrl>
-#include "navidog/er_model.hpp"
-#include "navidog/er_routing.hpp"
+#include "quesail/er_model.hpp"
+#include "quesail/er_routing.hpp"
 #include "er_canvas.hpp"
 #include "report_export.hpp"
-#include "navidog/database_tools.hpp"
+#include "quesail/database_tools.hpp"
 #include <algorithm>
 #include <QDir>
 #include <QElapsedTimer>
@@ -12,11 +12,11 @@
 #include <QTemporaryDir>
 #include <QtTest>
 
-namespace m = navidog::er;
-using navidog::TableDefinition;
-using navidog::TableColumn;
-using navidog::TableObject;
-using navidog::TableObjectKind;
+namespace m = quesail::er;
+using quesail::TableDefinition;
+using quesail::TableColumn;
+using quesail::TableObject;
+using quesail::TableObjectKind;
 
 namespace {
 QString read(const QString& path) {
@@ -24,12 +24,12 @@ QString read(const QString& path) {
     if (!file.open(QIODevice::ReadOnly)) return {};
     return QString::fromUtf8(file.readAll());
 }
-void run(navidog::Database& db,const QString& sql) {
-    const auto result = db.executeDefinition(sql,{},navidog::cancellation());
+void run(quesail::Database& db,const QString& sql) {
+    const auto result = db.executeDefinition(sql,{},quesail::cancellation());
     if (!result.error.isEmpty()) throw std::runtime_error((result.error+"\n"+sql).toStdString());
 }
-navidog::ConnectionProfile fixture(const QString& path) {
-    navidog::ConnectionProfile p;
+quesail::ConnectionProfile fixture(const QString& path) {
+    quesail::ConnectionProfile p;
     p.database = path;
     QFile db(path);
     if (!db.open(QIODevice::WriteOnly)) throw std::runtime_error(db.errorString().toStdString());
@@ -73,7 +73,7 @@ class ErModelTest : public QObject {
     Q_OBJECT
 private slots:
     void comparisonMapsScopeAndReportsStructuralChanges() {
-        m::Project model;model.driver=navidog::DatabaseKind::SQLite;model.schema="main";
+        m::Project model;model.driver=quesail::DatabaseKind::SQLite;model.schema="main";
         auto t=table("items");t.node.schema="main";model.add(t);
         auto target=model;target.schema="other";target.entities[0].table.node.schema="other";
         target.entities[0].table.columns[0].originalName="server_name";
@@ -85,7 +85,7 @@ private slots:
         const auto differences=m::compare(model,target);
         QCOMPARE(differences.size(),3);
         QVERIFY(std::any_of(differences.begin(),differences.end(),[](const auto& d){return d.property.contains("comment") && d.databaseValue.contains("服务器列注释");}));
-        const auto token=navidog::cancellation();token->store(true);
+        const auto token=quesail::cancellation();token->store(true);
         QVERIFY_EXCEPTION_THROWN(m::compare(model,target,token),std::runtime_error);
     }
 
@@ -94,14 +94,14 @@ private slots:
         QVERIFY(temp.isValid());
         try {
             auto input = fixture(temp.filePath("source.sqlite"));
-            auto db = navidog::connectDatabase(input);
+            auto db = quesail::connectDatabase(input);
             run(*db,"CREATE TABLE crm_parent (code INTEGER, region INTEGER, name TEXT, PRIMARY KEY(code,region))");
             run(*db,"CREATE TABLE crm_child (id INTEGER PRIMARY KEY, owner INTEGER, region INTEGER, value INTEGER, "
                 "CONSTRAINT fk_parent FOREIGN KEY(owner,region) REFERENCES crm_parent(code,region) ON DELETE CASCADE, "
                 "CONSTRAINT ck_value CHECK(value >= 0))");
             run(*db,"CREATE UNIQUE INDEX crm_child_value ON crm_child(value) WHERE value IS NOT NULL");
             run(*db,"CREATE VIEW sales_overview AS SELECT id, value FROM crm_child");
-            const auto token = navidog::cancellation();
+            const auto token = quesail::cancellation();
             auto imported = m::reverse(*db,input,{},token).project;
             QCOMPARE(imported.entities.size(),3);
             const auto graph = m::makeGraph(imported);
@@ -117,7 +117,7 @@ private slots:
             QVERIFY(m::ddl(imported,true).isEmpty());
 
             auto output = fixture(temp.filePath("clone.sqlite"));
-            auto clone = navidog::connectDatabase(output);
+            auto clone = quesail::connectDatabase(output);
             for (const auto& sql : m::ddl(imported,false)) run(*clone,sql);
             const auto cloned = m::reverse(*clone,output,{},token).project;
             QCOMPARE(m::makeGraph(cloned).edges.size(),1);
@@ -148,7 +148,7 @@ private slots:
     }
     void twoPhaseForeignKeysAndValidation() {
         m::Project model;
-        model.driver = navidog::DatabaseKind::PostgreSQL;
+        model.driver = quesail::DatabaseKind::PostgreSQL;
         model.schema = "public";
         auto a = table("data_a");
         auto b = table("data_b");
@@ -248,7 +248,7 @@ private slots:
         QVERIFY(original.boxes[3].top() >= card.bottom());
         m::SpatialIndex index;
         index.reset(original);
-        navidog::ui::er::Canvas canvas;
+        quesail::ui::er::Canvas canvas;
         canvas.resize(1000,900);
         canvas.reset(project,graph,original,std::move(index));
         canvas.show();
@@ -301,7 +301,7 @@ private slots:
         const auto annotated = canvas.arrangement().boxes[0];
         QVERIFY(annotated.height() > expanded.height());
         QCOMPARE(annotated.topLeft(),card.topLeft());
-        const auto capture = qEnvironmentVariable("NAVIDOG_TEST_ER_EXPORT_DIR");
+        const auto capture = qEnvironmentVariable("QUESAIL_TEST_ER_EXPORT_DIR");
         if (!capture.isEmpty()) QVERIFY(canvas.grab().save(QDir(capture).filePath("er-canvas-comments.png")));
         canvas.setAnnotationsVisible(false);
         QVERIFY(!canvas.annotationsVisible());
@@ -329,7 +329,7 @@ private slots:
         QCOMPARE(graph.active.size(),50000);
         QCOMPARE(graph.edges.size(),49999);
         QCOMPARE(arrangement.groups.size(),100);
-        navidog::ui::er::Canvas canvas;
+        quesail::ui::er::Canvas canvas;
         canvas.resize(1200,800);
         m::SpatialIndex diagramIndex;
         clock.restart();
@@ -358,7 +358,7 @@ private slots:
     }
     void groupedDocumentsIncludeOnePngPerGroup() {
         QTemporaryDir temp;
-        const auto dest = qEnvironmentVariable("NAVIDOG_TEST_ER_EXPORT_DIR",temp.path());
+        const auto dest = qEnvironmentVariable("QUESAIL_TEST_ER_EXPORT_DIR",temp.path());
         m::Project project;
         project.title = "订单数据库 ER 图";
         project.add(table("crm_customers"));
@@ -384,8 +384,8 @@ private slots:
         auto detail = table("sales_order_items");
         detail.objects << fk("sales_orders");
         project.add(std::move(detail));
-        const auto path = navidog::ui::er::exportReport(project,dest,
-            navidog::ui::er::Markdown|navidog::ui::er::Pdf|navidog::ui::er::Word,navidog::cancellation(),{},
+        const auto path = quesail::ui::er::exportReport(project,dest,
+            quesail::ui::er::Markdown|quesail::ui::er::Pdf|quesail::ui::er::Word,quesail::cancellation(),{},
             {"本地连接", "业务库", "public"});
         const QDir folder(path);
         const auto images = QDir(folder.filePath("images")).entryList({"*.png"},QDir::Files);
@@ -424,17 +424,17 @@ private slots:
         QVERIFY(parts.contains("最后一个字段说明"));
         QVERIFY(parts.contains("w:instr=\"PAGE\""));
         QCOMPARE(parts.count("<w:bookmarkStart"),5);
-        QCOMPARE(parts.count("<w:hyperlink w:anchor=\"NavidogEr"),5);
-        QCOMPARE(parts.count("w:instr=\"PAGEREF NavidogEr"),5);
+        QCOMPARE(parts.count("<w:hyperlink w:anchor=\"QuesailEr"),5);
+        QCOMPARE(parts.count("w:instr=\"PAGEREF QuesailEr"),5);
         QVERIFY(parts.contains("<w:updateFields w:val=\"true\"/>"));
         if (dest != temp.path()) qInfo().noquote() << path;
     }
     void databaseDictionaryExportsCommentsInPdfAndWord() {
-        using namespace navidog;
-        using namespace navidog::ui;
+        using namespace quesail;
+        using namespace quesail::ui;
         QTemporaryDir temp;
         QVERIFY(temp.isValid());
-        const QDir folder(qEnvironmentVariable("NAVIDOG_TEST_DICTIONARY_EXPORT_DIR", temp.path()));
+        const QDir folder(qEnvironmentVariable("QUESAIL_TEST_DICTIONARY_EXPORT_DIR", temp.path()));
         DatabaseDictionary dictionary{"sales / public", {}};
         DatabaseDictionaryTable orders;
         orders.name = "public.orders";
@@ -470,7 +470,7 @@ private slots:
         QVERIFY(docx.contains("订单唯一标识 &amp; 关联发货记录"));
         QVERIFY(docx.contains("配送说明 42"));
         QCOMPARE(docx.count("<w:tblHeader/>"), 2);
-        QCOMPARE(docx.count("w:instr=\"PAGEREF NavidogEr"), 2);
+        QCOMPARE(docx.count("w:instr=\"PAGEREF QuesailEr"), 2);
         QFile pdf(pdfPath);
         QVERIFY(pdf.open(QIODevice::ReadOnly));
         const auto bytes = pdf.readAll();
@@ -485,7 +485,7 @@ private slots:
     void contentsSpansPagesWithSeparateGroupAndObjectLinks() {
         QTemporaryDir temp;
         QVERIFY(temp.isValid());
-        const auto dest = qEnvironmentVariable("NAVIDOG_TEST_ER_EXPORT_DIR",temp.path());
+        const auto dest = qEnvironmentVariable("QUESAIL_TEST_ER_EXPORT_DIR",temp.path());
         m::Project project;
         project.title = "多页目录验证";
         constexpr int tableCount = 70;
@@ -498,8 +498,8 @@ private slots:
         auto view = table("review_summary");
         view.node.kind = "view";
         project.add(std::move(view));
-        const QDir folder(navidog::ui::er::exportReport(project,dest,
-            navidog::ui::er::Pdf|navidog::ui::er::Word,navidog::cancellation()));
+        const QDir folder(quesail::ui::er::exportReport(project,dest,
+            quesail::ui::er::Pdf|quesail::ui::er::Word,quesail::cancellation()));
         QFile pdf(folder.filePath(folder.entryList({"*.pdf"},QDir::Files).value(0)));
         QVERIFY(pdf.open(QIODevice::ReadOnly));
         const auto content = pdf.readAll();
@@ -510,14 +510,14 @@ private slots:
         QFile docx(folder.filePath(folder.entryList({"*.docx"},QDir::Files).value(0)));
         QVERIFY(docx.open(QIODevice::ReadOnly));
         const auto parts = docx.readAll();
-        QCOMPARE(parts.count("w:instr=\"PAGEREF NavidogEr"),tableCount+3);
+        QCOMPARE(parts.count("w:instr=\"PAGEREF QuesailEr"),tableCount+3);
         QVERIFY(parts.contains("review_summary"));
         if (dest != temp.path()) qInfo().noquote() << folder.absolutePath();
     }
 
     void dictionaryLayoutAndConfigurationRoundTrip() {
-        using namespace navidog;
-        using namespace navidog::ui;
+        using namespace quesail;
+        using namespace quesail::ui;
         DictionaryConfiguration original;
         original.layout.theme = DictionaryTheme::Jade;
         original.layout.title = "仓储数据字典";
@@ -559,7 +559,7 @@ private slots:
         QVERIFY(html.contains("data:image/png;base64,"));
         QTemporaryDir temporary;
         QVERIFY(temporary.isValid());
-        const QDir folder(qEnvironmentVariable("NAVIDOG_TEST_DICTIONARY_EXPORT_DIR",temporary.path()));
+        const QDir folder(qEnvironmentVariable("QUESAIL_TEST_DICTIONARY_EXPORT_DIR",temporary.path()));
         const auto pdf = folder.filePath("configured-dictionary.pdf");
         const auto word = folder.filePath("configured-dictionary.docx");
         exportDatabaseDictionary(data,copied.layout,pdf,ReportDocumentFormat::Pdf,token);

@@ -1,7 +1,7 @@
 #include "parser.hpp"
-#include "navidog/sql/compiler/dialect_features.hpp"
+#include "quesail/sql/compiler/dialect_features.hpp"
 
-namespace navidog::sql::compiler {
+namespace quesail::sql::compiler {
 bool Parser::oracleSynonymAhead() const {
   if (context_.dialect != Dialect::Oracle || context_.options.extension != SqlExtension::None) return false;
   std::size_t offset = 1;
@@ -111,4 +111,4 @@ Statement Parser::oracleSynonymStatement() {
   }
   return result;
 }
-} // namespace navidog::sql::compiler
+} // namespace quesail::sql::compiler

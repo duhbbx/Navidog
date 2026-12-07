@@ -2,7 +2,7 @@
 #include <algorithm>
 #include <limits>
 
-namespace navidog::sql::compiler {
+namespace quesail::sql::compiler {
 namespace {
 class JsonLiteralSyntax {
   std::string_view text;
@@ -458,4 +458,4 @@ TableSource Parser::jsonTableSource() {
   source.range.end = previous().range.end;
   return source;
 }
-} // namespace navidog::sql::compiler
+} // namespace quesail::sql::compiler

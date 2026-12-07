@@ -2,7 +2,7 @@
 
 #include <algorithm>
 
-namespace navidog::sql::compiler {
+namespace quesail::sql::compiler {
 namespace {
 BasicMppTableLayout<NamePart> &mppLayout(DdlSyntax &ddl, std::size_t start) {
   if (!ddl.mppLayout) {
@@ -724,4 +724,4 @@ void bindExasolLocalAliases(Compilation &c, ModelStatement &query) {
   }
 }
 
-} // namespace navidog::sql::compiler
+} // namespace quesail::sql::compiler

@@ -1,4 +1,4 @@
-#include "navidog/database.hpp"
+#include "quesail/database.hpp"
 #include "collector.hpp"
 #include <ignite/client/basic_authenticator.h>
 #include <ignite/client/cancel_handle.h>
@@ -11,7 +11,7 @@
 #include <cstring>
 #include <sstream>
 
-namespace navidog {
+namespace quesail {
 namespace {
 using Type=ignite::ignite_type;
 using native::fail;

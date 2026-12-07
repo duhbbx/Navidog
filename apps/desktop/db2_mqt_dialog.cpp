@@ -3,15 +3,15 @@
 #include "database_action_form.hpp"
 #include "navigation_pane.hpp"
 #include "query_session_controller.hpp"
-#include "navidog/db2_materialized_query.hpp"
+#include "quesail/db2_materialized_query.hpp"
 
 #include <QDialogButtonBox>
 #include <QUuid>
 
 namespace {
-namespace ui = navidog::ui;
+namespace ui = quesail::ui;
 namespace appearance = ui::databaseActionForm;
-using Action = navidog::Db2MqtAction;
+using Action = quesail::Db2MqtAction;
 
 class MqtDialog final : public ui::Dialog {
 public:
@@ -21,11 +21,11 @@ public:
 };
 }
 
-void MainWindow::db2MqtDialog(const QString& id, const navidog::CatalogNode& node, Action action) {
+void MainWindow::db2MqtDialog(const QString& id, const quesail::CatalogNode& node, Action action) {
     if (service_.busy() || workspaceCloseFlow_) return;
     const auto profile = databaseToolProfile(id, node);
     if (!profile || profile->readOnly || profile->http.enabled ||
-        !navidog::supportsDb2Mqt(profile->driver, node)) return;
+        !quesail::supportsDb2Mqt(profile->driver, node)) return;
 
     const bool creating = action == Action::Create;
     const bool editing = action == Action::Edit;
@@ -97,7 +97,7 @@ void MainWindow::db2MqtDialog(const QString& id, const navidog::CatalogNode& nod
     submit->setAutoDefault(false);
     layout->addWidget(buttons);
 
-    navidog::Db2MqtRequest request;
+    quesail::Db2MqtRequest request;
     request.action = action;
     bool ready = !editing;
     const auto readId = QUuid::createUuid().toString(QUuid::Id128);
@@ -120,7 +120,7 @@ void MainWindow::db2MqtDialog(const QString& id, const navidog::CatalogNode& nod
             request.optimize = optimization->isChecked();
         }
         try {
-            const auto sql = navidog::db2MqtStatements(*profile, node, request);
+            const auto sql = quesail::db2MqtStatements(*profile, node, request);
             preview->setSourceSql(sql.join(";\n\n") + ';');
             submit->setEnabled((!editing || request.comment != request.expectedComment) &&
                                (!confirmation || confirmation->text() == node.object));
@@ -139,8 +139,8 @@ void MainWindow::db2MqtDialog(const QString& id, const navidog::CatalogNode& nod
     if (comment) connect(comment, &QPlainTextEdit::textChanged, &dialog, rebuild);
     if (confirmation) connect(confirmation, &QLineEdit::textChanged, &dialog, rebuild);
     connect(close, &QPushButton::clicked, &dialog, &QDialog::reject);
-    connect(&service_, &navidog::QueryService::objectDetailsCompleted, &dialog,
-        [&](const QString& requestId, const navidog::CatalogObjectDetails& details) {
+    connect(&service_, &quesail::QueryService::objectDetailsCompleted, &dialog,
+        [&](const QString& requestId, const quesail::CatalogObjectDetails& details) {
             if (requestId != readId || !editing) return;
             if (details.cancelled || !details.error.isEmpty()) {
                 report(details.error.isEmpty() ? QString("属性读取已停止。") : details.error, true);
@@ -168,8 +168,8 @@ void MainWindow::db2MqtDialog(const QString& id, const navidog::CatalogNode& nod
         rebuild();
         report("正在执行 Db2 操作…");
     });
-    connect(&service_, &navidog::QueryService::objectChangeCompleted, &dialog,
-        [&](const QString& requestId, const navidog::CatalogObjectChangeResult& result) {
+    connect(&service_, &quesail::QueryService::objectChangeCompleted, &dialog,
+        [&](const QString& requestId, const quesail::CatalogObjectChangeResult& result) {
             if (requestId != saveId) return;
             dialog.saving = false;
             if (result.applied) {

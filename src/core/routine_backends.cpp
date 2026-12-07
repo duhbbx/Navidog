@@ -2,23 +2,23 @@
 #include "exasol_routines.hpp"
 #include "olap_routines.hpp"
 #include "vertica_routines.hpp"
-#include "navidog/databend_routines.hpp"
-#include "navidog/vendor_routines.hpp"
-#include "navidog/standard_routines.hpp"
-#include "navidog/package_members.hpp"
-#include "navidog/iris_sources.hpp"
-#include "navidog/redshift_routines.hpp"
-#include "navidog/expression_routines.hpp"
-#include "navidog/routine_design.hpp"
-#include "navidog/database_sql.hpp"
-#include "navidog/table_design.hpp"
+#include "quesail/databend_routines.hpp"
+#include "quesail/vendor_routines.hpp"
+#include "quesail/standard_routines.hpp"
+#include "quesail/package_members.hpp"
+#include "quesail/iris_sources.hpp"
+#include "quesail/redshift_routines.hpp"
+#include "quesail/expression_routines.hpp"
+#include "quesail/routine_design.hpp"
+#include "quesail/database_sql.hpp"
+#include "quesail/table_design.hpp"
 #include <QJsonArray>
 #include <QMap>
 #include <QRegularExpression>
 #include <QSet>
 #include <stdexcept>
 
-namespace navidog {
+namespace quesail {
 namespace {
 using K = DatabaseKind;
 [[noreturn]] void fail(const QString& message) { throw std::runtime_error(message.toStdString()); }
@@ -296,8 +296,8 @@ QString routineTemplate(const ConnectionProfile& p,const CatalogNode& n) {
     if(usesExpressionRoutines(p.driver))return expressionRoutineTemplate(p,n);
     const auto name=qualified(p,n);
     if(h2(p.driver))
-        return "CREATE ALIAS "+name+(n.kind=="procedure" ? " AS $$\nvoid navidogProcedure() {\n}\n$$;" :
-            " AS $$\nint navidogValue(int value) {\n    return value;\n}\n$$;");
+        return "CREATE ALIAS "+name+(n.kind=="procedure" ? " AS $$\nvoid quesailProcedure() {\n}\n$$;" :
+            " AS $$\nint quesailValue(int value) {\n    return value;\n}\n$$;");
     if(p.driver==K::Db2)
         return n.kind=="function" ? "CREATE FUNCTION "+name+"(p_value INTEGER)\nRETURNS INTEGER\nLANGUAGE SQL\nDETERMINISTIC\nRETURN p_value"
             : "CREATE PROCEDURE "+name+"(IN p_value INTEGER)\nLANGUAGE SQL\nBEGIN ATOMIC\n    DECLARE v_value INTEGER;\n    SET v_value=p_value;\nEND";
@@ -516,4 +516,4 @@ SourceDesignResult applyRoutineChanges(const ConnectionProfile& p,const SourceDe
     }
     return out;
 }
-} // namespace navidog
+} // namespace quesail

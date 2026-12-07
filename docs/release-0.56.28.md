@@ -1,4 +1,4 @@
-# Navidog 0.56.28
+# Quesail 0.56.28
 
 - 新增 Trino 和 PrestoSQL 独立连接。导航按 Catalog 和 Schema 展开，支持表预览、执行 SQL 和取消查询。
 - 新增 Databend 官方 HTTP 查询连接，支持数据库、表、视图、结果分页和查询取消。

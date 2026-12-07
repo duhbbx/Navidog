@@ -1,10 +1,10 @@
 #include "frontends.hpp"
-#include "navidog/sql/compiler/script_context.hpp"
+#include "quesail/sql/compiler/script_context.hpp"
 
 #include <algorithm>
 #include <set>
 
-namespace navidog::sql::compiler {
+namespace quesail::sql::compiler {
 namespace {
 
 bool positiveInt32(std::uint64_t value) {
@@ -345,4 +345,4 @@ void validateVoltDb(Compilation &c, QueryId root, const ScriptContext &catalog) 
   }
 }
 
-} // namespace navidog::sql::compiler
+} // namespace quesail::sql::compiler

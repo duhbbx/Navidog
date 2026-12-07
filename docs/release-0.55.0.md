@@ -1,4 +1,4 @@
-# Navidog 0.55.0
+# Quesail 0.55.0
 
 - GitHub update checks honor the server's rate-limit reset and retry headers. The pause survives a restart and is loaded in the background.
 - The manual update dialog shows when checks can resume and links to the GitHub releases page when the API is unavailable.

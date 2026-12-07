@@ -1,7 +1,7 @@
 #include "main_window.hpp"
 #include "database_action_form.hpp"
 #include "navigation_pane.hpp"
-#include "navidog/cql_table_design.hpp"
+#include "quesail/cql_table_design.hpp"
 
 #include <QDialogButtonBox>
 #include <QHeaderView>
@@ -11,10 +11,10 @@
 #include <limits>
 
 namespace {
-namespace ui = navidog::ui;
+namespace ui = quesail::ui;
 namespace appearance = ui::databaseActionForm;
-using Action = navidog::CqlTableAction;
-using Role = navidog::CqlColumnRole;
+using Action = quesail::CqlTableAction;
+using Role = quesail::CqlColumnRole;
 
 class CqlTableDialog final : public ui::Dialog {
 public:
@@ -60,7 +60,7 @@ public:
 };
 }
 
-void MainWindow::cqlTableDialog(const QString& id, const navidog::CatalogNode& node, Action action) {
+void MainWindow::cqlTableDialog(const QString& id, const quesail::CatalogNode& node, Action action) {
     if (service_.busy() || workspaceCloseFlow_) return;
     if (action != Action::Create && hasTableDataDraft(id, node)) {
         showError("表数据还有草稿", "请先提交或放弃此表的数据修改，再编辑表结构。");
@@ -68,7 +68,7 @@ void MainWindow::cqlTableDialog(const QString& id, const navidog::CatalogNode& n
     }
     const auto profile = databaseToolProfile(id, node);
     if (!profile || profile->readOnly || profile->http.enabled ||
-        !navidog::supportsCqlTableAction(profile->driver, node, action)) return;
+        !quesail::supportsCqlTableAction(profile->driver, node, action)) return;
     const bool creating = action == Action::Create, editing = action == Action::EditOptions;
     const bool adding = action == Action::AddColumn, dropping = action == Action::DropColumn;
     const bool renaming = action == Action::RenameKeyColumn;
@@ -204,7 +204,7 @@ void MainWindow::cqlTableDialog(const QString& id, const navidog::CatalogNode& n
     layout->addWidget(buttons);
     connect(close, &QPushButton::clicked, &dialog, &QDialog::reject);
 
-    navidog::CqlTableRequest request;
+    quesail::CqlTableRequest request;
     request.action = action;
     bool ready = !editing && !existing, refresh = false;
     const auto readId = QUuid::createUuid().toString(QUuid::Id128);
@@ -218,19 +218,19 @@ void MainWindow::cqlTableDialog(const QString& id, const navidog::CatalogNode& n
         submit->setEnabled(false);
         if (!ready || dialog.saving) return;
         if (name) request.name = name->text().trimmed();
-        if (comment) request.options = navidog::CqlTableOptions{comment->toPlainText(), ttl->value(), grace->value()};
+        if (comment) request.options = quesail::CqlTableOptions{comment->toPlainText(), ttl->value(), grace->value()};
         if (creating) {
             request.columns.clear();
             for (int row = 0; row < fields.rowCount(); ++row) {
-                request.columns << navidog::CqlColumnDraft{fields.item(row, 0)->text().trimmed(),
+                request.columns << quesail::CqlColumnDraft{fields.item(row, 0)->text().trimmed(),
                     fields.item(row, 1)->text(), Role(fields.item(row, 2)->data(Qt::UserRole).toInt())};
             }
         }
         if (adding) request.columns = {{request.name, type->text(), Role(role->currentData().toInt())}};
-        if (existing) request.selectedColumn = existing->currentData().value<navidog::CatalogNode>();
+        if (existing) request.selectedColumn = existing->currentData().value<quesail::CatalogNode>();
         if (confirmation) request.confirmation = confirmation->text();
         try {
-            preview->setSourceSql(navidog::cqlTableSql(*profile, node, request));
+            preview->setSourceSql(quesail::cqlTableSql(*profile, node, request));
             submit->setEnabled(!dropping || request.selectedColumn.name == request.confirmation);
         } catch (const std::exception& error) {
             preview->setSourceSql({});
@@ -253,8 +253,8 @@ void MainWindow::cqlTableDialog(const QString& id, const navidog::CatalogNode& n
     if (existing) connect(existing, qOverload<int>(&QComboBox::currentIndexChanged), &dialog, rebuild);
     if (confirmation) connect(confirmation, &QLineEdit::textChanged, &dialog, rebuild);
 
-    connect(&service_, &navidog::QueryService::objectDetailsCompleted, &dialog,
-        [&](const QString& key, const navidog::CatalogObjectDetails& result) {
+    connect(&service_, &quesail::QueryService::objectDetailsCompleted, &dialog,
+        [&](const QString& key, const quesail::CatalogObjectDetails& result) {
             if (key != readId || !editing) return;
             const auto oldTtl = result.settings.value("ttl", -1).toInt();
             const auto oldGrace = result.settings.value("gcGraceSeconds", -1).toInt();
@@ -262,7 +262,7 @@ void MainWindow::cqlTableDialog(const QString& id, const navidog::CatalogNode& n
                 report(result.error.isEmpty() ? QString("未能读取当前表属性。") : result.error, true);
                 return;
             }
-            request.previousOptions = navidog::CqlTableOptions{result.settings.value("comment").toString(), oldTtl, oldGrace};
+            request.previousOptions = quesail::CqlTableOptions{result.settings.value("comment").toString(), oldTtl, oldGrace};
             ttl->setValue(oldTtl);
             grace->setValue(oldGrace);
             comment->setPlainText(request.previousOptions->comment);
@@ -271,8 +271,8 @@ void MainWindow::cqlTableDialog(const QString& id, const navidog::CatalogNode& n
             report({});
             rebuild();
         });
-    connect(&service_, &navidog::QueryService::catalogCompleted, &dialog,
-        [&](const QString& key, const navidog::CatalogResult& result) {
+    connect(&service_, &quesail::QueryService::catalogCompleted, &dialog,
+        [&](const QString& key, const quesail::CatalogResult& result) {
             if (key != readId || !existing) return;
             if (result.cancelled || !result.error.isEmpty() || result.truncated) {
                 report(result.error.isEmpty() ? QString("未能完整读取字段。") : result.error, true);
@@ -306,8 +306,8 @@ void MainWindow::cqlTableDialog(const QString& id, const navidog::CatalogNode& n
         report("正在执行 CQL…");
         refreshWorkspaceActivity();
     });
-    connect(&service_, &navidog::QueryService::objectChangeCompleted, &dialog,
-        [&](const QString& key, const navidog::CatalogObjectChangeResult& result) {
+    connect(&service_, &quesail::QueryService::objectChangeCompleted, &dialog,
+        [&](const QString& key, const quesail::CatalogObjectChangeResult& result) {
             if (key != writeId) return;
             dialog.saving = false;
             refreshWorkspaceActivity();

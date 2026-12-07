@@ -2,7 +2,7 @@
 #include "workspace_pane.hpp"
 #include "workspace_tabs.hpp"
 #include "query_pane.hpp"
-#include "navidog/local_store.hpp"
+#include "quesail/local_store.hpp"
 
 #include <QDir>
 #include <QFile>
@@ -26,11 +26,11 @@ QByteArray decodeState(const QJsonObject &data, const char *key, int limit) {
 } // namespace
 
 WorkspaceSessionStore::WorkspaceSessionStore(const QString &dataDirectory)
-    : path_(navidog::localStorePath(dataDirectory)),
+    : path_(quesail::localStorePath(dataDirectory)),
       legacyPath_(QDir(dataDirectory).filePath("session.json")) {}
 
 std::optional<WorkspaceSession> WorkspaceSessionStore::load() const {
-    const auto bytes = navidog::localDocument(path_, sessionKey, legacyPath_);
+    const auto bytes = quesail::localDocument(path_, sessionKey, legacyPath_);
     if (!bytes)
         return {};
     const auto data = QJsonDocument::fromJson(*bytes).object();
@@ -57,7 +57,7 @@ void WorkspaceSessionStore::save(const QMainWindow &window, const QTabWidget &ta
     QHash<QString, QString> newDrafts;
     QSet<QString> retained;
     int active = 0;
-    const auto* workspaceTabs = qobject_cast<const navidog::ui::WorkspaceTabs*>(&tabs);
+    const auto* workspaceTabs = qobject_cast<const quesail::ui::WorkspaceTabs*>(&tabs);
     for (int i = 0; i < tabs.count(); ++i) {
         const auto *pane = dynamic_cast<const WorkspacePane *>(tabs.widget(i));
         if (!pane)
@@ -99,11 +99,11 @@ void WorkspaceSessionStore::save(const QMainWindow &window, const QTabWidget &ta
             for (auto draft = newDrafts.cbegin(); draft != newDrafts.cend(); ++draft) {
                 if (!QDir().mkpath(QFileInfo(draft.key()).absolutePath()))
                     throw std::runtime_error("无法创建 SQL 草稿目录");
-                navidog::writeScriptDocument({}, draft.key(), draft.value(), false,
-                                             navidog::editableScriptBytes * 2);
+                quesail::writeScriptDocument({}, draft.key(), draft.value(), false,
+                                             quesail::editableScriptBytes * 2);
                 created.append(draft.key());
             }
-            navidog::LocalStore store(path_);
+            quesail::LocalStore store(path_);
             store.putDocument(sessionKey, QJsonDocument(document).toJson(QJsonDocument::Compact));
             if (previous && previous->tabs)
                 for (const auto &tab : *previous->tabs) {

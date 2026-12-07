@@ -4,7 +4,7 @@
 #include <charconv>
 #include <unordered_set>
 
-namespace navidog::sql::compiler {
+namespace quesail::sql::compiler {
 bool GreenplumFamilyParser::customAliasBoundary() const {
   return at("DISTRIBUTED") && (at("BY", 1) || at("RANDOMLY", 1) || at("REPLICATED", 1));
 }
@@ -276,4 +276,4 @@ void validateGreenplumTable(Compilation &c, const ModelStatement &query) {
   for (const auto &column : ddl.definitions)
     for (const auto &constraint : column.constraints) checkConstraint(constraint);
 }
-} // namespace navidog::sql::compiler
+} // namespace quesail::sql::compiler

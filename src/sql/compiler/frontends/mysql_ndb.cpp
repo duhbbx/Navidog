@@ -6,7 +6,7 @@
 #include <charconv>
 #include <limits>
 
-namespace navidog::sql::compiler {
+namespace quesail::sql::compiler {
 std::uint64_t MySqlNdbParser::storageParameter(bool size) {
   if (current().kind != TokenKind::Number && current().kind != TokenKind::Word)
     fail("expected an unsigned NDB storage parameter");
@@ -184,4 +184,4 @@ void MySqlNdbParser::finishDialectStatement(Statement &statement) {
   for (auto &action : ddl.actions)
     if (action.column) readColumn(*action.column);
 }
-} // namespace navidog::sql::compiler
+} // namespace quesail::sql::compiler

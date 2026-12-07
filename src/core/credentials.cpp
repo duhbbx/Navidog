@@ -1,5 +1,5 @@
-#include "navidog/credentials.hpp"
-#include "navidog/secret_store.hpp"
+#include "quesail/credentials.hpp"
+#include "quesail/secret_store.hpp"
 #include <QProcess>
 #include <QStandardPaths>
 #include <QJsonDocument>
@@ -7,7 +7,7 @@
 #include <QFileInfo>
 #include <QRegularExpression>
 #include <stdexcept>
-namespace navidog {
+namespace quesail {
 namespace {
 [[noreturn]] void fail(const QString& message) { throw std::runtime_error(message.toUtf8().constData()); }
 QByteArray docker(const QStringList& arguments) {

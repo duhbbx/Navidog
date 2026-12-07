@@ -1,6 +1,6 @@
 #include "frontends.hpp"
 
-namespace navidog::sql::compiler {
+namespace quesail::sql::compiler {
 void TimescaleDbParser::materializedViewOptions(DdlSyntax &ddl) {
   if (!at("WITH") || !at("(", 1)) return;
   auto options = std::make_shared<TimescaleContinuousAggregate>();
@@ -49,4 +49,4 @@ void TimescaleDbParser::materializedViewOptions(DdlSyntax &ddl) {
   options->origin.end = previous().range.end;
   ddl.timescaleContinuousAggregate = std::move(options);
 }
-} // namespace navidog::sql::compiler
+} // namespace quesail::sql::compiler

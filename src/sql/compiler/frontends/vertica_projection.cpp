@@ -3,7 +3,7 @@
 #include <array>
 #include <charconv>
 
-namespace navidog::sql::compiler {
+namespace quesail::sql::compiler {
 namespace {
 std::optional<std::int64_t> integerLiteral(const ModelStatement &query, const ModelExpression &expression) {
   const auto &value = expression.kind == ExprKind::Unary && expression.operands.size() == 1
@@ -250,4 +250,4 @@ void validateVerticaProjectionSemantics(Compilation &c) {
                "Vertica projection partition range upper bound precedes the lower bound");
   }
 }
-} // namespace navidog::sql::compiler
+} // namespace quesail::sql::compiler

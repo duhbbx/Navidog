@@ -1,8 +1,8 @@
 #pragma once
 
-#include "navidog/database_types.hpp"
+#include "quesail/database_types.hpp"
 
-namespace navidog {
+namespace quesail {
 
 // PostgreSQL-derived servers expose the same catalog relationships under
 // different schemas and prefixes. The names passed here are SQL constants.

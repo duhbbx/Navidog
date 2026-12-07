@@ -1,8 +1,8 @@
 #pragma once
-#include "navidog/sql/compiler/compiler.hpp"
+#include "quesail/sql/compiler/compiler.hpp"
 #include <map>
 
-namespace navidog::sql::compiler {
+namespace quesail::sql::compiler {
 bool mysqlNdbEngine(std::string_view name);
 std::pair<std::shared_ptr<const MySqlNdbTableOptions>, const char *> readMySqlNdbTableOptions(
     const std::optional<std::string> &, SourceRange, bool deprecatedPartitioning);
@@ -28,4 +28,4 @@ private:
   std::map<std::string, State, std::less<>> objects_;
 };
 
-} // namespace navidog::sql::compiler
+} // namespace quesail::sql::compiler

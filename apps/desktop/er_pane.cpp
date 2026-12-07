@@ -1,4 +1,4 @@
-#include "navidog/operation_timing.hpp"
+#include "quesail/operation_timing.hpp"
 #include "er_pane.hpp"
 #include <QTreeWidget>
 #include "components.hpp"
@@ -6,7 +6,7 @@
 #include "report_export.hpp"
 #include "task_center.hpp"
 #include "table_pane.hpp"
-#include "navidog/source_design.hpp"
+#include "quesail/source_design.hpp"
 #include <QAbstractListModel>
 #include <QApplication>
 #include <QClipboard>
@@ -34,9 +34,9 @@
 #include <stdexcept>
 #include <type_traits>
 
-namespace m = navidog::er;
-namespace ui = navidog::ui;
-using K = navidog::DatabaseKind;
+namespace m = quesail::er;
+namespace ui = quesail::ui;
+using K = quesail::DatabaseKind;
 
 class ErTableList final : public QAbstractListModel {
 public:
@@ -99,30 +99,30 @@ private:
 };
 
 namespace {
-QString ns(const navidog::CatalogNode& node,K kind) {
-    return navidog::isMySqlFamily(kind) ? node.database : node.schema;
+QString ns(const quesail::CatalogNode& node,K kind) {
+    return quesail::isMySqlFamily(kind) ? node.database : node.schema;
 }
-navidog::ConnectionProfile modelProfile(const m::Project& p) {
-    navidog::ConnectionProfile profile;
+quesail::ConnectionProfile modelProfile(const m::Project& p) {
+    quesail::ConnectionProfile profile;
     profile.driver = p.driver;
     profile.version = p.version;
     profile.database = p.database;
     profile.name = databaseKindName(p.driver);
     return profile;
 }
-QStringList fieldsOf(const navidog::TableDefinition& table) {
+QStringList fieldsOf(const quesail::TableDefinition& table) {
     QStringList fields;
     for (const auto& col : table.columns) fields << col.name;
     return fields;
 }
-QStringList primaryOf(const navidog::TableDefinition& table) {
+QStringList primaryOf(const quesail::TableDefinition& table) {
     QMap<int,QString> fields;
     for (const auto& col : table.columns) if (col.primaryKey) fields[col.primaryKey] = col.name;
     return fields.values();
 }
 void sqlDialect(SqlEditor& editor,K kind) {
-    using D = navidog::sql::compiler::Dialect;
-    const auto dialect = navidog::sql::compiler::parseDialect(navidog::databaseKindKey(kind).toStdString());
+    using D = quesail::sql::compiler::Dialect;
+    const auto dialect = quesail::sql::compiler::parseDialect(quesail::databaseKindKey(kind).toStdString());
     editor.setHighlightDialect(dialect.value_or(D::SQLite));
 }
 }
@@ -130,7 +130,7 @@ void sqlDialect(SqlEditor& editor,K kind) {
 ErPane::ErPane(const QString& draftDirectory,QWidget* parent)
     : WorkspacePane(parent), draftDirectory_(draftDirectory), draftId_(QUuid::createUuid().toString(QUuid::Id128)) {
     setObjectName("erWorkspace");
-    kind = navidog::WorkspaceTabKind::ErModel;
+    kind = quesail::WorkspaceTabKind::ErModel;
     auto* layout = new QVBoxLayout(this);
     layout->setContentsMargins(0,0,0,0);
     layout->setSpacing(0);
@@ -145,20 +145,20 @@ ErPane::ErPane(const QString& draftDirectory,QWidget* parent)
         connect(control,&QToolButton::clicked,this,slot);
         return control;
     };
-    button("逆向导入","erReverse", navidog::ui::QuickActionIcon::Open,[this] { if (reverseRequested) reverseRequested(); });
-    button("比对数据库","erCompare", navidog::ui::QuickActionIcon::Compare,[this] { if (!busy() && compareRequested) compareRequested(); });
-    button("新建表","erNewTable", navidog::ui::QuickActionIcon::NewTable,[this] { editTable(-1,false); });
-    button("新建视图","erNewView", navidog::ui::QuickActionIcon::Views,[this] { editTable(-1,true); });
-    edit_ = button("编辑","erEdit", navidog::ui::QuickActionIcon::EditTable,[this] { if (selected_ >= 0) editTable(selected_,project_.entities[selected_].table.node.kind=="view"); });
-    link_ = button("新建关系","erNewRelation", navidog::ui::QuickActionIcon::Link,[this] { addRelation(); });
-    remove_ = button("移除","erRemove", navidog::ui::QuickActionIcon::Remove,[this] { removeSelected(); });
+    button("逆向导入","erReverse", quesail::ui::QuickActionIcon::Open,[this] { if (reverseRequested) reverseRequested(); });
+    button("比对数据库","erCompare", quesail::ui::QuickActionIcon::Compare,[this] { if (!busy() && compareRequested) compareRequested(); });
+    button("新建表","erNewTable", quesail::ui::QuickActionIcon::NewTable,[this] { editTable(-1,false); });
+    button("新建视图","erNewView", quesail::ui::QuickActionIcon::Views,[this] { editTable(-1,true); });
+    edit_ = button("编辑","erEdit", quesail::ui::QuickActionIcon::EditTable,[this] { if (selected_ >= 0) editTable(selected_,project_.entities[selected_].table.node.kind=="view"); });
+    link_ = button("新建关系","erNewRelation", quesail::ui::QuickActionIcon::Link,[this] { addRelation(); });
+    remove_ = button("移除","erRemove", quesail::ui::QuickActionIcon::Remove,[this] { removeSelected(); });
     row->addStretch();
-    save_ = button("保存模型","erSave", navidog::ui::QuickActionIcon::Save,[this] { saveFile(); });
-    ddl_ = button("生成 SQL","erDDL", navidog::ui::QuickActionIcon::Query,[this] { showDDL(); });
+    save_ = button("保存模型","erSave", quesail::ui::QuickActionIcon::Save,[this] { saveFile(); });
+    ddl_ = button("生成 SQL","erDDL", quesail::ui::QuickActionIcon::Query,[this] { showDDL(); });
     ddl_->setProperty("primary",true);
     ui::setButtonIcon(ddl_, ui::QuickActionIcon::Query, Qt::white);
-    export_ = button("导出","erExport", navidog::ui::QuickActionIcon::Export,[this] { exportDocuments(); });
-    stop_ = button("停止","erStop", navidog::ui::QuickActionIcon::Stop,[this] { if (cancellation_) cancellation_->store(true); });
+    export_ = button("导出","erExport", quesail::ui::QuickActionIcon::Export,[this] { exportDocuments(); });
+    stop_ = button("停止","erStop", quesail::ui::QuickActionIcon::Stop,[this] { if (cancellation_) cancellation_->store(true); });
     layout->addWidget(toolbar);
 
     auto* split = new QSplitter(Qt::Horizontal);
@@ -302,7 +302,7 @@ ErPane::~ErPane() { if (cancellation_) cancellation_->store(true); }
 template<class Work,class Done>
 void ErPane::start(const QString& label,Work work,Done done) {
     if (busy()) return;
-    cancellation_ = navidog::cancellation();
+    cancellation_ = quesail::cancellation();
     auto cancel = cancellation_;
     status_->setText(label);
     updateActions();
@@ -311,7 +311,7 @@ void ErPane::start(const QString& label,Work work,Done done) {
         QMetaObject::invokeMethod(qApp,[guard,text] { if (guard && guard->busy()) guard->status_->setText(text); },Qt::QueuedConnection);
     };
     auto* thread = QThread::create([guard,cancel,progress,work=std::move(work),done=std::move(done)]() mutable {
-        using Result = std::invoke_result_t<Work,const navidog::Cancellation&,const Progress&>;
+        using Result = std::invoke_result_t<Work,const quesail::Cancellation&,const Progress&>;
         std::optional<Result> result;
         QString error;
         try { result = work(cancel,progress); }
@@ -349,7 +349,7 @@ void ErPane::rebuild(bool fit) {
 }
 
 ErPane::PreparedDiagram ErPane::prepareDiagram(const m::Project& project) {
-    const navidog::OperationTimer timing(navidog::TimedOperation::ErLayout);
+    const quesail::OperationTimer timing(quesail::TimedOperation::ErLayout);
     PreparedDiagram diagram;
     diagram.graph = m::makeGraph(project);
     diagram.scene = m::arrange(project,diagram.graph);
@@ -358,7 +358,7 @@ ErPane::PreparedDiagram ErPane::prepareDiagram(const m::Project& project) {
 }
 
 void ErPane::showDiagram(PreparedDiagram diagram,bool fit,bool keepCardState) {
-    const navidog::OperationTimer timing(navidog::TimedOperation::ErDisplay);
+    const quesail::OperationTimer timing(quesail::TimedOperation::ErDisplay);
     graph_ = std::move(diagram.graph);
     auto& scene = diagram.scene;
     tableList_->setSource(project_,graph_);
@@ -379,7 +379,7 @@ void ErPane::showDiagram(PreparedDiagram diagram,bool fit,bool keepCardState) {
     refreshList();
     select(selected_,false,false);
     status_->setText(QString("%1  ·  %2 个对象  ·  %3 条关系  ·  %4 个分组")
-        .arg(navidog::databaseKindName(project_.driver)).arg(graph_.active.size())
+        .arg(quesail::databaseKindName(project_.driver)).arg(graph_.active.size())
         .arg(graph_.edges.size()).arg(canvas_->arrangement().groups.size()));
 }
 
@@ -447,7 +447,7 @@ void ErPane::showError(const QString& title,const QString& message) {
 
 bool ErPane::editTable(int index,bool view) {
     if (busy() || !hasProject_) return false;
-    navidog::TableDefinition table;
+    quesail::TableDefinition table;
     const bool existing = index >= 0;
     if (existing) table = project_.entities[index].table;
     else {
@@ -457,7 +457,7 @@ bool ErPane::editTable(int index,bool view) {
         table.node.name = table.node.object = view ? "new_view" : "new_table";
         table.detailsLoaded = true;
         if (!view) {
-            navidog::TableColumn key;
+            quesail::TableColumn key;
             key.name = "id";
             key.type = project_.driver == K::Oracle ? "NUMBER" : "INTEGER";
             key.primaryKey = 1;
@@ -473,7 +473,7 @@ bool ErPane::editTable(int index,bool view) {
     auto* schema = new ui::TextInput;
     schema->setText(ns(table.node,project_.driver));
     schema->setReadOnly(existing && bool(project_.entities[index].baseline));
-    form->addRow(navidog::isMySqlFamily(project_.driver)?"数据库":"Schema",schema);
+    form->addRow(quesail::isMySqlFamily(project_.driver)?"数据库":"Schema",schema);
     auto* custom = new ui::TextInput;
     if (existing) custom->setText(project_.entities[index].group);
     custom->setPlaceholderText("仅在自定义分组模式使用");
@@ -532,7 +532,7 @@ bool ErPane::editTable(int index,bool view) {
         }
         if (viewName) table.node.object = viewName->text().trimmed();
         table.node.name = table.node.object;
-        if (navidog::isMySqlFamily(project_.driver)) table.node.database = schema->text().trimmed();
+        if (quesail::isMySqlFamily(project_.driver)) table.node.database = schema->text().trimmed();
         else table.node.schema = schema->text().trimmed();
         if (project_.driver == K::SQLite && table.node.schema.isEmpty()) table.node.schema = "main";
         if (query && (!existing || query->toPlainText().trimmed() != previousViewBody))
@@ -550,7 +550,7 @@ bool ErPane::editTable(int index,bool view) {
             project_.entities[index].group = custom->text().trimmed();
             dialog.accept();
         } catch (const std::exception& e) {
-            navidog::ui::MessageDialog::warning(&dialog,"不能保存模型对象",QString::fromUtf8(e.what()));
+            quesail::ui::MessageDialog::warning(&dialog,"不能保存模型对象",QString::fromUtf8(e.what()));
         }
     });
     if (dialog.exec() != QDialog::Accepted) return false;
@@ -586,7 +586,7 @@ void ErPane::addRelation() {
     form->addRow("源表",new QLabel(m::displayName(first.node,project_.driver)));
     form->addRow("源列",from);
     from->setPlaceholderText("按顺序用逗号分隔");
-    if (first.columns.size()==1) from->setText(navidog::formatIdentifierList(fieldsOf(first),project_.driver));
+    if (first.columns.size()==1) from->setText(quesail::formatIdentifierList(fieldsOf(first),project_.driver));
     form->addRow("查找目标表",filter);
     form->addRow("目标表",target);
     form->addRow("目标列",to);
@@ -613,8 +613,8 @@ void ErPane::addRelation() {
         if (!target->currentData().isValid()) { to->clear(); return; }
         const auto& table = project_.entities[target->currentData().toInt()].table;
         const auto fields = primaryOf(table);
-        to->setText(navidog::formatIdentifierList(fields,project_.driver));
-        to->setToolTip(navidog::formatIdentifierList(fieldsOf(table),project_.driver));
+        to->setText(quesail::formatIdentifierList(fields,project_.driver));
+        to->setToolTip(quesail::formatIdentifierList(fieldsOf(table),project_.driver));
     };
     connect(target,QOverload<int>::of(&QComboBox::currentIndexChanged),&dialog,targetChanged);
     QTimer throttle(&dialog);
@@ -626,21 +626,21 @@ void ErPane::addRelation() {
     targetChanged();
     connect(relation,QOverload<int>::of(&QComboBox::currentIndexChanged),&dialog,[&](int mode) {
         if (mode == 2) {
-            from->setText(navidog::formatIdentifierList(primaryOf(first),project_.driver));
+            from->setText(quesail::formatIdentifierList(primaryOf(first),project_.driver));
             name->setText(first.node.object+"_link");
         }
     });
-    from->setToolTip(navidog::formatIdentifierList(fieldsOf(first),project_.driver));
+    from->setToolTip(quesail::formatIdentifierList(fieldsOf(first),project_.driver));
     connect(buttons,&QDialogButtonBox::rejected,&dialog,&QDialog::reject);
     connect(buttons,&QDialogButtonBox::accepted,&dialog,[&] {
         try {
             if (!target->currentData().isValid()) throw std::runtime_error("请选择目标表");
             const auto& destination = project_.entities[target->currentData().toInt()].table;
-            navidog::TableObject fk;
-            fk.kind = navidog::TableObjectKind::ForeignKey;
+            quesail::TableObject fk;
+            fk.kind = quesail::TableObjectKind::ForeignKey;
             fk.name = name->text().trimmed();
-            fk.columns = navidog::parseIdentifierList(from->text());
-            fk.referenceColumns = navidog::parseIdentifierList(to->text());
+            fk.columns = quesail::parseIdentifierList(from->text());
+            fk.referenceColumns = quesail::parseIdentifierList(to->text());
             fk.referenceTable = destination.node.object;
             fk.referenceSchema = ns(destination.node,project_.driver);
             fk.onDelete = onDelete->currentText();
@@ -656,7 +656,7 @@ void ErPane::addRelation() {
             if (!contains(first,fk.columns) || !contains(destination,fk.referenceColumns))
                 throw std::runtime_error("关系引用了不存在的字段");
             if (mode == 2) {
-                navidog::TableDefinition junction;
+                quesail::TableDefinition junction;
                 junction.node = first.node;
                 junction.node.object = junction.node.name = fk.name;
                 junction.detailsLoaded = true;
@@ -673,7 +673,7 @@ void ErPane::addRelation() {
                     cross.referenceSchema = ns(table.node,project_.driver);
                     for (const auto& key : referenced) {
                         const auto original = std::find_if(table.columns.cbegin(),table.columns.cend(),[&](const auto& c){ return c.name==key; });
-                        navidog::TableColumn col;
+                        quesail::TableColumn col;
                         col.name = side+"_"+QString::number(cross.columns.size()+1);
                         col.type = original->type;
                         col.collation = original->collation;
@@ -693,7 +693,7 @@ void ErPane::addRelation() {
             auto copy = first;
             copy.objects << fk;
             if (mode == 1 && primaryOf(copy) != fk.columns) {
-                navidog::TableObject index;
+                quesail::TableObject index;
                 index.name = "uq_"+fk.name;
                 index.columns = fk.columns;
                 index.unique = true;
@@ -704,7 +704,7 @@ void ErPane::addRelation() {
             m::replaceEntity(project_,source,std::move(copy));
             dialog.accept();
         } catch (const std::exception& e) {
-            navidog::ui::MessageDialog::warning(&dialog,"不能建立关系",QString::fromUtf8(e.what()));
+            quesail::ui::MessageDialog::warning(&dialog,"不能建立关系",QString::fromUtf8(e.what()));
         }
     });
     if (dialog.exec() == QDialog::Accepted) { changed(); rebuild(); select(source,true,true); }
@@ -734,7 +734,7 @@ void ErPane::removeSelected() {
             return;
         }
     }
-    if (navidog::ui::MessageDialog::question(this,"从模型移除",QString("移除 %1？导入对象会在差异 SQL 中生成 DROP。").arg(table.node.object),
+    if (quesail::ui::MessageDialog::question(this,"从模型移除",QString("移除 %1？导入对象会在差异 SQL 中生成 DROP。").arg(table.node.object),
                                QMessageBox::Yes|QMessageBox::Cancel,QMessageBox::Cancel) != QMessageBox::Yes)
         return;
     project_.entities[index].removed = true;
@@ -814,7 +814,7 @@ void ErPane::showDDL() {
         QSaveFile file(path);
         const auto bytes = outputSql().toUtf8();
         if (!file.open(QIODevice::WriteOnly) || file.write(bytes) != bytes.size() || !file.commit())
-            navidog::ui::MessageDialog::warning(&dialog,"SQL 保存失败",file.errorString());
+            quesail::ui::MessageDialog::warning(&dialog,"SQL 保存失败",file.errorString());
     });
     connect(open,&QToolButton::clicked,&dialog,[&] {
         if (openSqlRequested && openSqlRequested(outputSql())) dialog.accept();
@@ -829,8 +829,8 @@ void ErPane::showDDL() {
     dialog.exec();
 }
 
-navidog::ui::ExportContext ErPane::modelExportContext() const {
-    navidog::ConnectionProfile profile;
+quesail::ui::ExportContext ErPane::modelExportContext() const {
+    quesail::ConnectionProfile profile;
     profile.name = connectionName ? connectionName(project_.profileId) : QString{};
     profile.driver = project_.driver;
     profile.database = project_.database;
@@ -851,13 +851,13 @@ void ErPane::exportDocuments() {
     if (auto* tasks = ui::backgroundTasksFor(this)) {
         QString rejection;
         const auto id = tasks->submit({"导出 ER 图与文档", project_.title + " / " + destination, {}, {}},
-            [value = project_, destination, formats, context = modelExportContext()](const navidog::TaskContext& task) {
-                const navidog::OperationTimer timing(navidog::TimedOperation::ErExport);
-                task.report({0, 0, navidog::TaskUnit::Items, "准备文档和分组图片"});
+            [value = project_, destination, formats, context = modelExportContext()](const quesail::TaskContext& task) {
+                const quesail::OperationTimer timing(quesail::TimedOperation::ErExport);
+                task.report({0, 0, quesail::TaskUnit::Items, "准备文档和分组图片"});
                 const auto path = ui::er::exportReport(value, destination, formats, task.cancel, [&](int done, int total) {
-                    task.report({done, total, navidog::TaskUnit::Items, "正在导出文档与图片"});
+                    task.report({done, total, quesail::TaskUnit::Items, "正在导出文档与图片"});
                 }, context);
-                navidog::TaskResult result;
+                quesail::TaskResult result;
                 result.detail = "ER 图与文档已导出";
                 const QDir folder(path);
                 for (const auto& file : folder.entryList({"*.pdf", "*.docx", "*.md"}, QDir::Files))
@@ -869,17 +869,17 @@ void ErPane::exportDocuments() {
         return;
     }
     start("正在生成分组 ER 图和说明…",[value=project_,destination,formats,context=modelExportContext()](const auto& cancel,const Progress& report) {
-        const navidog::OperationTimer timing(navidog::TimedOperation::ErExport);
+        const quesail::OperationTimer timing(quesail::TimedOperation::ErExport);
         return ui::er::exportReport(value,destination,formats,cancel,[&](int done,int total) {
             if (done == total || done%5 == 0) report(QString("正在导出文档（%1 / %2）").arg(done).arg(total));
         },context);
     },[this](QString path){status_->setText("已导出到 "+path);});
 }
 
-void ErPane::importFrom(navidog::ConnectionProfile profile,m::ImportOptions settings) {
+void ErPane::importFrom(quesail::ConnectionProfile profile,m::ImportOptions settings) {
     start("正在读取数据库目录…",[profile=std::move(profile),settings=std::move(settings)](const auto& cancel,const Progress& report) {
-        const navidog::OperationTimer timing(navidog::TimedOperation::ErImport);
-        auto db = navidog::connectDatabase(profile);
+        const quesail::OperationTimer timing(quesail::TimedOperation::ErImport);
+        auto db = quesail::connectDatabase(profile);
         auto imported = m::reverse(*db,profile,settings,cancel,[&](int count) {
             if (count == 1 || count%256==0) report(QString("已读取 %1 个表和视图").arg(count));
         });
@@ -897,25 +897,25 @@ void ErPane::importFrom(navidog::ConnectionProfile profile,m::ImportOptions sett
     });
 }
 
-void ErPane::loadDetails(int index,navidog::ConnectionProfile profile) {
+void ErPane::loadDetails(int index,quesail::ConnectionProfile profile) {
     if (busy() || index < 0 || index >= project_.entities.size()) return;
     const auto entity = std::as_const(project_.entities)[index];
     if (!entity.baseline) return;
     if (m::nameKey(entity.table.node,project_.driver) != m::nameKey(entity.baseline->node,project_.driver) ||
-        !navidog::sameTableStructure(entity.table,*entity.baseline)) {
+        !quesail::sameTableStructure(entity.table,*entity.baseline)) {
         showError("对象已有本地修改","读取服务器完整结构会覆盖此对象的草稿。可在另一个 ER 工作区导入完整结构，或先保存模型。");
         return;
     }
     start("正在读取完整对象结构…",[profile=std::move(profile),node=entity.baseline->node](const auto& cancel,const Progress&) {
-        auto db = navidog::connectDatabase(profile);
+        auto db = quesail::connectDatabase(profile);
         if (node.kind=="view") {
-            auto source = navidog::readSourceDefinition(*db,profile,node,cancel);
-            auto t = navidog::readTableDefinition(*db,profile,node,cancel,false);
+            auto source = quesail::readSourceDefinition(*db,profile,node,cancel);
+            auto t = quesail::readTableDefinition(*db,profile,node,cancel,false);
             t.rawSql = source.sql;
             return t;
         }
-        return navidog::readTableDefinition(*db,profile,node,cancel);
-    },[this,id=entity.id](navidog::TableDefinition table) {
+        return quesail::readTableDefinition(*db,profile,node,cancel);
+    },[this,id=entity.id](quesail::TableDefinition table) {
         const int index = graph_.byId.value(id,-1);
         if (index < 0) return;
         project_.entities[index].table = table;
@@ -970,7 +970,7 @@ bool ErPane::saveFile(bool choosePath) {
     if (busy() || !hasProject_) return false;
     QString path = filePath_;
     if (path.isEmpty() || choosePath) {
-        path = ui::chooseExportFile(this,"保存 ER 模型",modelExportContext(),"ER模型","Navidog ER (*.naver.json)");
+        path = ui::chooseExportFile(this,"保存 ER 模型",modelExportContext(),"ER模型","Quesail ER (*.naver.json)");
         if (path.isEmpty()) return false;
         if (!path.endsWith(".json",Qt::CaseInsensitive)) path += ".naver.json";
     }
@@ -995,7 +995,7 @@ bool ErPane::prepareClose() {
         return false;
     }
     if (dirty_) {
-        const auto choice = navidog::ui::MessageDialog::question(this,"保存 ER 模型","关闭前是否保存模型修改？",
+        const auto choice = quesail::ui::MessageDialog::question(this,"保存 ER 模型","关闭前是否保存模型修改？",
                     QMessageBox::Save|QMessageBox::Discard|QMessageBox::Cancel,QMessageBox::Cancel);
         if (choice == QMessageBox::Cancel || (choice == QMessageBox::Save && !saveFile())) return false;
     }
@@ -1004,20 +1004,20 @@ bool ErPane::prepareClose() {
 
 void ErPane::forgetDraft() { QFile::remove(draftPath()); }
 
-void ErPane::compareWith(navidog::ConnectionProfile profile,m::ImportOptions options) {
+void ErPane::compareWith(quesail::ConnectionProfile profile,m::ImportOptions options) {
     if(busy()) return;
     auto model=project_;
     const auto scope=profile.name+" · "+profile.database+" · "+options.schema;
     profile.advanced.initialSql.clear();
-    if(profile.driver==navidog::DatabaseKind::SQLite) profile.readOnly=true;
+    if(profile.driver==quesail::DatabaseKind::SQLite) profile.readOnly=true;
     start("正在读取目标结构并比对…",[model=std::move(model),profile=std::move(profile),options=std::move(options)](const auto& cancel,const Progress& report) {
-        auto db=navidog::connectDatabase(profile);
+        auto db=quesail::connectDatabase(profile);
         auto target=m::reverse(*db,profile,options,cancel);
         int count=0;
         for(auto& entity:target.project.entities) {
             if(cancel->load()) throw std::runtime_error("结构比对已停止");
             report(QString("正在读取完整结构（%1 / %2）").arg(++count).arg(target.project.entities.size()));
-            if(entity.table.node.kind=="table") entity.table=navidog::readTableDefinition(*db,profile,entity.table.node,cancel);
+            if(entity.table.node.kind=="table") entity.table=quesail::readTableDefinition(*db,profile,entity.table.node,cancel);
         }
         if(std::any_of(model.entities.cbegin(),model.entities.cend(),[](const auto& e){return !e.removed && e.baseline && !e.table.detailsLoaded;}))
             target.notices << "模型包含尚未读取完整结构的对象，差异可能包含模型中未读取的信息。";

@@ -1,5 +1,5 @@
-#include "navidog/database.hpp"
-#include "navidog/document_commands.hpp"
+#include "quesail/database.hpp"
+#include "quesail/document_commands.hpp"
 #include "collector.hpp"
 #include <mongoc/mongoc.h>
 #include <QFile>
@@ -7,7 +7,7 @@
 #include <QJsonDocument>
 #include <QRegularExpression>
 
-namespace navidog {
+namespace quesail {
 namespace {
 using Client = std::unique_ptr<mongoc_client_t, decltype(&mongoc_client_destroy)>;
 using Cursor = std::unique_ptr<mongoc_cursor_t, decltype(&mongoc_cursor_destroy)>;
@@ -73,7 +73,7 @@ class MongoDatabase final : public Database {
             mongoc_uri_set_option_as_bool(uri.get(), MONGOC_URI_RETRYWRITES, false);
         Client client(mongoc_client_new_from_uri(uri.get()), &mongoc_client_destroy);
         if (!client) native::fail("无法初始化 MongoDB 客户端");
-        mongoc_client_set_appname(client.get(), "Navidog");
+        mongoc_client_set_appname(client.get(), "Quesail");
         if (p.tls && !p.ssl.caFile.isEmpty()) {
             auto opts = *mongoc_ssl_opt_get_default();
             const auto ca = QFile::encodeName(p.ssl.caFile);

@@ -92,7 +92,7 @@ func perform(c command) result {
 		}
 	}
 	client, err := azservicebus.NewClient(c.Host, tokenCredential{c.Token}, &azservicebus.ClientOptions{
-		TLSConfig: config, ApplicationID: "Navidog", RetryOptions: azservicebus.RetryOptions{MaxRetries: -1},
+		TLSConfig: config, ApplicationID: "Quesail", RetryOptions: azservicebus.RetryOptions{MaxRetries: -1},
 	})
 	if err != nil {
 		return result{Error: "failed to initialize Azure Service Bus client"}

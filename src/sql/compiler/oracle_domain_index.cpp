@@ -1,7 +1,7 @@
 #include "parser.hpp"
 #include <charconv>
 
-namespace navidog::sql::compiler {
+namespace quesail::sql::compiler {
 void Parser::oracleDomainIndex(DdlSyntax &ddl) {
   using Index = BasicOracleDomainIndex<NamePart, QualifiedName>;
   auto index = std::make_shared<Index>();
@@ -95,4 +95,4 @@ void Parser::oracleDomainIndex(DdlSyntax &ddl) {
   index->origin.end = previous().range.end;
   ddl.oracleDomainIndex = std::move(index);
 }
-} // namespace navidog::sql::compiler
+} // namespace quesail::sql::compiler

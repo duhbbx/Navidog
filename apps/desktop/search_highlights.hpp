@@ -6,7 +6,7 @@
 #include <QTextLayout>
 #include <QVariant>
 
-namespace navidog::ui {
+namespace quesail::ui {
 
 inline constexpr int searchHighlightRole = Qt::UserRole + 1;
 
@@ -58,4 +58,4 @@ inline bool paintSearchHighlights(QPainter *painter, const QStyle &style,
     return true;
 }
 
-} // namespace navidog::ui
+} // namespace quesail::ui

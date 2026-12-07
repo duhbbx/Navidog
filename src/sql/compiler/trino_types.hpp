@@ -1,12 +1,12 @@
 #pragma once
 
-#include "navidog/sql/compiler/types.hpp"
+#include "quesail/sql/compiler/types.hpp"
 #include <algorithm>
 #include <charconv>
 #include <limits>
 #include <string_view>
 
-namespace navidog::sql::compiler {
+namespace quesail::sql::compiler {
 
 inline SqlType trinoIntegerLiteralType(std::string_view digits, bool negative = false) {
   SqlType type;
@@ -34,4 +34,4 @@ inline bool trinoWidenIntegers(SqlType &left, const SqlType &right) {
   return true;
 }
 
-} // namespace navidog::sql::compiler
+} // namespace quesail::sql::compiler

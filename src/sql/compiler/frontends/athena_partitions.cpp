@@ -3,7 +3,7 @@
 #include <charconv>
 #include <unordered_map>
 
-namespace navidog::sql::compiler {
+namespace quesail::sql::compiler {
 
 bool AthenaParser::alterDialectDdl(Statement &statement, DdlSyntax &ddl) {
   const bool add = at("ADD");
@@ -188,4 +188,4 @@ void validateAthenaPartitionChange(Compilation &c, const ModelStatement &query, 
   }
 }
 
-} // namespace navidog::sql::compiler
+} // namespace quesail::sql::compiler

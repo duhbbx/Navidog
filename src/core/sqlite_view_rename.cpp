@@ -1,10 +1,10 @@
-#include "navidog/sqlite_view_rename.hpp"
-#include "navidog/sql.hpp"
+#include "quesail/sqlite_view_rename.hpp"
+#include "quesail/sql.hpp"
 
 #include <QScopeGuard>
 #include <algorithm>
 
-namespace navidog {
+namespace quesail {
 namespace {
 constexpr auto driver = DatabaseKind::SQLite;
 

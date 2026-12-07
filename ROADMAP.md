@@ -1,4 +1,4 @@
-# Navidog roadmap
+# Quesail roadmap
 
 [中文路线图](#中文路线图) · [Workbench feature roadmap (中文)](docs/workbench-roadmap.md) · [Driver integration roadmap (中文)](docs/product-roadmap.md) · [SSH workspace roadmap (中文)](docs/ssh-roadmap.md)
 
@@ -17,7 +17,7 @@
 
 # 中文路线图
 
-[English roadmap](#navidog-roadmap) · [工作台功能路线图](docs/workbench-roadmap.md) · [驱动接入路线图](docs/product-roadmap.md) · [SSH 工作区路线图](docs/ssh-roadmap.md)
+[English roadmap](#quesail-roadmap) · [工作台功能路线图](docs/workbench-roadmap.md) · [驱动接入路线图](docs/product-roadmap.md) · [SSH 工作区路线图](docs/ssh-roadmap.md)
 
 ## 近期
 

@@ -1,12 +1,12 @@
 #include "postgres_partition.hpp"
 #include "parser.hpp"
-#include "navidog/sql/compiler/dialect_features.hpp"
-#include "navidog/sql/compiler/operator_catalog.hpp"
+#include "quesail/sql/compiler/dialect_features.hpp"
+#include "quesail/sql/compiler/operator_catalog.hpp"
 #include <algorithm>
 #include <charconv>
 #include <set>
 
-namespace navidog::sql::compiler {
+namespace quesail::sql::compiler {
 std::string_view pgPartitionStrategyName(PgPartitionStrategy strategy) {
   switch (strategy) {
   case PgPartitionStrategy::Range: return "RANGE";
@@ -367,4 +367,4 @@ void validatePgPartitionLink(Compilation &compilation, const ModelStatement &que
   checkValues(bounds.lower);
   checkValues(bounds.upper);
 }
-} // namespace navidog::sql::compiler
+} // namespace quesail::sql::compiler

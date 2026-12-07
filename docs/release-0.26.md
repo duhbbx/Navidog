@@ -1,4 +1,4 @@
-# Navidog 0.26：DDL、统一 IR 与规范 SQL
+# Quesail 0.26：DDL、统一 IR 与规范 SQL
 
 在 0.25 DML / JOIN / 子查询基础上，新增核心 CREATE / ALTER / DROP / TRUNCATE / RENAME / COMMENT，支持表、视图、索引、Schema、数据库与序列的常用语法。各引擎独立前端保留差异，经过 Lowering 得到拥有数据的类型化 Model，包含列类型、约束、默认 / 生成表达式、ALTER 动作、索引与序列选项。
 

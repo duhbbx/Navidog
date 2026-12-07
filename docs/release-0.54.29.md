@@ -1,4 +1,4 @@
-# Navidog 0.54.29
+# Quesail 0.54.29
 
 - The table context menu opens a data generator with per-column rules for sequences, names, regular expressions, numeric and temporal values, and weighted categories. Set a seed to repeat random draws.
 - Numeric and temporal ranges can use uniform, low-skew, high-skew, or bell-shaped distributions. For example, enter `18..35@70;36..59@25;60..80@5` for age or `A@70;B@30` for a category. An entire date range can also use weighted hour intervals such as `0..5@80;6..23@20`. Temporal generation uses UTC.

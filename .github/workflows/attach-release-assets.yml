@@ -44,8 +44,8 @@ jobs:
           dir="$(mktemp -d)"
           trap 'rm -rf -- "$dir"' EXIT
           mkdir "$dir/upload"
-          pattern='Navidog-*'
-          if [[ "$workflow" == vendor ]]; then pattern='Navidog-vendor-*'; fi
+          pattern='Quesail-*'
+          if [[ "$workflow" == vendor ]]; then pattern='Quesail-vendor-*'; fi
           gh run download "$BUILD_RUN" --repo "$GITHUB_REPOSITORY" --pattern "$pattern" --dir "$dir/download"
           vendor_version="${version//./[.]}"
           while IFS= read -r -d '' asset; do
@@ -53,18 +53,18 @@ jobs:
             artifact="$(basename "$(dirname "$asset")")"
             if [[ "$workflow" == vendor ]]; then
               case "$artifact" in
-                Navidog-vendor-uos-*) distro='UOS-(uos|uniontech)' ;;
-                Navidog-vendor-kylin-*) distro='Kylin-(kylin|kylinlinux|openkylin|neokylin)' ;;
-                Navidog-vendor-harmonyos-arm64-v8a)
-                  [[ "$filename" == "Navidog-$version-HarmonyOS-arm64-v8a.hap" ]] || exit 1
+                Quesail-vendor-uos-*) distro='UOS-(uos|uniontech)' ;;
+                Quesail-vendor-kylin-*) distro='Kylin-(kylin|kylinlinux|openkylin|neokylin)' ;;
+                Quesail-vendor-harmonyos-arm64-v8a)
+                  [[ "$filename" == "Quesail-$version-HarmonyOS-arm64-v8a.hap" ]] || exit 1
                   ;;
-                Navidog-vendor-harmonyos-cli-arm64-v8a)
-                  [[ "$filename" == "Navidog-$version-HarmonyOS-SQL-arm64-v8a.tar.gz" ]] || exit 1
+                Quesail-vendor-harmonyos-cli-arm64-v8a)
+                  [[ "$filename" == "Quesail-$version-HarmonyOS-SQL-arm64-v8a.tar.gz" ]] || exit 1
                   ;;
                 *) exit 1 ;;
               esac
-              if [[ "$artifact" == Navidog-vendor-uos-* || "$artifact" == Navidog-vendor-kylin-* ]]; then
-                [[ "$filename" =~ ^Navidog-$vendor_version-$distro-[[:alnum:]._-]+-[[:alnum:]_]+(-Portable[.]tar[.]gz|[.]deb|[.]rpm)$ ]] || exit 1
+              if [[ "$artifact" == Quesail-vendor-uos-* || "$artifact" == Quesail-vendor-kylin-* ]]; then
+                [[ "$filename" =~ ^Quesail-$vendor_version-$distro-[[:alnum:]._-]+-[[:alnum:]_]+(-Portable[.]tar[.]gz|[.]deb|[.]rpm)$ ]] || exit 1
               fi
               test -s "$asset"
               test ! -e "$dir/upload/$filename"
@@ -73,13 +73,13 @@ jobs:
               continue
             fi
             case "$filename" in
-              "navidog_${version}_"*.deb)
+              "quesail_${version}_"*.deb)
                 case "$artifact" in
-                  Navidog-ubuntu-x64) filename="Navidog-$version-Ubuntu-24.04-amd64.deb" ;;
-                  Navidog-debian-x64) filename="Navidog-$version-Debian-13-amd64.deb" ;;
+                  Quesail-ubuntu-x64) filename="Quesail-$version-Ubuntu-24.04-amd64.deb" ;;
+                  Quesail-debian-x64) filename="Quesail-$version-Debian-13-amd64.deb" ;;
                   *) exit 1 ;;
                 esac ;;
-              "Navidog-$version-"*.zip|"Navidog-$version-"*.pkg|"Navidog-$version-"*.exe|"Navidog-$version-"*.tar.gz|"Navidog-$version-"*.tar.gz.sha256|"navidog-$version-"*.pkg.tar.zst) ;;
+              "Quesail-$version-"*.zip|"Quesail-$version-"*.pkg|"Quesail-$version-"*.exe|"Quesail-$version-"*.tar.gz|"Quesail-$version-"*.tar.gz.sha256|"quesail-$version-"*.pkg.tar.zst) ;;
               *) continue ;;
             esac
             install -m 644 "$asset" "$dir/upload/$filename"

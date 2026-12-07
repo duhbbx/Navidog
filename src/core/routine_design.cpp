@@ -1,11 +1,11 @@
 #include "olap_routines.hpp"
-#include "navidog/vendor_routines.hpp"
-#include "navidog/standard_routines.hpp"
-#include "navidog/expression_routines.hpp"
-#include "navidog/routine_design.hpp"
-#include "navidog/iris_sources.hpp"
+#include "quesail/vendor_routines.hpp"
+#include "quesail/standard_routines.hpp"
+#include "quesail/expression_routines.hpp"
+#include "quesail/routine_design.hpp"
+#include "quesail/iris_sources.hpp"
 #include <stdexcept>
-namespace navidog {
+namespace quesail {
 QString routineInputTypeSignature(const QVector<CatalogNode>& parameters) {
     QStringList types;
     for(const auto& arg:parameters) {

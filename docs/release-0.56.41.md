@@ -1,4 +1,4 @@
-# Navidog 0.56.41
+# Quesail 0.56.41
 
 - 新增 NebulaGraph 3.8 连接。左侧目录可展开图空间、标签、边类型和属性。nGQL 查询可在表格或关系图中查看节点、边和路径。
 - macOS 包包含 NebulaGraph 官方 Go 客户端组件。直连 TLS 使用系统信任或自选 CA，并校验服务器名称。

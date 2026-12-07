@@ -1,5 +1,5 @@
-#include "navidog/remote_sqlite.hpp"
-#include "navidog/json_integer.hpp"
+#include "quesail/remote_sqlite.hpp"
+#include "quesail/json_integer.hpp"
 #include "collector.hpp"
 
 #include <QJsonArray>
@@ -9,7 +9,7 @@
 #include <cmath>
 #include <limits>
 
-namespace navidog {
+namespace quesail {
 namespace {
 using native::fail;
 

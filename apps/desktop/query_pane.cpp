@@ -1,14 +1,14 @@
-#include "navidog/database_sql.hpp"
-#include "navidog/metadata_cache.hpp"
+#include "quesail/database_sql.hpp"
+#include "quesail/metadata_cache.hpp"
 #include "query_pane.hpp"
-#include "navidog/etcd_commands.hpp"
+#include "quesail/etcd_commands.hpp"
 #include "neo4j_graph_view.hpp"
 #include "workspace_session_store.hpp"
 #include "editor_sql_tools.hpp"
-#include "navidog/operation_timing.hpp"
-#include "navidog/result_filter.hpp"
-#include "navidog/search_index.hpp"
-#include "navidog/vector_service.hpp"
+#include "quesail/operation_timing.hpp"
+#include "quesail/result_filter.hpp"
+#include "quesail/search_index.hpp"
+#include "quesail/vector_service.hpp"
 #include <algorithm>
 #include <QDateTime>
 #include "message_dialog.hpp"
@@ -24,7 +24,7 @@
 #include <utility>
 
 namespace {
-constexpr int draftByteLimit = navidog::editableScriptBytes * 2;
+constexpr int draftByteLimit = quesail::editableScriptBytes * 2;
 constexpr int maxEditableSqlLines = 2'000'000;
 constexpr int maxEditableSqlLineLength = 2 * 1024 * 1024;
 
@@ -48,7 +48,7 @@ bool validateEditorSize(const QString &source) {
 }
 
 struct ScriptReadResult {
-    navidog::ScriptDocument document;
+    quesail::ScriptDocument document;
     std::unique_ptr<QTextDocument, void (*)(QTextDocument *)> prepared{
         nullptr, [](QTextDocument *doc) { doc->deleteLater(); }};
     QString error;
@@ -58,7 +58,7 @@ class ScriptReadTask final : public QObject, public QRunnable {
     Q_OBJECT
 public:
     QString path;
-    int byteLimit = navidog::editableScriptBytes;
+    int byteLimit = quesail::editableScriptBytes;
     QThread *deliveryThread = nullptr;
     QFont editorFont;
     QTextOption editorTextOptions;
@@ -69,14 +69,14 @@ public:
         if (canceled->load())
             return;
         try {
-            const navidog::OperationTimer elapsed(navidog::TimedOperation::ReadSqlFile);
+            const quesail::OperationTimer elapsed(quesail::TimedOperation::ReadSqlFile);
             const auto size = QFileInfo(path).size();
             if (size > SqlEditor::largeTextThreshold) {
-                const auto prefix = navidog::readScriptPrefix(path);
+                const auto prefix = quesail::readScriptPrefix(path);
                 if (!prefix.isEmpty())
                     emit previewReady(prefix);
             }
-            auto source = navidog::readScriptDocument(path, byteLimit);
+            auto source = quesail::readScriptDocument(path, byteLimit);
             const bool large = validateEditorSize(source.text) ||
                                source.byteSize > SqlEditor::largeTextThreshold;
             if (canceled->load())
@@ -114,7 +114,7 @@ signals:
 QThreadPool &scriptReadPool() {
     static const auto pool = [] {
         // Keep the operation log alive until the file worker has stopped.
-        navidog::operationLogSnapshot();
+        quesail::operationLogSnapshot();
         auto worker = std::make_unique<QThreadPool>();
         worker->setMaxThreadCount(1);
         return worker;
@@ -144,11 +144,11 @@ void QueryPane::connectControls() {
     });
     connect(resultColumns_, &QToolButton::clicked, this, [this] {
         if (auto* grid = activeResultGrid())
-            navidog::ui::editResultColumns(*grid);
+            quesail::ui::editResultColumns(*grid);
     });
     connect(resultColumnJump_, &QToolButton::clicked, this, [this] {
         if (auto* grid = activeResultGrid())
-            navidog::ui::jumpToResultColumn(*grid);
+            quesail::ui::jumpToResultColumn(*grid);
     });
     connect(resultSource_, &QToolButton::clicked, this, [this] {
         if (dataSource_ && resultSource_->isEnabled()) {
@@ -195,12 +195,12 @@ void QueryPane::connectControls() {
             const QSignalBlocker blocker(autoCommit);
             autoCommit->setChecked(false);
         }
-        emit transactionRequested(navidog::TransactionAction::Begin);
+        emit transactionRequested(quesail::TransactionAction::Begin);
     });
     connect(commitTransaction, &QToolButton::clicked, this,
-            [this] { emit transactionRequested(navidog::TransactionAction::Commit); });
+            [this] { emit transactionRequested(quesail::TransactionAction::Commit); });
     connect(rollbackTransaction, &QToolButton::clicked, this,
-            [this] { emit transactionRequested(navidog::TransactionAction::Rollback); });
+            [this] { emit transactionRequested(quesail::TransactionAction::Rollback); });
     connect(autoCommit, &QCheckBox::toggled, this, &QueryPane::toggleAutoCommit);
 }
 
@@ -209,7 +209,7 @@ void QueryPane::requestConversion() { openSqlTool(EditorSqlTool::Convert); }
 void QueryPane::requestOptimization() { openSqlTool(EditorSqlTool::Optimize); }
 
 void QueryPane::openSqlTool(EditorSqlTool tool) {
-    if (sqlTools_ && kind == navidog::WorkspaceTabKind::Query &&
+    if (sqlTools_ && kind == quesail::WorkspaceTabKind::Query &&
         !property("closingWorkspace").toBool() && allowSqlAction())
         sqlTools_->open(*this, *editor, tool, profileId, database, schema);
 }
@@ -234,7 +234,7 @@ void QueryPane::setContextEditable(bool databaseEditable, bool schemaEditable) {
     const auto configureEditor = [this](QComboBox* combo, const QString& kind, auto requestChange) {
         if (auto* edit = combo->lineEdit()) {
             if (!edit->findChild<QAction*>("queryContextIcon")) {
-                auto* icon = edit->addAction(navidog::ui::objectIcon(kind), QLineEdit::LeadingPosition);
+                auto* icon = edit->addAction(quesail::ui::objectIcon(kind), QLineEdit::LeadingPosition);
                 icon->setObjectName("queryContextIcon");
             }
             connect(edit, &QLineEdit::editingFinished, this, requestChange, Qt::UniqueConnection);
@@ -245,10 +245,10 @@ void QueryPane::setContextEditable(bool databaseEditable, bool schemaEditable) {
 }
 
 void QueryPane::toggleAutoCommit(bool enabled) {
-    const auto active = transactionState == navidog::TransactionState::Active ||
-                        transactionState == navidog::TransactionState::Failed;
+    const auto active = transactionState == quesail::TransactionState::Active ||
+                        transactionState == quesail::TransactionState::Failed;
     if (enabled && active) {
-        const auto answer = navidog::ui::MessageDialog::question(
+        const auto answer = quesail::ui::MessageDialog::question(
             window(), "切换自动提交",
             "启用自动提交前是否提交当前事务？选择“否”将回滚。",
             QMessageBox::Yes | QMessageBox::No | QMessageBox::Cancel,
@@ -259,37 +259,37 @@ void QueryPane::toggleAutoCommit(bool enabled) {
             return;
         }
         emit transactionRequested(answer == QMessageBox::Yes
-            ? navidog::TransactionAction::Commit : navidog::TransactionAction::Rollback);
+            ? quesail::TransactionAction::Commit : quesail::TransactionAction::Rollback);
     }
     emit autoCommitChanged();
 }
 
-void QueryPane::setConnectionCapabilities(navidog::DatabaseKind driver,
+void QueryPane::setConnectionCapabilities(quesail::DatabaseKind driver,
                                           bool transactionsSupported) {
     statementDriver_ = driver;
-    statementDialect_ = navidog::scriptDialect(driver);
-    if (!navidog::isRedisFamily(driver)) redisSessionDatabase->hide();
+    statementDialect_ = quesail::scriptDialect(driver);
+    if (!quesail::isRedisFamily(driver)) redisSessionDatabase->hide();
     messages->setDatabaseKind(driver);
     transactionsSupported_ = transactionsSupported;
 }
 
-void QueryPane::updateEditorContext(const navidog::ConnectionProfile &profile) {
-    statementDialect_ = navidog::connectionScriptDialect(profile);
+void QueryPane::updateEditorContext(const quesail::ConnectionProfile &profile) {
+    statementDialect_ = quesail::connectionScriptDialect(profile);
     if (scriptReady()) {
         const auto kind = profile.driver;
-        editor->setPlaceholderText(kind == navidog::DatabaseKind::Neo4j ? QString("输入 Cypher 查询") :
-            kind == navidog::DatabaseKind::NebulaGraph ? QString("输入 nGQL 查询") :
-            kind == navidog::DatabaseKind::InfluxDb ? QString("输入查询 · InfluxQL（1.x）或 Flux（2.x）") :
-            kind == navidog::DatabaseKind::InfluxDb3 ? QString("输入 SQL 查询") :
-            kind == navidog::DatabaseKind::VictoriaMetrics ? QString("输入 MetricsQL 查询，例如 up") :
-            navidog::supportsVectorService(kind) ? navidog::vectorServiceCommandText({{"operation","collections"}}) :
-            ((navidog::isHttpMetadataService(kind) && !navidog::usesRemoteSqliteDialect(kind)) || kind==navidog::DatabaseKind::Mqtt || kind==navidog::DatabaseKind::Nats) ? QString(R"({"operation":"info"})") : QString{});
+        editor->setPlaceholderText(kind == quesail::DatabaseKind::Neo4j ? QString("输入 Cypher 查询") :
+            kind == quesail::DatabaseKind::NebulaGraph ? QString("输入 nGQL 查询") :
+            kind == quesail::DatabaseKind::InfluxDb ? QString("输入查询 · InfluxQL（1.x）或 Flux（2.x）") :
+            kind == quesail::DatabaseKind::InfluxDb3 ? QString("输入 SQL 查询") :
+            kind == quesail::DatabaseKind::VictoriaMetrics ? QString("输入 MetricsQL 查询，例如 up") :
+            quesail::supportsVectorService(kind) ? quesail::vectorServiceCommandText({{"operation","collections"}}) :
+            ((quesail::isHttpMetadataService(kind) && !quesail::usesRemoteSqliteDialect(kind)) || kind==quesail::DatabaseKind::Mqtt || kind==quesail::DatabaseKind::Nats) ? QString(R"({"operation":"info"})") : QString{});
     }
-    if (kind == navidog::WorkspaceTabKind::Query)
+    if (kind == quesail::WorkspaceTabKind::Query)
         editor->setDatabaseContext(profile, database, schema);
     else
-        editor->setDiagnosticContext(navidog::DatabaseKind::Unknown, navidog::metadataDatabase(profile, database),
-            schema, false, navidog::compilerServerVersions(navidog::DatabaseKind::Unknown, profile.version,
+        editor->setDiagnosticContext(quesail::DatabaseKind::Unknown, quesail::metadataDatabase(profile, database),
+            schema, false, quesail::compilerServerVersions(quesail::DatabaseKind::Unknown, profile.version,
                                                            profile.detectedVersion, profile.serverVersion));
 }
 
@@ -308,7 +308,7 @@ void QueryPane::updateWorkspaceActivity(Activity activity) {
     const bool interactive = canRun(activity.exclusiveOperation);
     databaseContext->setEnabled(interactive && databaseContext->property("databaseSelectable").toBool());
     schemaContext->setEnabled(interactive && schemaContext->property("schemaSelectable").toBool());
-    connection->setEnabled(interactive && kind == navidog::WorkspaceTabKind::Query);
+    connection->setEnabled(interactive && kind == quesail::WorkspaceTabKind::Query);
     stop->setEnabled(executing || safetyReviewPending_);
     updateTransaction(!interactive);
     updateResultColumnActions();
@@ -321,12 +321,12 @@ void QueryPane::updateSqlActions() {
     const bool interactive = canRun(activity_.exclusiveOperation);
     run->setEnabled(interactive && sourceAvailable);
     runStatement->setEnabled(interactive && !editor->largeDocument());
-    const bool command = navidog::isCommandDatabase(statementDriver_);
-    const bool cql = navidog::isCqlFamily(statementDriver_);
-    const bool hasCompiler = !command && !cql && statementDriver_ != navidog::DatabaseKind::Dameng;
+    const bool command = quesail::isCommandDatabase(statementDriver_);
+    const bool cql = quesail::isCqlFamily(statementDriver_);
+    const bool hasCompiler = !command && !cql && statementDriver_ != quesail::DatabaseKind::Dameng;
     parseAst->setEnabled(interactive && sourceAvailable && hasCompiler);
     explain->setEnabled(interactive && sourceAvailable &&
-                        (!command || navidog::isMongoFamily(statementDriver_)) && !cql);
+                        (!command || quesail::isMongoFamily(statementDriver_)) && !cql);
     format->setEnabled(sourceAvailable && hasCompiler);
     conversion->setEnabled(sourceAvailable && hasCompiler);
     optimize->setEnabled(sourceAvailable && !command && !cql);
@@ -366,13 +366,13 @@ void QueryPane::updateScriptPolicy(const QString &progress) {
 
 QString QueryPane::statementAtCursor(int *documentStart) const {
     if (documentStart) *documentStart = 0;
-    if (navidog::isCommandDatabase(statementDriver_) && !navidog::isRedisFamily(statementDriver_)) {
+    if (quesail::isCommandDatabase(statementDriver_) && !quesail::isRedisFamily(statementDriver_)) {
         if (documentStart) *documentStart = editor->textCursor().selectionStart();
         return editor->selectedSqlOrAll();
     }
     if (!scriptReady() || editor->largeDocument())
         return {};
-    if (navidog::isRedisFamily(statementDriver_)) {
+    if (quesail::isRedisFamily(statementDriver_)) {
         auto cursor = editor->textCursor();
         cursor.select(QTextCursor::LineUnderCursor);
         if (documentStart) *documentStart = cursor.selectionStart();
@@ -380,7 +380,7 @@ QString QueryPane::statementAtCursor(int *documentStart) const {
     }
     const auto sql = editor->textSnapshot();
     const auto bytes = sql.toUtf8();
-    const auto spans = navidog::sql::splitStatements(bytes.toStdString(), statementDialect_);
+    const auto spans = quesail::sql::splitStatements(bytes.toStdString(), statementDialect_);
     if (spans.empty())
         return {};
     const auto offset = std::size_t(sql.left(editor->textCursor().position()).toUtf8().size());
@@ -393,8 +393,8 @@ QString QueryPane::statementAtCursor(int *documentStart) const {
 }
 
 void QueryPane::explainCurrent() {
-    if (kind != navidog::WorkspaceTabKind::Query ||
-        statementDriver_ == navidog::DatabaseKind::Unknown || !allowSqlAction())
+    if (kind != quesail::WorkspaceTabKind::Query ||
+        statementDriver_ == quesail::DatabaseKind::Unknown || !allowSqlAction())
         return;
 
     auto sql = editor->textCursor().selectedText();
@@ -415,7 +415,7 @@ void QueryPane::explainCurrent() {
     emit explainRequested(sql, begin);
 }
 
-QString QueryPane::resultSummary(const navidog::QueryResult &result) {
+QString QueryPane::resultSummary(const quesail::QueryResult &result) {
     if (result.cancelled)
         return "查询已停止";
     if (!result.error.isEmpty())
@@ -430,8 +430,8 @@ QString QueryPane::resultSummary(const navidog::QueryResult &result) {
 }
 
 bool QueryPane::hasActiveTransaction() const {
-    return transactionState == navidog::TransactionState::Active ||
-           transactionState == navidog::TransactionState::Failed;
+    return transactionState == quesail::TransactionState::Active ||
+           transactionState == quesail::TransactionState::Failed;
 }
 
 void QueryPane::resetSession() {
@@ -443,7 +443,7 @@ void QueryPane::resetSession() {
     sessionContextChanged = false;
     dataSource_.reset();
     updateResultColumnActions();
-    transactionState = navidog::TransactionState::Idle;
+    transactionState = quesail::TransactionState::Idle;
     executing = false;
     updateTransaction(false);
 }
@@ -468,6 +468,11 @@ void QueryPane::updateResultColumnActions() {
     const auto* grid = activeResultGrid();
     const auto* data = grid ? static_cast<const ResultModel*>(grid->model()) : nullptr;
     const bool available = data != nullptr;
+    if (kind != quesail::WorkspaceTabKind::Query) {
+        for (auto* control : {resultFilter_, resultSort_, resultColumns_, resultColumnJump_, exportButton})
+            control->setVisible(available);
+        exportButton->setEnabled(available && !executing && !previewing_);
+    }
     resultFilter_->setEnabled(available && !executing && !previewing_);
     resultSort_->setEnabled(available && !executing && !previewing_);
     resultFilteredRows_->setVisible(data && data->hasFilter() && !previewing_);
@@ -478,9 +483,9 @@ void QueryPane::updateResultColumnActions() {
     const bool hasSource = dataSource_ && resultTabs->currentWidget() == table && available;
     resultSource_->setVisible(hasSource);
     const bool cachedAutocommit=hasSource && dataSource_->editableSnapshot &&
-        transactionState==navidog::TransactionState::Unavailable;
+        transactionState==quesail::TransactionState::Unavailable;
     resultSource_->setEnabled(hasSource && canRun(activity_.exclusiveOperation) &&
-        (transactionState==navidog::TransactionState::Idle || cachedAutocommit) && !sessionContextChanged);
+        (transactionState==quesail::TransactionState::Idle || cachedAutocommit) && !sessionContextChanged);
     if (hasSource) {
         QStringList location{dataSource_->database};
         if (!dataSource_->schema.isEmpty() && dataSource_->schema != dataSource_->database)
@@ -499,10 +504,10 @@ void QueryPane::invalidateResultEditing() {
     emit statusRequested("请重新运行查询，读取最新结果");
 }
 
-void QueryPane::prepareResultGrid(navidog::ui::ObjectGrid* grid) {
+void QueryPane::prepareResultGrid(quesail::ui::ObjectGrid* grid) {
     auto* source = static_cast<ResultModel*>(grid->model());
-    navidog::ui::configureResultGrid(grid,[this,source,grid](QMenu& menu,const QModelIndex& index) {
-        using namespace navidog;
+    quesail::ui::configureResultGrid(grid,[this,source,grid](QMenu& menu,const QModelIndex& index) {
+        using namespace quesail;
         using Icon = ui::QuickActionIcon;
         const auto records=source->result().cachedRecordKind;
         const auto& vectorScope=source->result().vectorRecordScope;
@@ -684,12 +689,12 @@ void QueryPane::showResultSortMenu(QTableView& grid, int column, const QPoint& s
     if (executing || previewing_ || column < 0) return;
     const auto source = QPointer<ResultModel>(static_cast<ResultModel*>(grid.model()));
     if (!source || column >= source->columnCount()) return;
-    using Icon = navidog::ui::QuickActionIcon;
-    navidog::ui::ContextMenu menu(&grid);
+    using Icon = quesail::ui::QuickActionIcon;
+    quesail::ui::ContextMenu menu(&grid);
     const auto name = source->headerData(column, Qt::Horizontal, Qt::UserRole).toString();
     menu.addSection(QString("第 %1 列  %2").arg(column + 1).arg(name));
     const auto sort = [&](const QString& text, Icon icon, Qt::SortOrder direction, bool append) {
-        return navidog::ui::addIconAction(menu, icon, text, &grid, [this, source, column, direction, append] {
+        return quesail::ui::addIconAction(menu, icon, text, &grid, [this, source, column, direction, append] {
             if (source && !executing && !previewing_)
                 source->setSortColumn(column, direction, append);
         });
@@ -700,7 +705,7 @@ void QueryPane::showResultSortMenu(QTableView& grid, int column, const QPoint& s
         sort("追加升序", Icon::Up, Qt::AscendingOrder, true);
         sort("追加降序", Icon::Down, Qt::DescendingOrder, true);
         menu.addSeparator();
-        navidog::ui::addIconAction(menu, Icon::Undo, "恢复查询顺序", &grid, [this, source] {
+        quesail::ui::addIconAction(menu, Icon::Undo, "恢复查询顺序", &grid, [this, source] {
             if (source && !executing && !previewing_) source->setSortColumn(-1, Qt::AscendingOrder);
         })->setObjectName("resultSortReset");
     }
@@ -712,32 +717,32 @@ void QueryPane::editResultFilter(QTableView& grid) {
     const auto source = QPointer<ResultModel>(static_cast<ResultModel*>(grid.model()));
     if (!source || source->columnCount() == 0) return;
     using Op = ResultModel::FilterOperator;
-    using Icon = navidog::ui::QuickActionIcon;
-    navidog::ui::Dialog dialog(&grid);
+    using Icon = quesail::ui::QuickActionIcon;
+    quesail::ui::Dialog dialog(&grid);
     dialog.setObjectName("queryResultFilterDialog");
     dialog.setWindowTitle("筛选查询结果");
     dialog.setMinimumWidth(430);
     auto* layout = new QVBoxLayout(&dialog);
-    const bool searchHits = navidog::supportsSearchIndexManagement(resultExportDriver) &&
+    const bool searchHits = quesail::supportsSearchIndexManagement(resultExportDriver) &&
         source->result().columns == QStringList{"文档 ID","结果"};
-    const bool dynamoDocuments=resultExportDriver==navidog::DatabaseKind::DynamoDb &&
+    const bool dynamoDocuments=resultExportDriver==quesail::DatabaseKind::DynamoDb &&
         source->result().columns==QStringList{"主键","文档","DynamoDB 属性值"};
     const auto& resultColumns=source->result().columns;
-    const bool httpDocuments=(resultExportDriver==navidog::DatabaseKind::CosmosDb && resultColumns.value(1)=="资源") ||
-        ((resultExportDriver==navidog::DatabaseKind::Couchbase || resultExportDriver==navidog::DatabaseKind::CouchDb ||
-          resultExportDriver==navidog::DatabaseKind::RavenDb) && resultColumns.value(1)=="文档") ||
-        (resultExportDriver==navidog::DatabaseKind::Firestore && resultColumns.value(1)=="字段") ||
-        (resultExportDriver==navidog::DatabaseKind::HBase && resultColumns.value(1)=="单元格（JSON，值为 Base64）");
-    const int documentColumn = searchHits || dynamoDocuments || httpDocuments ? 1 : navidog::isMongoFamily(resultExportDriver) ? 0 : -1;
+    const bool httpDocuments=(resultExportDriver==quesail::DatabaseKind::CosmosDb && resultColumns.value(1)=="资源") ||
+        ((resultExportDriver==quesail::DatabaseKind::Couchbase || resultExportDriver==quesail::DatabaseKind::CouchDb ||
+          resultExportDriver==quesail::DatabaseKind::RavenDb) && resultColumns.value(1)=="文档") ||
+        (resultExportDriver==quesail::DatabaseKind::Firestore && resultColumns.value(1)=="字段") ||
+        (resultExportDriver==quesail::DatabaseKind::HBase && resultColumns.value(1)=="单元格（JSON，值为 Base64）");
+    const int documentColumn = searchHits || dynamoDocuments || httpDocuments ? 1 : quesail::isMongoFamily(resultExportDriver) ? 0 : -1;
     const bool documentFilter = documentColumn>=0;
-    auto* mode = (documentFilter || navidog::supportsCachedSqlWhere(resultExportDriver)) ? new navidog::ui::Select(&dialog) : nullptr;
-    auto* where = mode ? new navidog::ui::MultiLineInput(&dialog) : nullptr;
+    auto* mode = (documentFilter || quesail::supportsCachedSqlWhere(resultExportDriver)) ? new quesail::ui::Select(&dialog) : nullptr;
+    auto* where = mode ? new quesail::ui::MultiLineInput(&dialog) : nullptr;
     if (mode) {
         mode->setObjectName("queryResultFilterMode");
         mode->addItems({"按字段筛选", documentFilter ? "文档条件" : "WHERE 条件"});
         layout->addWidget(mode);
         where->setObjectName("queryResultWhereCondition");
-        where->setPlaceholderText(searchHits && navidog::isSearchService(resultExportDriver) ? R"(例如 {"_source.status":"active","_id":{"$exists":true}})" :
+        where->setPlaceholderText(searchHits && quesail::isSearchService(resultExportDriver) ? R"(例如 {"_source.status":"active","_id":{"$exists":true}})" :
             documentFilter ? R"(例如 {"status":"active","total":{"$gte":100}})" :
             "例如 AMOUNT >= 100 AND STATUS IS NOT NULL");
         where->setMaximumHeight(110);
@@ -745,14 +750,14 @@ void QueryPane::editResultFilter(QTableView& grid) {
     }
     auto* basic = new QWidget(&dialog);
     auto* form = new QFormLayout(basic);
-    auto* columns = new navidog::ui::Select(&dialog);
+    auto* columns = new quesail::ui::Select(&dialog);
     columns->setObjectName("queryResultFilterColumn");
     for (int i = 0; i < source->columnCount(); ++i) {
         const auto label = source->headerData(i, Qt::Horizontal, Qt::UserRole).toString();
         columns->addItem(QString("%1  ·  第 %2 列").arg(label).arg(i + 1), i);
     }
     form->addRow("字段", columns);
-    auto* operations = new navidog::ui::Select(&dialog);
+    auto* operations = new quesail::ui::Select(&dialog);
     operations->setObjectName("queryResultFilterOperator");
     operations->addItem("包含文本", int(Op::Contains));
     operations->addItem("文本等于", int(Op::Equals));
@@ -760,7 +765,7 @@ void QueryPane::editResultFilter(QTableView& grid) {
     operations->addItem("为 NULL", int(Op::IsNull));
     operations->addItem("非 NULL", int(Op::IsNotNull));
     form->addRow("条件", operations);
-    auto* value = new navidog::ui::TextInput(&dialog);
+    auto* value = new quesail::ui::TextInput(&dialog);
     value->setObjectName("queryResultFilterValue");
     value->setClearButtonEnabled(true);
     form->addRow("值", value);
@@ -769,13 +774,13 @@ void QueryPane::editResultFilter(QTableView& grid) {
     note->setObjectName("muted");
     note->setWordWrap(true);
     layout->addWidget(note);
-    auto* buttons = new navidog::ui::FormButtons(&dialog);
+    auto* buttons = new quesail::ui::FormButtons(&dialog);
     auto* apply = buttons->button(QDialogButtonBox::Save);
     apply->setText("应用筛选");
     apply->setObjectName("applyQueryResultFilter");
-    auto* clear = new navidog::ui::PushButton("清除筛选", &dialog);
+    auto* clear = new quesail::ui::PushButton("清除筛选", &dialog);
     clear->setObjectName("clearQueryResultFilter");
-    clear->setIcon(navidog::ui::quickActionIcon(Icon::Undo, false));
+    clear->setIcon(quesail::ui::quickActionIcon(Icon::Undo, false));
     clear->setEnabled(source->hasFilter());
     buttons->addButton(clear, QDialogButtonBox::ResetRole);
     layout->addWidget(buttons);
@@ -823,7 +828,7 @@ void QueryPane::editResultFilter(QTableView& grid) {
         return;
     if (resultFilterCancellation_) resultFilterCancellation_->store(true);
     if (!cleared && where && mode->currentIndex() == 1) {
-        auto token = resultFilterCancellation_ = navidog::cancellation();
+        auto token = resultFilterCancellation_ = quesail::cancellation();
         auto snapshot = source->result();
         const auto expression = where->toPlainText().trimmed();
         const auto driver = resultExportDriver;
@@ -833,8 +838,8 @@ void QueryPane::editResultFilter(QTableView& grid) {
             QVector<int> rows;
             QString error;
             try {
-                rows = documentColumn>=0 ? navidog::filterCachedDocuments(snapshot,expression,token,documentColumn)
-                                      : navidog::filterCachedResult(snapshot,driver,expression,token);
+                rows = documentColumn>=0 ? quesail::filterCachedDocuments(snapshot,expression,token,documentColumn)
+                                      : quesail::filterCachedResult(snapshot,driver,expression,token);
             }
             catch (const std::exception& failure) { error = QString::fromUtf8(failure.what()); }
             QMetaObject::invokeMethod(QCoreApplication::instance(),
@@ -857,10 +862,10 @@ void QueryPane::editResultFilter(QTableView& grid) {
 }
 
 void QueryPane::materializeResultPage() {
-    const navidog::OperationTimer timing(navidog::TimedOperation::ApplyQueryDetails);
+    const quesail::OperationTimer timing(quesail::TimedOperation::ApplyQueryDetails);
     auto *active = resultTabs->currentWidget();
     if (active == analysis && std::exchange(analysisPending_, false)) {
-        analysis->setPlainText(navidog::queryAnalysisText(analysisOutcome_));
+        analysis->setPlainText(quesail::queryAnalysisText(analysisOutcome_));
     } else if (active == astView && std::exchange(astPending_, false)) {
         astView->setReport(analysisOutcome_.analysis);
     } else if (active == generatedSqlPage_ && std::exchange(generatedPending_, false)) {
@@ -876,7 +881,7 @@ void QueryPane::materializeResultPage() {
         generatedSql->setDatabaseKind(analysisDriver_);
         generatedSql->setSourceSql(text);
     } else if (auto entry = pendingResultGrids_.find(active); entry != pendingResultGrids_.end()) {
-        auto *grid = static_cast<navidog::ui::ObjectGrid *>(active);
+        auto *grid = static_cast<quesail::ui::ObjectGrid *>(active);
         auto *data = new ResultModel(grid);
         data->setResult(std::move(entry.value()));
         pendingResultGrids_.erase(entry);
@@ -886,19 +891,22 @@ void QueryPane::materializeResultPage() {
     updateResultColumnActions();
 }
 
-void QueryPane::showResults(const navidog::QueryOutcome &outcome) {
+void QueryPane::showResults(const quesail::QueryOutcome &outcome) {
     if (editorFocus)
         setEditorFocus(false);
-    // The analysis text needs execution status and the report, not row storage.
-    analysisOutcome_.analysis = outcome.analysis;
-    analysisOutcome_.analyzedOnly = outcome.analyzedOnly;
-    analysisOutcome_.explained = outcome.explained;
-    analysisOutcome_.attemptedStatements = outcome.attemptedStatements;
-    analysisOutcome_.failedStatement = outcome.failedStatement;
-    analysisOutcome_.result.error = outcome.result.error;
-    analysisOutcome_.result.cancelled = outcome.result.cancelled;
-    analysisDriver_ = statementDriver_;
-    analysisPending_ = astPending_ = generatedPending_ = true;
+    const bool query = kind == quesail::WorkspaceTabKind::Query;
+    if (query) {
+        // The analysis text needs execution status and the report, not row storage.
+        analysisOutcome_.analysis = outcome.analysis;
+        analysisOutcome_.analyzedOnly = outcome.analyzedOnly;
+        analysisOutcome_.explained = outcome.explained;
+        analysisOutcome_.attemptedStatements = outcome.attemptedStatements;
+        analysisOutcome_.failedStatement = outcome.failedStatement;
+        analysisOutcome_.result.error = outcome.result.error;
+        analysisOutcome_.result.cancelled = outcome.result.cancelled;
+        analysisDriver_ = statementDriver_;
+        analysisPending_ = astPending_ = generatedPending_ = true;
+    }
     if (outcome.analyzedOnly) {
         resultTabs->setCurrentWidget(astView);
         materializeResultPage();
@@ -915,8 +923,11 @@ void QueryPane::showResults(const navidog::QueryOutcome &outcome) {
         resultTabs->removeTab(i);
         delete widget;
     }
-    planView->setExportContext(resultExportContext);
-    planView->setPlan(outcome.explained ? outcome.estimatedPlan : navidog::EstimatedPlan{});
+    resultTabs->setTabVisible(resultTabs->indexOf(table), true);
+    if (query) {
+        planView->setExportContext(resultExportContext);
+        planView->setPlan(outcome.explained ? outcome.estimatedPlan : quesail::EstimatedPlan{});
+    }
     int count = 0;
     for (const auto &result : outcome.results) {
         if (result.columns.isEmpty())
@@ -928,14 +939,15 @@ void QueryPane::showResults(const navidog::QueryOutcome &outcome) {
                 model->finishPreview(result);
             else
                 model->setResult(result);
-            resultTabs->setTabText(resultTabs->indexOf(table), outcome.explained ? "执行计划" : "结果 1");
+            if (query)
+                resultTabs->setTabText(resultTabs->indexOf(table), outcome.explained ? "执行计划" : "结果 1");
         } else {
-            auto *grid = new navidog::ui::ObjectGrid;
+            auto *grid = new quesail::ui::ObjectGrid;
             grid->setObjectName("resultTable");
             pendingResultGrids_.insert(grid, result);
             resultTabs->insertTab(resultTabs->indexOf(messages), grid, QString("结果 %1").arg(count + 1));
         }
-        if (navidog::isGraphDatabase(statementDriver_)) {
+        if (quesail::isGraphDatabase(statementDriver_)) {
             if (auto *graph = neo4jGraphView(result,resultTabs))
                 resultTabs->insertTab(resultTabs->indexOf(messages),graph,"图结果");
         }
@@ -948,23 +960,35 @@ void QueryPane::showResults(const navidog::QueryOutcome &outcome) {
             model->setResult({});
     }
     previewing_ = false;
-    resultTabs->setCurrentWidget(outcome.result.error.isEmpty() && !outcome.result.cancelled && count
-        ? static_cast<QWidget *>(table) : messages);
-    if (outcome.explained && (outcome.estimatedPlan.complete ||
+    if (!query || (outcome.result.error.isEmpty() && !outcome.result.cancelled && count))
+        resultTabs->setCurrentWidget(table);
+    else
+        resultTabs->setCurrentWidget(messages);
+    if (query && outcome.explained && (outcome.estimatedPlan.complete ||
         (outcome.estimatedPlan.format == "h2-text" && !outcome.estimatedPlan.raw.isEmpty())))
         resultTabs->setCurrentWidget(planView);
     showReturnedDefinition(outcome);
+    updateResultTabBar();
 }
 
-void QueryPane::showQueryPreview(const navidog::QueryResult &batch) {
-    if (!executing)
+void QueryPane::updateResultTabBar() {
+    if (kind == quesail::WorkspaceTabKind::Query) return;
+    int visiblePages = 0;
+    for (int i = 0; i < resultTabs->count(); ++i)
+        visiblePages += resultTabs->isTabVisible(i);
+    resultTabs->tabBar()->setVisible(visiblePages > 1);
+}
+
+void QueryPane::showQueryPreview(const quesail::QueryResult &batch) {
+    if (!executing || kind == quesail::WorkspaceTabKind::Definition)
         return;
     if (!previewing_) {
         if (editorFocus)
             setEditorFocus(false);
         model->setResult(batch);
         previewing_ = true;
-        resultTabs->setTabText(resultTabs->indexOf(table), "结果 1");
+        if (kind == quesail::WorkspaceTabKind::Query)
+            resultTabs->setTabText(resultTabs->indexOf(table), "结果 1");
         resultTabs->setCurrentWidget(table);
     } else {
         model->appendPreview(batch);
@@ -1001,19 +1025,22 @@ void QueryPane::discardCachedResults() {
     summary->setText("为释放内存，已清理此标签的缓存结果。可重新执行查询。");
 }
 
-void QueryPane::startExecution(bool analyzeOnly, navidog::TransactionAction action) {
+void QueryPane::startExecution(bool analyzeOnly, quesail::TransactionAction action) {
     executing = true;
     updateResultColumnActions();
-    if (action != navidog::TransactionAction::None)
+    if (action != quesail::TransactionAction::None)
         return;
     if (!analyzeOnly)
         summary->setText("正在执行…");
-    analysis->setPlainText(analyzeOnly ? "正在本地解析 · SQL 未执行" : "正在解析和执行…");
+    if (kind == quesail::WorkspaceTabKind::Query)
+        analysis->setPlainText(analyzeOnly ? "正在本地解析 · SQL 未执行" : "正在解析和执行…");
+    else
+        summary->setWordWrap(false);
     resetResultDetails();
 }
 
-void QueryPane::showReturnedDefinition(const navidog::QueryOutcome &outcome) {
-    if (kind != navidog::WorkspaceTabKind::Definition || outcome.result.cancelled ||
+void QueryPane::showReturnedDefinition(const quesail::QueryOutcome &outcome) {
+    if (kind != quesail::WorkspaceTabKind::Definition || outcome.result.cancelled ||
         !outcome.result.error.isEmpty())
         return;
     const auto &result = outcome.results.isEmpty() ? outcome.result : outcome.results.front();
@@ -1024,7 +1051,7 @@ void QueryPane::showReturnedDefinition(const navidog::QueryOutcome &outcome) {
         if (column.compare("sql", Qt::CaseInsensitive) != 0 &&
             column.compare("definition", Qt::CaseInsensitive) != 0 &&
             column.compare("create_statement", Qt::CaseInsensitive) != 0 &&
-            !(statementDriver_ == navidog::DatabaseKind::ClickHouse && column == "statement") &&
+            !(statementDriver_ == quesail::DatabaseKind::ClickHouse && column == "statement") &&
             !column.startsWith("Create ", Qt::CaseInsensitive))
             continue;
         const auto sql = result.rows.front().value(i).toString();
@@ -1038,13 +1065,17 @@ void QueryPane::showReturnedDefinition(const navidog::QueryOutcome &outcome) {
         auto *page = preview->withActions();
         resultTabs->insertTab(0, page, "对象 SQL");
         resultTabs->setCurrentWidget(page);
+        const bool onlyDefinition = result.columns.size() == 1 ||
+            (result.columns.size() == 2 && result.columns.at(1 - i).compare("table", Qt::CaseInsensitive) == 0);
+        if (onlyDefinition && outcome.results.size() <= 1)
+            resultTabs->setTabVisible(resultTabs->indexOf(table), false);
         return;
     }
 }
 
-void QueryPane::applyOutcome(const navidog::QueryOutcome &outcome,
+void QueryPane::applyOutcome(const quesail::QueryOutcome &outcome,
                              const QString &summaryText,
-                             const navidog::ConnectionProfile *profile,
+                             const quesail::ConnectionProfile *profile,
                              const QueryMessageSource& source) {
     executing = false;
     if (outcome.sessionClosed) {
@@ -1065,42 +1096,47 @@ void QueryPane::applyOutcome(const navidog::QueryOutcome &outcome,
         return;
     }
 
-    const bool hasResults = outcome.transactionAction == navidog::TransactionAction::None;
-    for (const auto& statement : outcome.statementTrace)
-        messages->appendSql(QString("执行 SQL · 第 %1 条").arg(statement.index + 1),
-                            statement.sql, source, statement.begin, statement.end);
-    if (outcome.explained) {
-        for (const auto& command : outcome.estimatedPlan.request.commands)
-            messages->appendSql("执行计划请求", navidog::queryTraceText(command), source, 0, source.length);
-        if (outcome.estimatedPlan.request.genericParameters)
-            messages->appendPlainText("执行计划使用占位符估算，参数值未发送。");
+    const bool hasResults = outcome.transactionAction == quesail::TransactionAction::None;
+    const bool query = kind == quesail::WorkspaceTabKind::Query;
+    if (query) {
+        for (const auto& statement : outcome.statementTrace)
+            messages->appendSql(QString("执行 SQL · 第 %1 条").arg(statement.index + 1),
+                                statement.sql, source, statement.begin, statement.end);
+        if (outcome.explained) {
+            for (const auto& command : outcome.estimatedPlan.request.commands)
+                messages->appendSql("执行计划请求", quesail::queryTraceText(command), source, 0, source.length);
+            if (outcome.estimatedPlan.request.genericParameters)
+                messages->appendPlainText("执行计划使用占位符估算，参数值未发送。");
+        }
+        messages->appendPlainText(QDateTime::currentDateTime().toString("yyyy-MM-dd HH:mm:ss") +
+                                  "  " + summaryText);
+    } else {
+        summary->setWordWrap(!outcome.result.error.isEmpty());
     }
     if (hasResults)
         summary->setText(summaryText);
-    messages->appendPlainText(QDateTime::currentDateTime().toString("yyyy-MM-dd HH:mm:ss") +
-                              "  " + summaryText);
     if (hasResults) {
-        resultExportContext = profile ? navidog::ui::exportContext(*profile, outcome.database, schema)
+        resultExportContext = profile ? quesail::ui::exportContext(*profile, outcome.database, schema)
                                       : scriptExportContext();
-        resultExportDriver = profile ? profile->driver : navidog::DatabaseKind::SQLite;
-        recordResultProfile_ = profile && !profile->readOnly && kind==navidog::WorkspaceTabKind::Query &&
+        resultExportDriver = profile ? profile->driver : quesail::DatabaseKind::SQLite;
+        recordResultProfile_ = profile && !profile->readOnly && kind==quesail::WorkspaceTabKind::Query &&
             !outcome.result.cancelled && outcome.result.error.isEmpty() ? profile->id : QString{};
         showResults(outcome);
     }
     transactionState = outcome.transactionState;
     if (hasResults)
-        dataSource_ = profile && !profile->readOnly && kind == navidog::WorkspaceTabKind::Query &&
+        dataSource_ = profile && !profile->readOnly && kind == quesail::WorkspaceTabKind::Query &&
             !sessionContextChanged && !outcome.sessionClosed ? outcome.dataSource : std::nullopt;
     updateResultColumnActions();
-    if (transactionState == navidog::TransactionState::Active ||
-        transactionState == navidog::TransactionState::Failed) {
+    if (transactionState == quesail::TransactionState::Active ||
+        transactionState == quesail::TransactionState::Failed) {
         const QSignalBlocker blocker(autoCommit);
         autoCommit->setChecked(false);
     }
-    if (outcome.executedStatements > 1)
+    if (query && outcome.executedStatements > 1)
         messages->appendPlainText(QString("已执行 %1 条语句 · %2 个结果")
             .arg(outcome.executedStatements).arg(outcome.results.size()));
-    if (outcome.sessionClosed)
+    if (query && outcome.sessionClosed)
         messages->appendPlainText("此查询会话已关闭；未提交事务已终止。提交时断线的结果请重新查询确认。");
 }
 
@@ -1111,7 +1147,7 @@ bool QueryPane::dirty() const {
         (!editor->largeDocument() && !script.path.isEmpty() && script.text != editor->textSnapshot());
 }
 
-void QueryPane::setScriptDocument(const navidog::ScriptDocument &document) {
+void QueryPane::setScriptDocument(const quesail::ScriptDocument &document) {
     script = document;
     editor->setPlainText(document.text);
     finishScriptLoad();
@@ -1214,7 +1250,7 @@ void QueryPane::restoreScriptState(const QJsonObject &state) {
     script.path = file["path"].toString();
     script.text = editor->toPlainText();
     script.fingerprint = QByteArray::fromBase64(file["fingerprint"].toString().toLatin1());
-    script.encoding = static_cast<navidog::ScriptEncoding>(std::clamp(file["encoding"].toInt(), 0, 3));
+    script.encoding = static_cast<quesail::ScriptEncoding>(std::clamp(file["encoding"].toInt(), 0, 3));
     script.crlf = file["crlf"].toBool();
     editor->document()->setModified(file["modified"].toBool());
     emit documentChanged();
@@ -1245,8 +1281,8 @@ QJsonObject QueryPane::sessionState() const {
         {"resultLayout", resultSplitter->orientation() == Qt::Horizontal ? "beside" : "below"},
         {"editorFocus", editorFocus}, {"outlineOpen", editorArea_->outlineOpen()},
         {"autoCommit", autoCommit->isChecked()},
-        {"kind", kind == navidog::WorkspaceTabKind::Preview ? "preview" :
-                 kind == navidog::WorkspaceTabKind::Definition ? "definition" : "query"},
+        {"kind", kind == quesail::WorkspaceTabKind::Preview ? "preview" :
+                 kind == quesail::WorkspaceTabKind::Definition ? "definition" : "query"},
         {"profileId", profileId}, {"database", database}, {"schema", schema},
         {"rowLimit", limit->currentData().toInt()}};
     if (externalScriptState()) {
@@ -1258,19 +1294,19 @@ QJsonObject QueryPane::sessionState() const {
     }
     return state;
 }
-navidog::ui::ExportContext QueryPane::scriptExportContext() const {
+quesail::ui::ExportContext QueryPane::scriptExportContext() const {
     auto context = selectedExportContext;
     context.connection = connection->itemText(connection->findData(profileId));
     return context;
 }
 bool QueryPane::saveSqlFile(bool saveAs) {
-    if (kind != navidog::WorkspaceTabKind::Query || !scriptReady() || savingScript_)
+    if (kind != quesail::WorkspaceTabKind::Query || !scriptReady() || savingScript_)
         return false;
     const QScopedValueRollback<bool> saving(savingScript_, true);
     auto path = script.path;
     const bool chosen = saveAs || path.isEmpty();
     if (chosen) {
-        path = navidog::ui::chooseExportFile(this, "保存 SQL 文件", scriptExportContext(),
+        path = quesail::ui::chooseExportFile(this, "保存 SQL 文件", scriptExportContext(),
             "查询脚本", "SQL 文件 (*.sql);;所有文件 (*)");
         if (path.isEmpty())
             return false;
@@ -1280,9 +1316,9 @@ bool QueryPane::saveSqlFile(bool saveAs) {
     const auto original = script;
     const bool large = editor->largeDocument();
     const auto save = [&](bool allowChanged) {
-        navidog::ScriptDocument saved;
+        quesail::ScriptDocument saved;
         const auto write = [&] {
-            saved = navidog::writeScriptDocument(original, path, text, allowChanged, navidog::editableScriptBytes);
+            saved = quesail::writeScriptDocument(original, path, text, allowChanged, quesail::editableScriptBytes);
             if (large)
                 saved.text.clear();
         };
@@ -1295,8 +1331,8 @@ bool QueryPane::saveSqlFile(bool saveAs) {
     try {
         try {
             script = save(chosen);
-        } catch (const navidog::ScriptConflict &) {
-            if (navidog::ui::MessageDialog::question(this, "SQL 文件已改变",
+        } catch (const quesail::ScriptConflict &) {
+            if (quesail::ui::MessageDialog::question(this, "SQL 文件已改变",
                     "磁盘上的文件已被其他程序修改或删除。是否用当前编辑内容覆盖？",
                     QMessageBox::Yes | QMessageBox::Cancel, QMessageBox::Cancel) != QMessageBox::Yes)
                 return false;
@@ -1307,7 +1343,7 @@ bool QueryPane::saveSqlFile(bool saveAs) {
         emit documentChanged();
         return true;
     } catch (const std::exception &error) {
-        navidog::ui::MessageDialog::warning(this, "保存 SQL 失败", QString::fromUtf8(error.what()));
+        quesail::ui::MessageDialog::warning(this, "保存 SQL 失败", QString::fromUtf8(error.what()));
         return false;
     }
 }

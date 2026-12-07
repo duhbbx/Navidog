@@ -4,7 +4,7 @@
 #include <QMap>
 #include <QPointer>
 #include <QTextBlock>
-#include "navidog/sql/compiler/formatter.hpp"
+#include "quesail/sql/compiler/formatter.hpp"
 #include "editor_diagnostics.hpp"
 #include "editor_completion.hpp"
 #include <optional>
@@ -13,13 +13,13 @@ QFont sqlTextFont(const QString &family = {}, int size = 12);
 void setSqlTextAppearance(QWidget &, const QString &family, int size, int indent);
 void installSqlTextAppearance(QWidget &);
 void refreshSqlTextAppearances(QWidget &);
-void appendSqlToLog(QPlainTextEdit &, const QString &, navidog::DatabaseKind, const QString &prefix = {},
+void appendSqlToLog(QPlainTextEdit &, const QString &, quesail::DatabaseKind, const QString &prefix = {},
                     const std::shared_ptr<const QString> &copyText = {});
 void appendColoredLogText(QPlainTextEdit &, const QString &, const QColor &,
                           const std::shared_ptr<const QString> &copyText = {});
 class QTextEdit;
 void appendPlainLogText(QTextEdit &, const QString &);
-void appendSqlToLog(QTextEdit &, const QString &, navidog::DatabaseKind,
+void appendSqlToLog(QTextEdit &, const QString &, quesail::DatabaseKind,
                     const std::shared_ptr<const QString> &copyText = {});
 void appendColoredLogText(QTextEdit &, const QString &, const QColor &,
                           const std::shared_ptr<const QString> &copyText = {});
@@ -32,16 +32,16 @@ class QCheckBox;
 class QLabel;
 class QHideEvent;
 class QTreeView;
-namespace navidog::ui { class DiagnosticCard; }
+namespace quesail::ui { class DiagnosticCard; }
 
 class SqlHighlighter;
 class SqlReadOnlyView final : public SqlTextView {
     Q_OBJECT
 public:
     explicit SqlReadOnlyView(QWidget* parent=nullptr);
-    void setDialect(navidog::sql::compiler::Dialect);
-    void setDatabaseKind(navidog::DatabaseKind);
-    void setFormatStyle(const navidog::sql::compiler::FormatStyle &);
+    void setDialect(quesail::sql::compiler::Dialect);
+    void setDatabaseKind(quesail::DatabaseKind);
+    void setFormatStyle(const quesail::sql::compiler::FormatStyle &);
     void setSourceSql(const QString &);
     void setFormattingEnabled(bool enabled);
     QWidget *withActions(bool showCopy = true);
@@ -55,9 +55,9 @@ protected:
 private:
     bool canFormat() const;
     SqlHighlighter* highlighter_;
-    navidog::sql::compiler::Dialect dialect_ = navidog::sql::compiler::Dialect::PostgreSQL;
-    navidog::sql::compiler::SqlExtension extension_ = navidog::sql::compiler::SqlExtension::None;
-    std::optional<navidog::sql::compiler::FormatStyle> formatStyle_;
+    quesail::sql::compiler::Dialect dialect_ = quesail::sql::compiler::Dialect::PostgreSQL;
+    quesail::sql::compiler::SqlExtension extension_ = quesail::sql::compiler::SqlExtension::None;
+    std::optional<quesail::sql::compiler::FormatStyle> formatStyle_;
     QString sourceSql_;
     quint64 formatContext_ = 0;
     bool formattingEnabled_ = true, formatting_ = false;
@@ -83,7 +83,7 @@ public:
     void setPlainText(const QString &text);
 
     void applyPreferences(int fontSize,int indentWidth,bool wordWrap,bool completion=true,int completionPrefix=1);
-    navidog::DatabaseKind databaseKind() const { return diagnosticKind_; }
+    quesail::DatabaseKind databaseKind() const { return diagnosticKind_; }
     void setSnippetCompletions(QVector<QPair<QString,QString>> items) { completionController_->setSnippets(std::move(items)); }
     void setSqlToolsEnabled(bool conversion,bool optimization){conversionEnabled_=conversion;optimizationEnabled_=optimization;}
     void setDebugGutterEnabled(bool);
@@ -104,23 +104,23 @@ public:
     void indentLines(bool remove=false);
     void toggleLineComment();
     void goToLine();
-    void setHighlightDialect(navidog::sql::compiler::Dialect);
-    navidog::sql::compiler::Dialect highlightDialect() const { return highlightDialect_; }
-    void setDatabaseContext(const navidog::ConnectionProfile&, const QString& database,
+    void setHighlightDialect(quesail::sql::compiler::Dialect);
+    quesail::sql::compiler::Dialect highlightDialect() const { return highlightDialect_; }
+    void setDatabaseContext(const quesail::ConnectionProfile&, const QString& database,
                             const QString& schema = {});
-    void setDiagnosticContext(navidog::DatabaseKind, const QString& database={}, const QString& schema={},
-                              bool calciteExtensions=false, navidog::sql::compiler::ServerVersionOptions versions = {});
+    void setDiagnosticContext(quesail::DatabaseKind, const QString& database={}, const QString& schema={},
+                              bool calciteExtensions=false, quesail::sql::compiler::ServerVersionOptions versions = {});
     void setMetadataSyncState(const QString&);
     void setRedisKeys(QVector<QByteArray>);
-    void setMetadataSnapshot(navidog::MetadataSnapshotPtr,
-                             QVector<navidog::MetadataSnapshotPtr> related = {});
-    void setQuerySafetyPolicy(const navidog::QuerySafetyPolicy&);
+    void setMetadataSnapshot(quesail::MetadataSnapshotPtr,
+                             QVector<quesail::MetadataSnapshotPtr> related = {});
+    void setQuerySafetyPolicy(const quesail::QuerySafetyPolicy&);
     void setLiveSafetyMarks(QVector<SqlEditorDiagnostic>);
     const QVector<SqlEditorDiagnostic>& diagnostics() const { return diagnostics_; }
     QString diagnosticAtPosition(int position) const;
     QString diagnosticStatus() const { return diagnosticStatus_; }
-    navidog::sql::compiler::SqlExtension sqlExtension() const { return extension_; }
-    navidog::sql::compiler::ServerVersionOptions serverVersions() const;
+    quesail::sql::compiler::SqlExtension sqlExtension() const { return extension_; }
+    quesail::sql::compiler::ServerVersionOptions serverVersions() const;
 signals:
     void largeDocumentChanged(bool);
     void highlightDialectChanged();
@@ -167,7 +167,7 @@ private:
     QHash<int, HighlightedBlock> highlightedBlocks_;
     bool largeDocument_ = false;
     bool highlightInvalidated_ = true;
-    navidog::sql::compiler::Dialect highlightDialect_ = navidog::sql::compiler::Dialect::PostgreSQL;
+    quesail::sql::compiler::Dialect highlightDialect_ = quesail::sql::compiler::Dialect::PostgreSQL;
     int indentWidth_=4;
     bool completionEnabled_=true;
     int completionPrefix_=1;
@@ -176,16 +176,16 @@ private:
     QVector<SqlEditorDiagnostic> diagnostics_, localDiagnostics_, liveSafetyMarks_;
     void refreshDiagnostics();
     QString diagnosticStatus_;
-    navidog::sql::compiler::ServerVersionOptions serverVersions_;
-    navidog::DatabaseKind diagnosticKind_ = navidog::DatabaseKind::Unknown;
+    quesail::sql::compiler::ServerVersionOptions serverVersions_;
+    quesail::DatabaseKind diagnosticKind_ = quesail::DatabaseKind::Unknown;
     QString diagnosticDatabase_;
-    navidog::MetadataSnapshotPtr compilerMetadata_;
-    navidog::sql::compiler::SqlExtension extension_ = navidog::sql::compiler::SqlExtension::None;
+    quesail::MetadataSnapshotPtr compilerMetadata_;
+    quesail::sql::compiler::SqlExtension extension_ = quesail::sql::compiler::SqlExtension::None;
     void updateEditorSelections();
     void scheduleEditorSelections();
     void requestCompletionForText(const QString&);
     bool selectionUpdatePending_=false;
-    navidog::ui::DiagnosticCard* diagnosticCard_;
+    quesail::ui::DiagnosticCard* diagnosticCard_;
     QPointer<QTreeView> completionList_;
     SqlCompletionController* completionController_;
     int completionRevision_=0;

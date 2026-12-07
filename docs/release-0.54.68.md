@@ -1,4 +1,4 @@
-# Navidog 0.54.68
+# Quesail 0.54.68
 
 ## SQL Server sp_executesql scope and parameters
 

@@ -1,4 +1,4 @@
-# Navidog 0.57.50
+# Quesail 0.57.50
 
 - TDSQL MySQL supports database tools, hash-sharded and broadcast table design, and native table, view, and account operations.
 - Row changes use the shard key and native distributed transactions. Cached result editing checks the logical table and its physical shard identities.

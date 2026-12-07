@@ -1,4 +1,4 @@
-#include "navidog/kafka_commands.hpp"
+#include "quesail/kafka_commands.hpp"
 
 #include "../drivers/collector.hpp"
 
@@ -9,7 +9,7 @@
 #include <cmath>
 #include <limits>
 
-namespace navidog {
+namespace quesail {
 namespace {
 
 using native::fail;

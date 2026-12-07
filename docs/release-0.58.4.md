@@ -1,4 +1,4 @@
-# Navidog 0.58.4
+# Quesail 0.58.4
 
 - Manage Teradata databases and export SQL structures in dependency order. Export covers tables, views, SQL routines, triggers, macros and native indexes. External libraries and objects that require a dedicated migration stop the export with a diagnostic.
 - Edit ordinary persistent tables with a primary key, including eligible query results. Use JDBC transactions for row edits and test-data writes.

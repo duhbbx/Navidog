@@ -1,4 +1,4 @@
-# Navidog 0.57.87
+# Quesail 0.57.87
 
 - Exasol supports `LOCAL` projection aliases and `QUALIFY`, including forward references, type inference, and cycle diagnostics within a query block. Exasol coverage is based on the official grammar and local regression tests.
 - CnosDB retains database options and analyzes `ALTER TABLE` against known timestamp, tag, and field definitions. Tested against a scratch CnosDB 2.4.3.4 instance.

@@ -1,15 +1,15 @@
 #pragma once
-#include "navidog/remote_sqlite.hpp"
+#include "quesail/remote_sqlite.hpp"
 #include "dynamo_sigv4.hpp"
 #include "collector.hpp"
-#include "navidog/consul_commands.hpp"
+#include "quesail/consul_commands.hpp"
 
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QRegularExpression>
 
-namespace navidog::native {
+namespace quesail::native {
 struct ServiceProbeCancelled {};
 
 class ServiceProbe {

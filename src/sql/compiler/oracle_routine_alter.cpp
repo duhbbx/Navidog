@@ -1,10 +1,10 @@
 #include "parser.hpp"
-#include "navidog/sql/compiler/dialect_features.hpp"
+#include "quesail/sql/compiler/dialect_features.hpp"
 #include <algorithm>
 #include <array>
 #include <set>
 
-namespace navidog::sql::compiler {
+namespace quesail::sql::compiler {
 namespace {
 constexpr std::array compilerParameters{"PLSQL_OPTIMIZE_LEVEL", "PLSQL_CODE_TYPE", "PLSQL_DEBUG",
     "PLSQL_WARNINGS", "PLSQL_CCFLAGS", "PLSCOPE_SETTINGS", "NLS_LENGTH_SEMANTICS"};
@@ -154,4 +154,4 @@ Statement Parser::oracleRoutineAlter() {
   }
   return statement;
 }
-} // namespace navidog::sql::compiler
+} // namespace quesail::sql::compiler

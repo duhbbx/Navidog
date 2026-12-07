@@ -1,6 +1,6 @@
 #include "postgres_publication.hpp"
 #include "frontends/frontends.hpp"
-#include "navidog/sql/compiler/operator_catalog.hpp"
+#include "quesail/sql/compiler/operator_catalog.hpp"
 
 #include <algorithm>
 #include <array>
@@ -8,7 +8,7 @@
 #include <unordered_set>
 #include <utility>
 
-namespace navidog::sql::compiler {
+namespace quesail::sql::compiler {
 namespace {
 using Action = PgPublicationAction;
 using MemberKind = PgPublicationMemberKind;
@@ -500,4 +500,4 @@ std::shared_ptr<const ModelPgPublication> lowerPgPublication(Compilation &c, con
   return model;
 }
 
-} // namespace navidog::sql::compiler
+} // namespace quesail::sql::compiler

@@ -1,7 +1,7 @@
 #pragma once
 
-#include "navidog/sql.hpp"
-#include "navidog/sql/compiler/compiler.hpp"
+#include "quesail/sql.hpp"
+#include "quesail/sql/compiler/compiler.hpp"
 #include <QMap>
 #include <QPlainTextEdit>
 #include <QTextBlock>
@@ -29,8 +29,8 @@ protected:
     void updateMargins();
     void setGutterBlockCountHint(int count) { gutterBlockCountHint_ = count; }
     void observeSqlDocument();
-    void setFoldDialect(navidog::sql::compiler::Dialect, navidog::sql::Dialect,
-                        navidog::sql::compiler::SqlExtension, bool enabled = true);
+    void setFoldDialect(quesail::sql::compiler::Dialect, quesail::sql::Dialect,
+                        quesail::sql::compiler::SqlExtension, bool enabled = true);
     void disableFolding();
     void addFoldActions(QMenu &, const QContextMenuEvent &);
     void revealSqlLine(const QTextBlock &);
@@ -56,9 +56,9 @@ private:
     int gutterBlockCountHint_ = 0;
     bool foldingEnabled_ = true, foldBusy_ = false, updatingVisibility_ = false;
     bool foldsCurrent_ = false;
-    navidog::sql::compiler::Dialect dialect_ = navidog::sql::compiler::Dialect::PostgreSQL;
-    navidog::sql::Dialect lexicalDialect_ = navidog::sql::Dialect::PostgreSQL;
-    navidog::sql::compiler::SqlExtension extension_ = navidog::sql::compiler::SqlExtension::None;
+    quesail::sql::compiler::Dialect dialect_ = quesail::sql::compiler::Dialect::PostgreSQL;
+    quesail::sql::Dialect lexicalDialect_ = quesail::sql::Dialect::PostgreSQL;
+    quesail::sql::compiler::SqlExtension extension_ = quesail::sql::compiler::SqlExtension::None;
 
     void invalidateFolds();
     void computeFolds();

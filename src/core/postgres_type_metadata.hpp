@@ -1,9 +1,9 @@
 #pragma once
 
-#include "navidog/metadata_cache.hpp"
+#include "quesail/metadata_cache.hpp"
 #include <functional>
 
-namespace navidog::metadata_detail {
+namespace quesail::metadata_detail {
 // Stored in the existing object kind/type and member columns. Older caches
 // carry the names without a shape.
 inline constexpr auto postgresComposite = "postgres-composite";

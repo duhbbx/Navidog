@@ -1,4 +1,4 @@
-# Navidog 0.57.22
+# Quesail 0.57.22
 
 - Remove trailing ellipses from button, toolbar and menu action names throughout the desktop app, including navigation context menus, SQL tools, connection management, exports, SSH/SFTP and driver settings.
 - Stop appending ellipses to generated object actions. Keep action names consistent when buttons change their labels or appear in overflow menus.

@@ -1,11 +1,11 @@
-#include "navidog/sql/optimizer/plan_sql.hpp"
+#include "quesail/sql/optimizer/plan_sql.hpp"
 #include "optimizer_internal.hpp"
-#include "navidog/sql/compiler/operator_catalog.hpp"
+#include "quesail/sql/compiler/operator_catalog.hpp"
 #include <algorithm>
 #include <cmath>
 #include <map>
 
-namespace navidog::sql::optimizer {
+namespace quesail::sql::optimizer {
 namespace {
 using namespace compiler;
 
@@ -451,7 +451,7 @@ class PlanRenderer {
     }
   }
   static std::string cteName(QueryId id) {
-    return "navidog_cte_"+std::to_string(id);
+    return "quesail_cte_"+std::to_string(id);
   }
   const ModelTable &relationalBinding(const RelNode &n) {
     const auto &q=modelQuery(plan,n.query);
@@ -978,7 +978,7 @@ class PlanRenderer {
     }
   }
   void setBranchAggregate(const RelNode &n,const Demand &needed,bool visible,std::size_t depth) {
-    constexpr std::string_view branchName="navidog_branch";
+    constexpr std::string_view branchName="quesail_branch";
     Input combined{&n,"r"+std::to_string(++nextAlias),Demand(n.outputs.size(),true)};
     write("SELECT ");
     inputColumns(n,combined,needed,visible);
@@ -1717,4 +1717,4 @@ GeneratedSql generatePlanSql(const OptimizationResult &result, GenerationOptions
   }
   return generatePlanSql(plan, fallback, std::move(options));
 }
-} // namespace navidog::sql::optimizer
+} // namespace quesail::sql::optimizer

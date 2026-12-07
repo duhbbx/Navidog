@@ -1,9 +1,9 @@
 #include "parser.hpp"
 #include "postgres_explain.hpp"
-#include "navidog/sql/compiler/dialect_features.hpp"
+#include "quesail/sql/compiler/dialect_features.hpp"
 #include <algorithm>
 
-namespace navidog::sql::compiler {
+namespace quesail::sql::compiler {
 namespace {
 std::optional<bool> booleanOption(std::string_view value) {
   const auto word = asciiUpper(value);

@@ -1,4 +1,4 @@
-# Navidog 0.54.53
+# Quesail 0.54.53
 
 ## Completion for database object management
 

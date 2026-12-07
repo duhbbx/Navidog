@@ -1,11 +1,11 @@
-#include "navidog/database_sql.hpp"
-#include "navidog/metadata_cache.hpp"
+#include "quesail/database_sql.hpp"
+#include "quesail/metadata_cache.hpp"
 #include "postgres_type_metadata.hpp"
 #include "sqlserver_type_metadata.hpp"
 #include <algorithm>
 #include <map>
 #include <set>
-namespace navidog {
+namespace quesail {
 sql::compiler::ServerVersionOptions compilerVersionsWithMetadata(
     sql::compiler::ServerVersionOptions versions, DatabaseKind kind, const QString &database,
     const MetadataSnapshotPtr &snapshot) {
@@ -780,4 +780,4 @@ bool MetadataCatalog::routineLookupComplete(
   return snapshot_ && snapshot_->routinesComplete &&
          (procedure || name.size() > 1) && tableLookupComplete(ctx, name);
 }
-} // namespace navidog
+} // namespace quesail

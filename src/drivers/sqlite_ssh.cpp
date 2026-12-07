@@ -1,9 +1,9 @@
-#include "navidog/database.hpp"
-#include "navidog/ssh_tunnel.hpp"
+#include "quesail/database.hpp"
+#include "quesail/ssh_tunnel.hpp"
 #include "collector.hpp"
 #include "sqlite_ssh_protocol.hpp"
 
-namespace navidog {
+namespace quesail {
 namespace {
 class SshSqliteDatabase final : public Database {
     std::unique_ptr<SshWorkerChannel> channel_;

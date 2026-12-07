@@ -4,7 +4,7 @@
 #include <QSet>
 #include <cmath>
 
-namespace navidog {
+namespace quesail {
 
 bool supportsVectorService(DatabaseKind kind) {
     return kind == DatabaseKind::Milvus || kind == DatabaseKind::Qdrant || kind == DatabaseKind::Weaviate ||

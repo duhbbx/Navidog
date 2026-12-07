@@ -1,19 +1,19 @@
-#include "navidog/kwdb.hpp"
-#include "navidog/questdb.hpp"
-#include "navidog/tdengine.hpp"
-#include "navidog/iotdb.hpp"
-#include "navidog/cnosdb.hpp"
-#include "navidog/kylin_catalog.hpp"
+#include "quesail/kwdb.hpp"
+#include "quesail/questdb.hpp"
+#include "quesail/tdengine.hpp"
+#include "quesail/iotdb.hpp"
+#include "quesail/cnosdb.hpp"
+#include "quesail/kylin_catalog.hpp"
 #include "postgres_catalog_names.hpp"
-#include "navidog/package_design.hpp"
-#include "navidog/snowflake_catalog.hpp"
-#include "navidog/databricks_catalog.hpp"
-#include "navidog/hive_catalog.hpp"
-#include "navidog/impala_catalog.hpp"
-#include "navidog/sequence_design.hpp"
-#include "navidog/cql_indexes.hpp"
-#include "navidog/vendor_routines.hpp"
-#include "navidog/manticore.hpp"
+#include "quesail/package_design.hpp"
+#include "quesail/snowflake_catalog.hpp"
+#include "quesail/databricks_catalog.hpp"
+#include "quesail/hive_catalog.hpp"
+#include "quesail/impala_catalog.hpp"
+#include "quesail/sequence_design.hpp"
+#include "quesail/cql_indexes.hpp"
+#include "quesail/vendor_routines.hpp"
+#include "quesail/manticore.hpp"
 #include "database_search_internal.hpp"
 #include "ignite3_objects.hpp"
 #include "ignite2_objects.hpp"
@@ -23,7 +23,7 @@
 #include <QSet>
 #include <algorithm>
 
-namespace navidog::search_detail {
+namespace quesail::search_detail {
 namespace {
 using K = DatabaseKind;
 QString lit(const QString& value, K kind) {

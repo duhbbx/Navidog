@@ -1,7 +1,7 @@
 #include "frontends.hpp"
-#include "navidog/sql/compiler/dialect_features.hpp"
+#include "quesail/sql/compiler/dialect_features.hpp"
 
-namespace navidog::sql::compiler {
+namespace quesail::sql::compiler {
 Parser::DmlGrammar OpenGaussParser::dmlGrammar() const {
   auto grammar = PostgreSQLParser::dmlGrammar();
   grammar.openGaussDuplicateKey = featureStatus(context_.dialect, context_.options, SqlFeature::OpenGaussDuplicateKey) ==
@@ -10,4 +10,4 @@ Parser::DmlGrammar OpenGaussParser::dmlGrammar() const {
                      FeatureStatus::Available;
   return grammar;
 }
-} // namespace navidog::sql::compiler
+} // namespace quesail::sql::compiler

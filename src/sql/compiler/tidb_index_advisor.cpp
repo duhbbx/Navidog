@@ -1,9 +1,9 @@
-#include "navidog/sql/compiler/dialect_features.hpp"
+#include "quesail/sql/compiler/dialect_features.hpp"
 #include "parser.hpp"
 #include <array>
 #include <charconv>
 
-namespace navidog::sql::compiler {
+namespace quesail::sql::compiler {
 namespace {
 using Option = TiDbAdvisorOptionKind;
 constexpr std::array optionNames{
@@ -147,4 +147,4 @@ Statement Parser::tiDbIndexAdvisor() {
   } while (eat(","));
   return result;
 }
-} // namespace navidog::sql::compiler
+} // namespace quesail::sql::compiler

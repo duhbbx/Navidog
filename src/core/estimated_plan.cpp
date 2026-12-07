@@ -1,5 +1,5 @@
-#include "navidog/estimated_plan.hpp"
-#include "navidog/types.hpp"
+#include "quesail/estimated_plan.hpp"
+#include "quesail/types.hpp"
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -10,7 +10,7 @@
 #include <algorithm>
 #include <cmath>
 #include <stdexcept>
-namespace navidog {
+namespace quesail {
 namespace {
 std::optional<double> number(const QJsonValue &v) {
   bool ok = v.isDouble();
@@ -940,4 +940,4 @@ QByteArray estimatedPlanJson(const EstimatedPlan &plan, int maxBytes) {
     throw std::runtime_error("执行计划报告超过导出字节限额");
   return bytes;
 }
-} // namespace navidog
+} // namespace quesail

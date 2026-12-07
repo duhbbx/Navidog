@@ -1,4 +1,4 @@
-# Navidog 0.58.69
+# Quesail 0.58.69
 
 - Custom JDBC and JDBCX table data and navigation can open the table designer for ordinary PostgreSQL 12+, H2 2.x, and HyperSQL 2.7.x tables.
 - The designer previews and saves one supported change at a time: append an ordinary field, rename it, set or clear its default, or change nullability. It checks the catalog and columns again before issuing DDL.

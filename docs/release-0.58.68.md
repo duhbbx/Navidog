@@ -1,4 +1,4 @@
-# Navidog 0.58.68
+# Quesail 0.58.68
 
 - Custom JDBC and JDBCX can export cached table pages and query results as INSERT scripts for PostgreSQL, SQL Server, H2, HyperSQL and Derby. The JDBC session supplies the product identity when it returns each result.
 - Table-page exports omit generated fields and preserve supported identity values. CSV and JSON are available for other products.

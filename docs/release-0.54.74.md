@@ -1,4 +1,4 @@
-# Navidog 0.54.74
+# Quesail 0.54.74
 
 ## PostgreSQL SQL editor
 

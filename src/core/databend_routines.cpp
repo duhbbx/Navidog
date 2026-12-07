@@ -1,5 +1,5 @@
-#include "navidog/databend_routines.hpp"
-#include "navidog/database_sql.hpp"
+#include "quesail/databend_routines.hpp"
+#include "quesail/database_sql.hpp"
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -8,7 +8,7 @@
 #include <stdexcept>
 #include <algorithm>
 
-namespace navidog {
+namespace quesail {
 namespace {
 [[noreturn]] void fail(const QString& message) { throw std::runtime_error(message.toStdString()); }
 QString q(QString name) {
@@ -259,4 +259,4 @@ SourceDesignResult applyDatabendRoutine(const ConnectionProfile& p,const SourceD
     }
     return out;
 }
-} // namespace navidog
+} // namespace quesail

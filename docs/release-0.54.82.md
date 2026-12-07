@@ -1,4 +1,4 @@
-# Navidog 0.54.82
+# Quesail 0.54.82
 
 - PostgreSQL, SQLite, MySQL, MariaDB and SQL Server parse expression-level `COLLATE` into a dedicated SQL AST and IR node. The formatter and same-dialect generator preserve its operand, order and identifier spelling.
 - Completion offers `COLLATE` after an eligible expression. At the name slot it suggests built-in collation names. Columns, table references and functions remain available in their surrounding scopes, including routine bodies.

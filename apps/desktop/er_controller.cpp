@@ -15,9 +15,9 @@
 #include <QTimer>
 #include <algorithm>
 
-namespace m = navidog::er;
-namespace ui = navidog::ui;
-using K = navidog::DatabaseKind;
+namespace m = quesail::er;
+namespace ui = quesail::ui;
+using K = quesail::DatabaseKind;
 
 ErPane* MainWindow::createErPane() {
     auto* pane = new ErPane(QDir(dataDirectory_).filePath("er-drafts"));
@@ -39,7 +39,7 @@ ErPane* MainWindow::createErPane() {
         auto* form=new QFormLayout(dialog);
         auto* connections=new ui::Select;connections->setObjectName("erCompareConnection");
         for(const auto& p:profiles_) if(m::supportsReverse(p.driver) &&
-            (p.driver==pane->project().driver || (navidog::isMySqlFamily(p.driver) && navidog::isMySqlFamily(pane->project().driver))))
+            (p.driver==pane->project().driver || (quesail::isMySqlFamily(p.driver) && quesail::isMySqlFamily(pane->project().driver))))
             connections->addItem(ui::connectionListIcon(p.driver), p.name, p.id);
         auto* database=new ui::ContextSelect;database->setEditable(true);database->setObjectName("erCompareDatabase");
         auto* schema=new ui::ContextSelect;schema->setEditable(true);schema->setObjectName("erCompareSchema");
@@ -63,7 +63,7 @@ ErPane* MainWindow::createErPane() {
                 if(!node.database.isEmpty() && database->findText(node.database)<0) database->addItem(node.database);
             database->setCurrentText(same && !pane->project().database.isEmpty()?pane->project().database:p->database);
             database->setEnabled(p->driver!=K::SQLite && p->driver!=K::Oracle);
-            schema->setEnabled(!navidog::isMySqlFamily(p->driver) && p->driver!=K::SQLite);
+            schema->setEnabled(!quesail::isMySqlFamily(p->driver) && p->driver!=K::SQLite);
             schema->setCurrentText(same?pane->project().schema:QString{});
             fillSchemas();
             schema->lineEdit()->setPlaceholderText("留空使用连接当前 Schema");
@@ -80,7 +80,7 @@ ErPane* MainWindow::createErPane() {
             if(p==profiles_.end() || !promptPassword(*p)) return;
             auto profile=*p;profile.advanced.initialSql.clear();
             if(profile.driver!=K::SQLite && profile.driver!=K::Oracle) profile.database=database->currentText().trimmed();
-            m::ImportOptions options;options.schema=navidog::isMySqlFamily(profile.driver)?profile.database:schema->currentText().trimmed();
+            m::ImportOptions options;options.schema=quesail::isMySqlFamily(profile.driver)?profile.database:schema->currentText().trimmed();
             QTimer::singleShot(0,guard,[guard,profile=std::move(profile),options=std::move(options)]() mutable {
                 if(guard) guard->compareWith(std::move(profile),std::move(options));
             });
@@ -106,7 +106,7 @@ ErPane* MainWindow::createErPane() {
         const auto& model = pane->project();
         QString id = model.profileId;
         const auto sameDriver = [&](const auto& p) {
-            return p.driver == model.driver || (navidog::isMySqlFamily(p.driver) && navidog::isMySqlFamily(model.driver));
+            return p.driver == model.driver || (quesail::isMySqlFamily(p.driver) && quesail::isMySqlFamily(model.driver));
         };
         auto profile = std::find_if(profiles_.cbegin(),profiles_.cend(),[&](const auto& p){return p.id==id && sameDriver(p) && !p.readOnly;});
         if (profile == profiles_.cend()) {
@@ -127,7 +127,7 @@ ErPane* MainWindow::createErPane() {
         }
         auto targetDatabase = model.database;
         if (model.driver == K::SQLite || id != model.profileId) targetDatabase.clear();
-        newQuery(sql,id,targetDatabase,navidog::WorkspaceTabKind::Query,model.schema);
+        newQuery(sql,id,targetDatabase,quesail::WorkspaceTabKind::Query,model.schema);
         status_->setText("已打开模型 SQL，等待手动运行");
         return true;
     };
@@ -147,14 +147,14 @@ void MainWindow::newErProject() {
     auto* schema = new ui::TextInput;
     schema->setObjectName("erProjectSchema");
     for (K kind : {K::MySQL,K::PostgreSQL,K::SQLite,K::Oracle,K::SQLServer,K::MariaDB,K::OceanBase,K::TiDB})
-        dialect->addItem(navidog::databaseKindName(kind),int(kind));
+        dialect->addItem(quesail::databaseKindName(kind),int(kind));
     const auto defaultSchema = [&] {
         const auto kind = K(dialect->currentData().toInt());
         schema->setText(kind == K::SQLite ? "main" : kind == K::PostgreSQL ? "public" : kind == K::SQLServer ? "dbo" : "");
         version->clear();
-        version->addItem("自动 / 通用版本",int(navidog::DatabaseVersion::Auto));
-        for (const auto& value : navidog::versionsFor(kind))
-            if (value.version != navidog::DatabaseVersion::Auto)
+        version->addItem("自动 / 通用版本",int(quesail::DatabaseVersion::Auto));
+        for (const auto& value : quesail::versionsFor(kind))
+            if (value.version != quesail::DatabaseVersion::Auto)
                 version->addItem(QString::fromUtf8(value.name),int(value.version));
     };
     connect(dialect,QOverload<int>::of(&QComboBox::currentIndexChanged),&dialog,defaultSchema);
@@ -172,24 +172,24 @@ void MainWindow::newErProject() {
     m::Project project;
     if (!name->text().trimmed().isEmpty()) project.title = name->text().trimmed();
     project.driver = K(dialect->currentData().toInt());
-    project.version = navidog::DatabaseVersion(version->currentData().toInt());
+    project.version = quesail::DatabaseVersion(version->currentData().toInt());
     project.schema = schema->text().trimmed();
-    if (navidog::isMySqlFamily(project.driver)) project.database = project.schema;
+    if (quesail::isMySqlFamily(project.driver)) project.database = project.schema;
     createErPane()->useProject(std::move(project));
 }
 
 void MainWindow::openErProject() {
-    const auto path = QFileDialog::getOpenFileName(this,"打开 ER 模型",{},"Navidog ER (*.naver.json *.json)");
+    const auto path = QFileDialog::getOpenFileName(this,"打开 ER 模型",{},"Quesail ER (*.naver.json *.json)");
     if (!path.isEmpty()) createErPane()->openFile(path);
 }
 
 void MainWindow::importErProject(QTreeWidgetItem* context) {
     const auto selectedId = context ? context->data(0,Qt::UserRole).toString() : QString{};
-    const auto node = context ? context->data(0,Qt::UserRole+2).value<navidog::CatalogNode>() : navidog::CatalogNode{};
+    const auto node = context ? context->data(0,Qt::UserRole+2).value<quesail::CatalogNode>() : quesail::CatalogNode{};
     importErProject(selectedId, node);
 }
 
-void MainWindow::importErProject(const QString& selectedId, const navidog::CatalogNode& node) {
+void MainWindow::importErProject(const QString& selectedId, const quesail::CatalogNode& node) {
     if (auto* existing = findChild<QDialog*>("erImportDialog")) {
         existing->raise();
         existing->activateWindow();
@@ -232,11 +232,11 @@ void MainWindow::importErProject(const QString& selectedId, const navidog::Catal
         const bool specific = selectedId == currentId;
         physicalDatabase->setText(specific && !node.database.isEmpty() && k != K::SQLite ? node.database : p->database);
         physicalDatabase->setEnabled(k != K::SQLite && k != K::Oracle && k!=K::ManticoreSearch && k!=K::Access);
-        schema->setEnabled(k != K::SQLite && k!=K::ManticoreSearch && k!=K::Access && k!=K::ClickHouse && !navidog::isMySqlFamily(k));
+        schema->setEnabled(k != K::SQLite && k!=K::ManticoreSearch && k!=K::Access && k!=K::ClickHouse && !quesail::isMySqlFamily(k));
         schema->setPlaceholderText("留空读取连接的当前 Schema");
         schema->setText(specific ? node.schema : QString{});
         if (specific && (node.kind == "table" || node.kind == "view"))
-            names->setText(navidog::quoteIdentifier(node.object,K::PostgreSQL));
+            names->setText(quesail::quoteIdentifier(node.object,K::PostgreSQL));
         else names->clear();
     };
     connect(connections,QOverload<int>::of(&QComboBox::currentIndexChanged),dialog,defaults);
@@ -259,10 +259,10 @@ void MainWindow::importErProject(const QString& selectedId, const navidog::Catal
         try {
             request.schema = schema->text().trimmed();
             request.nameContains = contains->text().trimmed();
-            request.exactNames = navidog::parseIdentifierList(names->text());
+            request.exactNames = quesail::parseIdentifierList(names->text());
             request.includeViews = view->isChecked();
         } catch (const std::exception& e) {
-            navidog::ui::MessageDialog::warning(dialog,"对象名称无效",QString::fromUtf8(e.what()));
+            quesail::ui::MessageDialog::warning(dialog,"对象名称无效",QString::fromUtf8(e.what()));
             return;
         }
         import->setEnabled(false);
@@ -280,7 +280,7 @@ void MainWindow::importErProject(const QString& selectedId, const navidog::Catal
                 if (scoped.driver != K::SQLite && scoped.driver != K::Oracle) scoped.database = db;
                 scoped.advanced.initialSql.clear();
                 if (scoped.driver == K::SQLite) scoped.readOnly = true;
-                if (navidog::isMySqlFamily(scoped.driver)) request.schema = scoped.database;
+                if (quesail::isMySqlFamily(scoped.driver)) request.schema = scoped.database;
                 auto* pane = createErPane();
                 if (restoreFocus)
                     navigation_->focusTree();

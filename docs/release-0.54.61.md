@@ -1,4 +1,4 @@
-# Navidog 0.54.61
+# Quesail 0.54.61
 
 ## Oracle package specification and body scope
 

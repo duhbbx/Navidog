@@ -1,11 +1,11 @@
-#include "navidog/db2_materialized_query.hpp"
-#include "navidog/database_sql.hpp"
-#include "navidog/namespace_design.hpp"
-#include "navidog/sql.hpp"
+#include "quesail/db2_materialized_query.hpp"
+#include "quesail/database_sql.hpp"
+#include "quesail/namespace_design.hpp"
+#include "quesail/sql.hpp"
 #include <algorithm>
 #include <QSet>
 
-namespace navidog {
+namespace quesail {
 namespace {
 constexpr auto db2 = DatabaseKind::Db2;
 

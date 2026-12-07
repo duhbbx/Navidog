@@ -1,11 +1,11 @@
-#include "navidog/debugger.hpp"
+#include "quesail/debugger.hpp"
 #include "postgres_catalog_names.hpp"
 #include "mysql_routine_debugger.hpp"
 #include "dameng_debugger.hpp"
 #include "yashan_debugger.hpp"
 #include "intersystems_debugger.hpp"
-#include "navidog/database_sql.hpp"
-#include "navidog/sql.hpp"
+#include "quesail/database_sql.hpp"
+#include "quesail/sql.hpp"
 #include <QDateTime>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -18,7 +18,7 @@
 #include <mutex>
 #include <thread>
 
-namespace navidog {
+namespace quesail {
 namespace {
 using K = DatabaseKind;
 [[noreturn]] void fail(const QString &s) {
@@ -134,7 +134,7 @@ void jsonChildren(DebugVariable &parent, const QJsonValue &json, int &budget,
 }
 QString logName(K k, const QString &schema = {}) {
     return (schema.isEmpty() ? QString{} : quoteIdentifier(schema, k) + ".") +
-           quoteIdentifier("navidog_debug_log", k);
+           quoteIdentifier("quesail_debug_log", k);
 }
 QString castText(K k, const QString &name) {
     if (k == K::SQLServer)
@@ -236,7 +236,7 @@ DebugCapabilities debugCapabilities(K k, const QString &version) {
             c.level = DebugLevel::Limited;
             c.backend = DebugBackend::SqlServerExternal;
             c.summary = "SQL Server T-SQL 交互调试需要 Windows / DCOM "
-                        "调试组件。Navidog 当前驱动不提供该协议，可生成调用 "
+                        "调试组件。Quesail 当前驱动不提供该协议，可生成调用 "
                         "SQL 在 Visual Studio 中调试，或使用输出 / 日志辅助。";
         }
     } else if (supportsSplFileTrace(k)) {
@@ -251,7 +251,7 @@ DebugCapabilities debugCapabilities(K k, const QString &version) {
         c.summary = "使用当前编辑内容内联试跑 SQL 函数，查看返回值、错误及耗时。";
     } else
         c.summary = databaseKindName(k) +
-                    " 没有 Navidog "
+                    " 没有 Quesail "
                     "可用的服务端交互调试接口。使用输出、日志追踪"
                     "或选区执行；这些操作不会模拟服务端断点。";
     return c;
@@ -757,31 +757,31 @@ QString debugOutputSql(K kind, const QStringList &variables,
 }
 static QString debugLogTableDefinitionSql(K k) {
     if (usesOracleSql(k))
-        return "CREATE TABLE navidog_debug_log (id NUMBER GENERATED ALWAYS AS "
+        return "CREATE TABLE quesail_debug_log (id NUMBER GENERATED ALWAYS AS "
                "IDENTITY PRIMARY KEY, run_id VARCHAR2(64) NOT NULL, "
                "recorded_at TIMESTAMP DEFAULT SYSTIMESTAMP, routine_name "
                "VARCHAR2(512), variable_name VARCHAR2(256), variable_value "
                "CLOB);";
     if (k == K::SQLServer)
-        return "IF OBJECT_ID(N'navidog_debug_log', N'U') IS NULL\nCREATE TABLE "
-               "navidog_debug_log (id BIGINT IDENTITY(1,1) PRIMARY KEY, run_id "
+        return "IF OBJECT_ID(N'quesail_debug_log', N'U') IS NULL\nCREATE TABLE "
+               "quesail_debug_log (id BIGINT IDENTITY(1,1) PRIMARY KEY, run_id "
                "NVARCHAR(64) NOT NULL, recorded_at DATETIME2 DEFAULT "
                "SYSUTCDATETIME(), routine_name NVARCHAR(512), variable_name "
                "NVARCHAR(256), variable_value NVARCHAR(MAX));";
     if (isMySqlFamily(k))
-        return "CREATE TABLE IF NOT EXISTS navidog_debug_log (id BIGINT "
+        return "CREATE TABLE IF NOT EXISTS quesail_debug_log (id BIGINT "
                "AUTO_INCREMENT PRIMARY KEY, run_id VARCHAR(64) NOT NULL, "
                "recorded_at TIMESTAMP(6) DEFAULT CURRENT_TIMESTAMP(6), "
                "routine_name VARCHAR(512), variable_name VARCHAR(256), "
                "variable_value LONGTEXT, INDEX debug_run_order (run_id, id));";
     if (usesPostgresCompatibleSql(k))
-        return "CREATE TABLE IF NOT EXISTS navidog_debug_log (id BIGINT "
+        return "CREATE TABLE IF NOT EXISTS quesail_debug_log (id BIGINT "
                "GENERATED ALWAYS AS IDENTITY PRIMARY KEY, run_id VARCHAR(64) "
                "NOT NULL, recorded_at TIMESTAMPTZ DEFAULT clock_timestamp(), "
                "routine_name TEXT, variable_name TEXT, variable_value "
-               "TEXT);\nCREATE INDEX IF NOT EXISTS navidog_debug_run_order ON "
-               "navidog_debug_log(run_id,id);";
-    return "CREATE TABLE IF NOT EXISTS navidog_debug_log (id INTEGER PRIMARY "
+               "TEXT);\nCREATE INDEX IF NOT EXISTS quesail_debug_run_order ON "
+               "quesail_debug_log(run_id,id);";
+    return "CREATE TABLE IF NOT EXISTS quesail_debug_log (id INTEGER PRIMARY "
            "KEY AUTOINCREMENT, run_id TEXT NOT NULL, recorded_at TEXT DEFAULT "
            "CURRENT_TIMESTAMP, routine_name TEXT, variable_name TEXT, "
            "variable_value TEXT);";
@@ -794,7 +794,7 @@ QString debugLogTableSql(K k, const QString &schema) {
                "NULL, recorded_at DATETIME2 DEFAULT SYSUTCDATETIME(), "
                "routine_name NVARCHAR(512), variable_name NVARCHAR(256), "
                "variable_value NVARCHAR(MAX));";
-    return debugLogTableDefinitionSql(k).replace("navidog_debug_log",
+    return debugLogTableDefinitionSql(k).replace("quesail_debug_log",
                                                  logName(k, schema));
 }
 QString debugLogInsertSql(K k, const QString &run, const QString &routine,
@@ -827,7 +827,7 @@ QString debugTraceSql(K k, const QString &run, const QString &variable,
 }
 QString debugContextText(const DebugStart &start, const DebugSnapshot &snap) {
     QString out =
-        "Navidog 数据库调试上下文\n时间：" +
+        "Quesail 数据库调试上下文\n时间：" +
         QDateTime::currentDateTime().toString(Qt::ISODate) + "\n例程：" +
         start.definition.node.schema + "." + start.definition.node.object +
         "\n状态：" + debugStateName(snap.state) + "\n行号：" +
@@ -2143,4 +2143,4 @@ std::optional<DebugSnapshot> DebugSession::heartbeat() {
         checked(*d.control, "BEGIN DBMS_DEBUG.PING; END;", cancellation());
     return std::nullopt;
 }
-} // namespace navidog
+} // namespace quesail

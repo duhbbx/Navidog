@@ -1,11 +1,11 @@
 #pragma once
-#include "navidog/types.hpp"
+#include "quesail/types.hpp"
 #include <QNetworkAccessManager>
 #include <QSslConfiguration>
 #include <QUrl>
 #include <functional>
 
-namespace navidog::native {
+namespace quesail::native {
 using HttpHeaders = QVector<QPair<QByteArray, QByteArray>>;
 struct HttpResponse {
     int status = 0;

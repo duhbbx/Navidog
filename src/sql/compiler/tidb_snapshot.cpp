@@ -1,8 +1,8 @@
 #include "parser.hpp"
-#include "navidog/sql/compiler/operator_catalog.hpp"
+#include "quesail/sql/compiler/operator_catalog.hpp"
 #include <algorithm>
 
-namespace navidog::sql::compiler {
+namespace quesail::sql::compiler {
 bool Parser::tiDbSnapshotAhead() const {
   return context_.dialect == Dialect::TiDB && at("AS") && at("OF", 1);
 }
@@ -208,4 +208,4 @@ void validateTiDbSnapshots(Compilation &c) {
                "TiDB historical reads require the same AS OF TIMESTAMP on every base-table reference");
   }
 }
-} // namespace navidog::sql::compiler
+} // namespace quesail::sql::compiler

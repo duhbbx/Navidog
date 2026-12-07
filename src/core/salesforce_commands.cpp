@@ -1,4 +1,4 @@
-#include "navidog/salesforce_commands.hpp"
+#include "quesail/salesforce_commands.hpp"
 
 #include "../drivers/collector.hpp"
 
@@ -6,7 +6,7 @@
 #include <QRegularExpression>
 #include <QUrl>
 
-namespace navidog {
+namespace quesail {
 
 QByteArray salesforceApiPath(const QString& detectedVersion) {
     static const QRegularExpression version(R"(\AAPI-([0-9]{2,3}\.0)\z)");

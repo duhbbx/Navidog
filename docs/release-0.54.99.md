@@ -1,4 +1,4 @@
-# Navidog 0.54.99
+# Quesail 0.54.99
 
 - Data generation samples the declared values of required MySQL-compatible `ENUM` columns that have no explicit default. Preview and writes use current table metadata, including when a saved rule previously selected the database default for such a column.
 - The generation grid shows the available enum values. Columns with explicit database defaults still use them by default.

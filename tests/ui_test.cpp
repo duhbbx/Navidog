@@ -5,9 +5,9 @@
 #include "redis_tools_dialog.hpp"
 #include "redis_workspace_tools.hpp"
 #include "redis_value_formats.hpp"
-#include "navidog/database.hpp"
+#include "quesail/database.hpp"
 #include "workspace_session_store.hpp"
-#include "navidog/ssh_tunnel.hpp"
+#include "quesail/ssh_tunnel.hpp"
 #include <QInputDialog>
 #include "components.hpp"
 #include "java_launch_dialog.hpp"
@@ -17,13 +17,13 @@
 #include "debug_controller.hpp"
 #include "mysql_accounts_pane.hpp"
 #include "server_accounts_pane.hpp"
-#include "navidog/query_parameters.hpp"
-#include "navidog/query_snippets.hpp"
-#include "navidog/node_actions.hpp"
+#include "quesail/query_parameters.hpp"
+#include "quesail/query_snippets.hpp"
+#include "quesail/node_actions.hpp"
 #include "query_snippet_controller.hpp"
 #include "query_session_controller.hpp"
-#include "navidog/database_sql.hpp"
-#include "navidog/database_tools.hpp"
+#include "quesail/database_sql.hpp"
+#include "quesail/database_tools.hpp"
 #include <algorithm>
 #include <QtTest>
 #include <QTemporaryDir>
@@ -68,7 +68,7 @@
 #include "application_help.hpp"
 #include "startup_timing.hpp"
 #include "operation_monitor.hpp"
-#include "navidog/operation_timing.hpp"
+#include "quesail/operation_timing.hpp"
 #include "navigation_pane.hpp"
 #include "quick_entry_bar.hpp"
 #include "sql_formatting.hpp"
@@ -78,8 +78,8 @@
 #include "application_settings.hpp"
 #include "mysql_event_dialog.hpp"
 #include "scheduled_jobs_dialog.hpp"
-#include "navidog/local_store.hpp"
-#include "navidog/secret_store.hpp"
+#include "quesail/local_store.hpp"
+#include "quesail/secret_store.hpp"
 #include "dictionary_wizard.hpp"
 #include <QListWidget>
 #include <QLocale>
@@ -88,15 +88,15 @@
 #include "table_pane.hpp"
 #include "data_pane.hpp"
 #include "source_pane.hpp"
-#include "navidog/sequence_design.hpp"
+#include "quesail/sequence_design.hpp"
 #include "sequence_dialog.hpp"
-#include "navidog/trigger_design.hpp"
+#include "quesail/trigger_design.hpp"
 #include "objects_pane.hpp"
 #include "query_pane.hpp"
 #include "er_pane.hpp"
 #include "result_grid.hpp"
 #include "connection_dialog.hpp"
-#include "navidog/driver_packages.hpp"
+#include "quesail/driver_packages.hpp"
 #include "connection_controller.hpp"
 #include "namespace_dialog.hpp"
 #include "object_dialogs.hpp"
@@ -148,7 +148,7 @@ class UiTest : public QObject {
 
 private slots:
     void packageEditorsKeepSeparateIdentityAndRestorableDrafts() {
-        using namespace navidog;
+        using namespace quesail;
         for(auto kind:{DatabaseKind::Oracle,DatabaseKind::Dameng,DatabaseKind::MariaDB,DatabaseKind::Firebird,DatabaseKind::OpenGauss,DatabaseKind::Kingbase}) {
             ConnectionProfile p;p.id="owned-package-ui";p.driver=kind;p.database="app";
             CatalogNode n;n.kind="packageBody";n.object=n.name="API";n.schema="APP";n.database="app";
@@ -169,7 +169,7 @@ private slots:
         }
     }
     void quotedPackageNamesKeepBoundarySpacesAcrossDrafts() {
-        using namespace navidog;
+        using namespace quesail;
         ConnectionProfile p;p.id="owned-quoted-package-ui";p.driver=DatabaseKind::Oracle;p.database="app";
         for(const auto& kind:{QString("packageSpec"),QString("packageBody")}) {
             CatalogNode n;n.kind=kind;n.object=n.name=" 包名 ";n.schema="APP";n.database="app";
@@ -192,7 +192,7 @@ private slots:
         }
     }
     void packageObjectListsExposeCreationAndDefinitions() {
-        using namespace navidog;
+        using namespace quesail;
         for(auto kind:{DatabaseKind::Oracle,DatabaseKind::Dameng,DatabaseKind::Firebird,DatabaseKind::OpenGauss}) {
             ConnectionProfile p;p.id="owned-package-list";p.driver=kind;
             CatalogNode f;f.kind="packages";f.schema="APP";f.name="包";
@@ -205,7 +205,7 @@ private slots:
         }
     }
     void wrappedPackageDraftsDisableSqlTransformations() {
-        using namespace navidog;
+        using namespace quesail;
         QTemporaryDir own;QVERIFY(own.isValid());
         ConnectionProfile p;p.id="owned-wrapped-ui";p.driver=DatabaseKind::Oracle;
         p.name="Owned wrapped source";ProfileStore(localStorePath(own.path())).save({p});
@@ -246,7 +246,7 @@ private slots:
         }
     }
     void packageEditorCompileAndPropertiesRespectDraftState() {
-        using namespace navidog;
+        using namespace quesail;
         for(auto driver:{DatabaseKind::Oracle,DatabaseKind::OceanBaseOracle,DatabaseKind::Dameng,
                          DatabaseKind::MariaDB,DatabaseKind::Firebird,DatabaseKind::GaussDb,
                          DatabaseKind::OpenGauss,DatabaseKind::Kingbase,DatabaseKind::HighGo,
@@ -269,7 +269,7 @@ private slots:
         }
     }
     void packageSplitRestoresBothDraftsAndCanDetach() {
-        using namespace navidog;
+        using namespace quesail;
         QTemporaryDir workspace;
         QVERIFY(workspace.isValid());
         ConnectionProfile profile;
@@ -334,17 +334,17 @@ private slots:
         QCOMPARE(body->editor->toPlainText(), bodyDraft);
     }
     void ownedPackageRecoveryUi() {
-        using namespace navidog;
-        const auto port=qEnvironmentVariableIntValue("NAVIDOG_PACKAGE_TEST_PORT");
-        const auto driver=databaseKindFromKey(qEnvironmentVariable("NAVIDOG_PACKAGE_TEST_KIND"));
-        if(port<=0 || port>65535 || qEnvironmentVariable("NAVIDOG_PACKAGE_TEST_OWNED")!="1" ||
+        using namespace quesail;
+        const auto port=qEnvironmentVariableIntValue("QUESAIL_PACKAGE_TEST_PORT");
+        const auto driver=databaseKindFromKey(qEnvironmentVariable("QUESAIL_PACKAGE_TEST_KIND"));
+        if(port<=0 || port>65535 || qEnvironmentVariable("QUESAIL_PACKAGE_TEST_OWNED")!="1" ||
            (driver!=DatabaseKind::MariaDB && driver!=DatabaseKind::OpenGauss && driver!=DatabaseKind::Db2))
             QSKIP("Use scripts/test-package-objects.py mariadb opengauss db2 --ui for owned fixtures");
         ConnectionProfile p;p.id="owned-package-ui";p.name="Owned package UI";p.driver=driver;
-        p.host="127.0.0.1";p.port=port;p.user=qEnvironmentVariable("NAVIDOG_PACKAGE_TEST_USER");
-        p.password=qEnvironmentVariable("NAVIDOG_PACKAGE_TEST_PASSWORD");p.database=qEnvironmentVariable("NAVIDOG_PACKAGE_TEST_DATABASE");
-        p.jdbcDriverJar=qEnvironmentVariable("NAVIDOG_PACKAGE_TEST_JAR");
-        p.jdbcDriverClass=qEnvironmentVariable("NAVIDOG_PACKAGE_TEST_CLASS");p.jdbcConnectionUrl=qEnvironmentVariable("NAVIDOG_PACKAGE_TEST_URL");
+        p.host="127.0.0.1";p.port=port;p.user=qEnvironmentVariable("QUESAIL_PACKAGE_TEST_USER");
+        p.password=qEnvironmentVariable("QUESAIL_PACKAGE_TEST_PASSWORD");p.database=qEnvironmentVariable("QUESAIL_PACKAGE_TEST_DATABASE");
+        p.jdbcDriverJar=qEnvironmentVariable("QUESAIL_PACKAGE_TEST_JAR");
+        p.jdbcDriverClass=qEnvironmentVariable("QUESAIL_PACKAGE_TEST_CLASS");p.jdbcConnectionUrl=qEnvironmentVariable("QUESAIL_PACKAGE_TEST_URL");
         p.tls=false;p.advanced.connectTimeout=3;p.advanced.readTimeout=10;
         CatalogNode n;n.kind="packageSpec";n.object=n.name="NDG_UI_"+QUuid::createUuid().toString(QUuid::Id128).left(10);n.database=p.database;n.schema=driver==DatabaseKind::MariaDB?p.database:driver==DatabaseKind::Db2?p.user.toUpper():QString("public");
         const auto name=quoteIdentifier(n.schema,p.driver)+"."+quoteIdentifier(n.object,p.driver);
@@ -359,7 +359,7 @@ private slots:
         QTimer modal;
         connect(&modal,&QTimer::timeout,&modal,[&]{
             if(auto* input=qobject_cast<QInputDialog*>(QApplication::activeModalWidget());input && input->textEchoMode()==QLineEdit::Password){input->setTextValue(p.password);input->accept();}
-            else if(auto* error=qobject_cast<navidog::ui::MessageDialog*>(QApplication::activeModalWidget())){++errors;error->accept();}
+            else if(auto* error=qobject_cast<quesail::ui::MessageDialog*>(QApplication::activeModalWidget())){++errors;error->accept();}
         });modal.start(15);
         {
             MainWindow window(own.path());window.resize(1300,800);window.show();
@@ -407,7 +407,7 @@ private slots:
             QTRY_VERIFY_WITH_TIMEOUT(!headerPane->saving && !service->busy() && !bodyPane->baseline.exists,15000);
             QCOMPARE(errors,0);QCOMPARE(bodyPane->editor->toPlainText(),local);QVERIFY(bodyPane->save->isEnabled());QVERIFY(bodyPane->name->isReadOnly());
             QCOMPARE(window.findChildren<SourcePane*>().size(),2);
-            const auto capture=qEnvironmentVariable("NAVIDOG_PACKAGE_UI_SCREENSHOT");
+            const auto capture=qEnvironmentVariable("QUESAIL_PACKAGE_UI_SCREENSHOT");
             if(!capture.isEmpty()){QVERIFY(window.grab().save(capture));}
             const auto invalid="CREATE PACKAGE BODY "+name+" AS FUNCTION score(p INT) RETURN INT AS BEGIN RETURN +; END; END;";
             bodyPane->editor->setPlainText(invalid);bodyPane->save->click();
@@ -429,13 +429,13 @@ private slots:
         const auto removed=applySourceChanges(p,before,n,{},true,cancellation());QVERIFY2(removed.applied,qPrintable(removed.error));
     }
     void packageEditorOutlineNavigatesCatalogDefinitions() {
-        using namespace navidog;
+        using namespace quesail;
         for(const auto kind:{DatabaseKind::Oracle,DatabaseKind::MariaDB,DatabaseKind::Firebird,DatabaseKind::OpenGauss,DatabaseKind::YashanDb,DatabaseKind::XuguDb,DatabaseKind::GBase8s,DatabaseKind::GBase8c,DatabaseKind::OpenTenBase,DatabaseKind::Db2,DatabaseKind::PolarDbPostgres,DatabaseKind::GoldenDb,DatabaseKind::Inceptor,DatabaseKind::ArgoDb,DatabaseKind::UxDb,DatabaseKind::Oscar}){
             ConnectionProfile p;p.driver=kind;p.database="app";
             CatalogNode n;n.kind="packageBody";n.object=n.name="API";n.database="app";n.schema="APP";
             SourcePane pane(p,n,true);pane.resize(1100,700);pane.show();
             SourceDefinition d;d.node=n;d.exists=true;d.sql=sourceTemplate(p,n);
-            if(kind==DatabaseKind::OpenTenBase)d.sql="CREATE NONEDITIONABLE PACKAGE BODY \"APP\".\"API\" AS $navidog$ PROCEDURE run(p INT) AS BEGIN NULL; END; $navidog$;";
+            if(kind==DatabaseKind::OpenTenBase)d.sql="CREATE NONEDITIONABLE PACKAGE BODY \"APP\".\"API\" AS $quesail$ PROCEDURE run(p INT) AS BEGIN NULL; END; $quesail$;";
             if(kind==DatabaseKind::MariaDB){d.sql.replace("CREATE PACKAGE","CREATE DEFINER=\"fixture\"@\"localhost\" PACKAGE");d.sqlMode="ORACLE";}
             pane.acceptDefinition(d);
             auto* outline=pane.findChild<QTreeWidget*>("sqlOutlineTree");QVERIFY(outline);
@@ -445,7 +445,7 @@ private slots:
         }
     }
     void packageBodyRecoveryRetainsLocalEditsAndCreationContext() {
-        using namespace navidog;
+        using namespace quesail;
         ConnectionProfile p;p.id="owned-package-recovery";p.driver=DatabaseKind::MariaDB;p.database="app";
         CatalogNode n;n.kind="packageBody";n.object=n.name="API";n.schema="app";n.database="app";
         SourceDefinition d;d.node=n;d.exists=true;d.sql="CREATE PACKAGE BODY `app`.`API` AS PROCEDURE run AS BEGIN NULL; END; END";d.sqlMode="ORACLE";
@@ -461,7 +461,7 @@ private slots:
         SourcePane newlyOpened(p,n,false);newlyOpened.recoverPackageDraft(d,false);QCOMPARE(newlyOpened.editor->toPlainText(),d.sql);QVERIFY(newlyOpened.save->isEnabled());
     }
     void uncertainPackageCreationCanReloadWithoutLosingRetryDraft() {
-        using namespace navidog;
+        using namespace quesail;
         ConnectionProfile p;p.id="owned-package-uncertain";p.driver=DatabaseKind::Oracle;p.database="owned";
         CatalogNode n;n.kind="packageSpec";n.object=n.name="API";n.schema="APP";n.database="owned";
         SourcePane pane(p,n,false);
@@ -481,7 +481,7 @@ private slots:
         QVERIFY(!restored.baseline.creationContext.contains("packageCreateOutcomeUncertain"));
     }
     void sqliteFunctionBrowserOffersReadOnlyProperties() {
-        using namespace navidog;
+        using namespace quesail;
         ConnectionProfile p;p.driver=DatabaseKind::SQLite;p.id="owned-function-browser";
         CatalogNode folder;folder.kind="functions";folder.database="owned.sqlite";
         CatalogNode n=folder;n.kind="builtin";n.name="abs(1)";n.object="abs";n.key="1:1:s:utf8";
@@ -498,14 +498,14 @@ private slots:
         QCOMPARE(action.size(),1);QCOMPARE(action[0][1].value<CatalogNode>().key,n.key);
     }
     void existingRoutineEditorPreservesQuotedNameAndIdentity() {
-        using namespace navidog;ConnectionProfile p;p.driver=DatabaseKind::Oracle;p.id="owned-quoted-routine";
+        using namespace quesail;ConnectionProfile p;p.driver=DatabaseKind::Oracle;p.id="owned-quoted-routine";
         CatalogNode n;n.kind="function";n.object=n.name=" OWNED FUNCTION ";n.schema="OWNED";n.key="exact-overload";
         SourceDefinition d;d.node=n;d.exists=true;d.sql="CREATE FUNCTION \"OWNED\".\" OWNED FUNCTION \" RETURN INTEGER AS BEGIN RETURN 1; END;";
         SourcePane pane(p,n,true);pane.acceptDefinition(d);QCOMPARE(pane.desiredNode().object,n.object);QCOMPARE(pane.desiredNode().key,n.key);
         SourcePane restored(p,n,true);restored.restoreState(pane.sessionState());QCOMPARE(restored.desiredNode().object,n.object);QCOMPARE(restored.desiredNode().key,n.key);
     }
     void packageMemberEditorRestoresOwnerAndCompilesWholeBody() {
-        using namespace navidog;ConnectionProfile p;p.driver=DatabaseKind::Oracle;p.id="owned-package-editor";
+        using namespace quesail;ConnectionProfile p;p.driver=DatabaseKind::Oracle;p.id="owned-package-editor";
         CatalogNode n;n.kind="function";n.name=n.object="OWNED_FUNCTION";n.schema="OWNED";n.key="2";n.tableProperties["packageName"]="OWNED_PACKAGE";
         SourceDefinition d;d.node=n;d.exists=true;d.sql="CREATE PACKAGE BODY OWNED.OWNED_PACKAGE AS FUNCTION OWNED_FUNCTION RETURN INTEGER IS BEGIN RETURN 1; END; END;";
         d.creationContext={{"specHash","spec"},{"bodyHash","body"}};
@@ -516,7 +516,7 @@ private slots:
         QCOMPARE(restored.baseline.creationContext,d.creationContext);
     }
     void routineEditorPropertiesAndCompileRespectDraftAndConnectionState() {
-        using namespace navidog;
+        using namespace quesail;
         for(auto k:{DatabaseKind::Oracle,DatabaseKind::OceanBaseOracle,DatabaseKind::Dameng,
                     DatabaseKind::PostgreSQL,DatabaseKind::TimescaleDb,DatabaseKind::H2,DatabaseKind::Firebird}) {
             ConnectionProfile p;p.driver=k;p.id="owned-routine-controls";
@@ -544,7 +544,7 @@ private slots:
         }
     }
     void routineDraftRestoresParametersAndVendorIdentity() {
-        using namespace navidog;
+        using namespace quesail;
         ConnectionProfile p;p.driver=DatabaseKind::BigQuery;p.id="owned-routine-draft";p.database="project";
         CatalogNode n;n.kind="function";n.object=n.name="owned_table_function";n.database="project";n.schema="dataset";
         n.tableProperties["routineType"]="TABLE FUNCTION";
@@ -561,7 +561,7 @@ private slots:
         QCOMPARE(restored.editor->toPlainText(),d.sql);
     }
     void irisMemberEditorRestoresBodyDraftAndHidesSqlOnlyTools() {
-        using namespace navidog;
+        using namespace quesail;
         ConnectionProfile p;p.driver=DatabaseKind::Iris;p.id="owned-iris-source";p.database="USER";
         CatalogNode n;n.kind="function";n.schema="SQLUser";n.database="USER";n.name=n.object="OwnedFunction";n.key="User.funcOwnedFunction||OwnedFunction";
         SourceDefinition d;d.node=n;d.exists=true;d.sql="\tQUIT pvalue\n";
@@ -583,7 +583,7 @@ private slots:
     }
 
     void sequenceParameterFormPreviewsExactSqlAndWaitsForExecution() {
-        using namespace navidog;
+        using namespace quesail;
         ConnectionProfile p;p.driver=DatabaseKind::PostgreSQL;p.database="owned";p.name="Owned PostgreSQL";
         CatalogNode n;n.kind="sequence";n.database="owned";n.schema="public";n.object=n.name="owned_sequence";
         SequenceDialog dialog(p,n,false);dialog.show();
@@ -605,7 +605,7 @@ private slots:
         QVERIFY(!execute->isEnabled());QCOMPARE(dialog.previewSql(),sql);QVERIFY(dialog.findChild<QPushButton*>("sequenceParameterReload")->isEnabled());
     }
     void sequenceParameterFormEditsOnlyChangedValuesAndHonorsReadonly() {
-        using namespace navidog;
+        using namespace quesail;
         ConnectionProfile p;p.driver=DatabaseKind::Oracle;p.name="Owned Oracle";
         CatalogNode n;n.kind="sequence";n.schema="APP";n.object=n.name="OWNED_SEQUENCE";
         SourceDefinition d;d.exists=true;d.node=n;d.sql="CREATE SEQUENCE APP.OWNED_SEQUENCE START WITH 1;";
@@ -621,11 +621,11 @@ private slots:
         QCOMPARE(readonly.previewSql(),d.sql);QVERIFY(!readonly.findChild<QPushButton*>("executeSequenceParameters")->isEnabled());
         p.readOnly=false;p.driver=DatabaseKind::DuckDb;SequenceDialog noAlter(p,n,true);noAlter.acceptDefinition(d);
         QCOMPARE(noAlter.previewSql(),d.sql);QVERIFY(!noAlter.findChild<QPushButton*>("executeSequenceParameters")->isEnabled());
-        const auto path=qEnvironmentVariable("NAVIDOG_SEQUENCE_FORM_SCREENSHOT");
+        const auto path=qEnvironmentVariable("QUESAIL_SEQUENCE_FORM_SCREENSHOT");
         if(!path.isEmpty()){inc->setText("7");QApplication::processEvents();QVERIFY(dialog.grab().save(path));}
     }
     void sequenceParameterFormAdaptsTypedSequenceFields() {
-        using namespace navidog;
+        using namespace quesail;
         ConnectionProfile p;p.driver=DatabaseKind::PolarDbX;p.database="owned";
         CatalogNode n;n.kind="sequence";n.database="owned";n.name=n.object="owned_sequence";
         SequenceDialog dialog(p,n,false);dialog.show();
@@ -646,10 +646,10 @@ private slots:
     }
 
     void innoDbTablespaceDialogUsesLiveStateAndRequiresConfirmation() {
-        using namespace navidog;
-        const auto port = qEnvironmentVariableIntValue("NAVIDOG_TEST_TRANSPORT_PORT");
-        const auto engine = qEnvironmentVariable("NAVIDOG_TEST_TRANSPORT_KIND");
-        if (qEnvironmentVariableIntValue("NAVIDOG_TEST_TRANSPORT_OWNED") != 1 || !port ||
+        using namespace quesail;
+        const auto port = qEnvironmentVariableIntValue("QUESAIL_TEST_TRANSPORT_PORT");
+        const auto engine = qEnvironmentVariable("QUESAIL_TEST_TRANSPORT_KIND");
+        if (qEnvironmentVariableIntValue("QUESAIL_TEST_TRANSPORT_OWNED") != 1 || !port ||
             (engine != "mysql" && engine != "mariadb")) QSKIP("需要独立的 InnoDB 表空间测试实例");
         QTemporaryDir directory;
         QVERIFY(directory.isValid());
@@ -663,7 +663,7 @@ private slots:
         profile.database = "ndg_target";
         profile.tls = false;
         ProfileStore(localStorePath(directory.path())).save({profile});
-        const auto secret = qEnvironmentVariable("NAVIDOG_TEST_TRANSPORT_PASSWORD");
+        const auto secret = qEnvironmentVariable("QUESAIL_TEST_TRANSPORT_PASSWORD");
         MainWindow window(directory.path());
         window.show();
         auto* nav = window.findChild<NavigationPane*>("navigationPane");
@@ -732,18 +732,18 @@ private slots:
     void clickHouseDatabaseExportOffersStructureOnlyForUserDatabases() {
         QTemporaryDir directory;
         QVERIFY(directory.isValid());
-        navidog::ConnectionProfile profile;
+        quesail::ConnectionProfile profile;
         profile.id = "clickhouse-export-menu";
         profile.name = "ClickHouse export fixture";
-        profile.driver = navidog::DatabaseKind::ClickHouse;
-        profile.credentialSource = navidog::CredentialSource::Passwordless;
+        profile.driver = quesail::DatabaseKind::ClickHouse;
+        profile.credentialSource = quesail::CredentialSource::Passwordless;
         profile.readOnly = true;
-        navidog::ProfileStore(navidog::localStorePath(directory.path())).save({profile});
+        quesail::ProfileStore(quesail::localStorePath(directory.path())).save({profile});
         MainWindow window(directory.path());
         auto* nav = window.findChild<NavigationPane*>("navigationPane");
         QVERIFY(nav);
-        for (const QString& database : {QString("navidog_owned"), QString("system")}) {
-            navidog::CatalogNode node;
+        for (const QString& database : {QString("quesail_owned"), QString("system")}) {
+            quesail::CatalogNode node;
             node.kind = "database";
             node.database = node.name = database;
             QTreeWidgetItem item;
@@ -764,7 +764,7 @@ private slots:
     }
 
     void tablespaceNavigationFormsPreviewAndConfirm() {
-        using namespace navidog;
+        using namespace quesail;
         QTemporaryDir directory;
         ConnectionProfile p;
         p.id = "owned-tablespace-ui";
@@ -857,7 +857,7 @@ private slots:
     }
 
     void mongoDatabaseAndCqlIndexForms() {
-        using namespace navidog;
+        using namespace quesail;
         QTemporaryDir directory;
         QVERIFY(directory.isValid());
         ConnectionProfile mongo;
@@ -948,7 +948,7 @@ private slots:
     }
 
     void mongoObjectPropertiesKeepOrderedJson() {
-        using namespace navidog;
+        using namespace quesail;
         ConnectionProfile profile;
         profile.driver = DatabaseKind::MongoDb;
         CatalogNode node;
@@ -973,8 +973,8 @@ private slots:
     }
 
     void ownedSequenceParameterMenuLifecycle() {
-        using namespace navidog;
-        const auto jar=qEnvironmentVariable("NAVIDOG_JDBC_TEST_H2_JAR");
+        using namespace quesail;
+        const auto jar=qEnvironmentVariable("QUESAIL_JDBC_TEST_H2_JAR");
         if(jar.isEmpty()) QSKIP("Select an official H2 JAR for an owned temporary UI database");
         QTemporaryDir own;QVERIFY(own.isValid());
         ConnectionProfile p;p.id="owned-sequence-form-ui";p.name="Owned sequence form";p.driver=DatabaseKind::H2Legacy;
@@ -1026,7 +1026,7 @@ private slots:
         }
     }
     void sequenceEditorPreservesAlterDraftAndCreateDefinition() {
-        using namespace navidog;
+        using namespace quesail;
         ConnectionProfile profile;profile.driver=DatabaseKind::PostgreSQL;profile.id="owned-sequence-ui";
         CatalogNode n;n.kind="sequence";n.schema="public";n.object=n.name="owned_sequence";
         SourceDefinition definition;definition.node=n;definition.exists=true;
@@ -1055,7 +1055,7 @@ private slots:
         QVERIFY(timedRestored.editor->isReadOnly());QVERIFY(!timedRestored.save->isEnabled());
     }
     void sequenceObjectListSupportsCreateDeleteAndReadOnlyEngines() {
-        using namespace navidog;
+        using namespace quesail;
         CatalogNode folder;folder.kind="sequences";folder.schema="main";folder.name="序列";
         CatalogNode n=folder;n.kind="sequence";n.name=n.object="owned_sequence";n.expandable=false;
         ConnectionProfile profile;profile.id="owned-sequences";profile.driver=DatabaseKind::DuckDb;
@@ -1067,8 +1067,8 @@ private slots:
         profile.readOnly=true;pane.setContext(profile,folder);QVERIFY(!create->isEnabled());QVERIFY(!remove->isEnabled());
     }
     void redisNavigationOpensIndependentLogicalDatabases() {
-        using namespace navidog;
-        const int port = qEnvironmentVariableIntValue("NAVIDOG_TEST_REDIS_LOGICAL_DB_PORT");
+        using namespace quesail;
+        const int port = qEnvironmentVariableIntValue("QUESAIL_TEST_REDIS_LOGICAL_DB_PORT");
         if (!port || !availableDrivers().contains(DatabaseKind::Redis)) QSKIP("需要临时 Redis 多库实例");
 
         QTemporaryDir directory;
@@ -1138,8 +1138,8 @@ private slots:
         eightKeys->setCurrentItem(eightKeys->findItems("nav:eight", Qt::MatchExactly | Qt::MatchRecursive).first());
         QTRY_VERIFY(json->isVisible());
         json->click();
-        if (!qEnvironmentVariableIsEmpty("NAVIDOG_REDIS_NAVIGATION_SCREENSHOT"))
-            QVERIFY(window.grab().save(qEnvironmentVariable("NAVIDOG_REDIS_NAVIGATION_SCREENSHOT")));
+        if (!qEnvironmentVariableIsEmpty("QUESAIL_REDIS_NAVIGATION_SCREENSHOT"))
+            QVERIFY(window.grab().save(qEnvironmentVariable("QUESAIL_REDIS_NAVIGATION_SCREENSHOT")));
         tree->itemDoubleClicked(eight->child(0), 0);
         auto *query = dynamic_cast<RedisConsolePane *>(tabs->currentWidget());
         QVERIFY(query);
@@ -1153,8 +1153,8 @@ private slots:
         standalone->setText("PING");
         standaloneRun->click();
         QTRY_VERIFY(standaloneOutput->toPlainText().contains("PONG"));
-        if (!qEnvironmentVariableIsEmpty("NAVIDOG_REDIS_CONSOLE_SCREENSHOT"))
-            QVERIFY(window.grab().save(qEnvironmentVariable("NAVIDOG_REDIS_CONSOLE_SCREENSHOT")));
+        if (!qEnvironmentVariableIsEmpty("QUESAIL_REDIS_CONSOLE_SCREENSHOT"))
+            QVERIFY(window.grab().save(qEnvironmentVariable("QUESAIL_REDIS_CONSOLE_SCREENSHOT")));
         QTest::keyClick(standalone, Qt::Key_Up);
         QCOMPARE(standalone->text(), QString("PING"));
         standalone->setText("GET nav:eight");
@@ -1226,7 +1226,7 @@ private slots:
             bool defaultedToCancel = false;
             QString message;
             QTimer::singleShot(0, &window, [&] {
-                auto *dialog = qobject_cast<navidog::ui::MessageDialog *>(QApplication::activeModalWidget());
+                auto *dialog = qobject_cast<quesail::ui::MessageDialog *>(QApplication::activeModalWidget());
                 if (!dialog) return;
                 prompted = true;
                 message = dialog->text();
@@ -1277,7 +1277,7 @@ private slots:
     }
 
     void redisValueFormatsUseOriginalBytes() {
-        using namespace navidog::ui;
+        using namespace quesail::ui;
         const auto data = QByteArray::fromHex("0080ff");
         const auto hex = formatRedisValue(data, RedisDecoding::None, RedisValueFormat::Hex);
         QVERIFY(hex.error.isEmpty());
@@ -1314,8 +1314,8 @@ private slots:
     }
 
     void redisP0BrowserScansAndPreviewsOwnedKeys() {
-        using namespace navidog;
-        const int port = qEnvironmentVariableIntValue("NAVIDOG_TEST_REDIS_P0_PORT");
+        using namespace quesail;
+        const int port = qEnvironmentVariableIntValue("QUESAIL_TEST_REDIS_P0_PORT");
         if (!port || !availableDrivers().contains(DatabaseKind::Redis)) QSKIP("需要临时 Redis P0 测试实例");
         ConnectionProfile profile;
         profile.id = "redis-p0-ui";
@@ -1381,14 +1381,14 @@ private slots:
         QTRY_COMPARE(pattern->text(), QString("view:p0:*"));
         QTRY_COMPARE(tree->findItems("fresh", Qt::MatchExactly | Qt::MatchRecursive).size(), 1);
         QVERIFY(tree->findItems("other:", Qt::MatchExactly | Qt::MatchRecursive).isEmpty());
-        if (!qEnvironmentVariableIsEmpty("NAVIDOG_REDIS_P0_SCREENSHOT"))
-            QVERIFY(pane.grab().save(qEnvironmentVariable("NAVIDOG_REDIS_P0_SCREENSHOT")));
+        if (!qEnvironmentVariableIsEmpty("QUESAIL_REDIS_P0_SCREENSHOT"))
+            QVERIFY(pane.grab().save(qEnvironmentVariable("QUESAIL_REDIS_P0_SCREENSHOT")));
         pane.disconnect();
     }
 
     void redisP23ToolsOwnedDiagnosticsAndBackup() {
-        using namespace navidog;
-        const int port = qEnvironmentVariableIntValue("NAVIDOG_TEST_REDIS_P123_PORT");
+        using namespace quesail;
+        const int port = qEnvironmentVariableIntValue("QUESAIL_TEST_REDIS_P123_PORT");
         if (!port || !availableDrivers().contains(DatabaseKind::Redis)) QSKIP("需要临时 Redis P1–P3 实例");
         ConnectionProfile profile;
         profile.id = "redis-p123-tools-ui";
@@ -1460,7 +1460,7 @@ private slots:
         QCOMPARE(restored.rows.first().first().toString(), QString("fixture-value"));
         QVERIFY(restored.redisTtlMs && *restored.redisTtlMs > 0);
 
-        const auto rdb = qEnvironmentVariable("NAVIDOG_TEST_REDIS_RDB_PATH");
+        const auto rdb = qEnvironmentVariable("QUESAIL_TEST_REDIS_RDB_PATH");
         if (!rdb.isEmpty()) {
             QVERIFY(db->execute("DEL rdb:fixture", {}, cancellation()).error.isEmpty());
             path = rdb;
@@ -1477,8 +1477,8 @@ private slots:
     }
 
     void redisRowDeleteTargetsClickedKeyAndPrefix() {
-        using namespace navidog;
-        const int port = qEnvironmentVariableIntValue("NAVIDOG_TEST_REDIS_P0_PORT");
+        using namespace quesail;
+        const int port = qEnvironmentVariableIntValue("QUESAIL_TEST_REDIS_P0_PORT");
         if (!port || !availableDrivers().contains(DatabaseKind::Redis)) QSKIP("需要临时 Redis 删除测试实例");
         ConnectionProfile profile;
         profile.id = "owned-redis-row-delete";
@@ -1586,8 +1586,8 @@ private slots:
         QTest::mouseMove(tree->viewport(), blank);
         QTRY_VERIFY(!hasGlyph(refreshAction) && !hasGlyph(deleteAction));
         QTest::mouseMove(tree->viewport(), tree->visualRect(folderIndex).center());
-        if (!qEnvironmentVariableIsEmpty("NAVIDOG_REDIS_ROW_DELETE_SCREENSHOT"))
-            QVERIFY(pane.grab().save(qEnvironmentVariable("NAVIDOG_REDIS_ROW_DELETE_SCREENSHOT")));
+        if (!qEnvironmentVariableIsEmpty("QUESAIL_REDIS_ROW_DELETE_SCREENSHOT"))
+            QVERIFY(pane.grab().save(qEnvironmentVariable("QUESAIL_REDIS_ROW_DELETE_SCREENSHOT")));
         clickAction(deleteAction);
         QTRY_COMPARE(confirmations, 3);
         QVERIFY(scope.contains("前缀 delete:group: 下已加载的 1 个键"));
@@ -1606,7 +1606,7 @@ private slots:
     }
 
     void sshConnectionUsesDedicatedSettings() {
-        using namespace navidog;
+        using namespace quesail;
         QueryService service;
         ConnectionDialog dialog({}, false, {}, service, nullptr, true);
         dialog.show();
@@ -1621,8 +1621,8 @@ private slots:
         QCOMPARE(retina.size(), QSize(104, 104));
         QCOMPARE(retina.devicePixelRatio(), 2.0);
 #endif
-        if (!qEnvironmentVariableIsEmpty("NAVIDOG_SSH_CARD_SCREENSHOT"))
-            QVERIFY(card->grab().save(qEnvironmentVariable("NAVIDOG_SSH_CARD_SCREENSHOT")));
+        if (!qEnvironmentVariableIsEmpty("QUESAIL_SSH_CARD_SCREENSHOT"))
+            QVERIFY(card->grab().save(qEnvironmentVariable("QUESAIL_SSH_CARD_SCREENSHOT")));
         card->click();
         auto* next = dialog.findChild<QPushButton*>("connectionNext");
         QVERIFY(next && next->isEnabled());
@@ -1693,8 +1693,8 @@ private slots:
         QVERIFY(loaded.sshDefaults == defaults);
         QCOMPARE(loaded.sshCursorStyle, SshCursorStyle::Underline);
         QVERIFY(!loaded.sshCursorBlink);
-        if (!qEnvironmentVariableIsEmpty("NAVIDOG_SSH_FORM_SCREENSHOT"))
-            QVERIFY(dialog.grab().save(qEnvironmentVariable("NAVIDOG_SSH_FORM_SCREENSHOT")));
+        if (!qEnvironmentVariableIsEmpty("QUESAIL_SSH_FORM_SCREENSHOT"))
+            QVERIFY(dialog.grab().save(qEnvironmentVariable("QUESAIL_SSH_FORM_SCREENSHOT")));
     }
 
     void sshTerminalComposesChineseWithoutEditingScrollback() {
@@ -1781,7 +1781,7 @@ private slots:
     }
 
     void sshP1RestoresTwoHostsWithoutAutomaticLogin() {
-        using namespace navidog;
+        using namespace quesail;
         if (!sshAvailable()) QSKIP("此构建未包含 SSH");
         QTemporaryDir workspace;
         QVERIFY(workspace.isValid());
@@ -1857,8 +1857,8 @@ private slots:
     }
 
     void sshWorkspaceOpensFromSavedConnection() {
-        using namespace navidog;
-        const int port = qEnvironmentVariableIntValue("NAVIDOG_TEST_STANDALONE_SSH_PORT");
+        using namespace quesail;
+        const int port = qEnvironmentVariableIntValue("QUESAIL_TEST_STANDALONE_SSH_PORT");
         if (!port || !sshAvailable()) QSKIP("需要临时 OpenSSH 服务器");
         QTemporaryDir workspace;
         QVERIFY(workspace.isValid());
@@ -1868,10 +1868,10 @@ private slots:
         profile.driver = DatabaseKind::Ssh;
         profile.host = profile.ssh.host = "127.0.0.1";
         profile.port = profile.ssh.port = port;
-        profile.user = profile.ssh.user = "navidog";
+        profile.user = profile.ssh.user = "quesail";
         profile.ssh.enabled = true;
-        profile.ssh.hostKey = qEnvironmentVariable("NAVIDOG_TEST_STANDALONE_SSH_HOST_KEY");
-        const auto key = qEnvironmentVariable("NAVIDOG_TEST_STANDALONE_SSH_PRIVATE_KEY");
+        profile.ssh.hostKey = qEnvironmentVariable("QUESAIL_TEST_STANDALONE_SSH_HOST_KEY");
+        const auto key = qEnvironmentVariable("QUESAIL_TEST_STANDALONE_SSH_PRIVATE_KEY");
         if (!key.isEmpty()) {
             profile.ssh.authentication = SshAuthentication::PublicKey;
             profile.ssh.keyFile = key;
@@ -1889,8 +1889,8 @@ private slots:
             QTimer::singleShot(0, &window, [&] {
                 auto* dialog = qobject_cast<QInputDialog*>(QApplication::activeModalWidget());
                 if (!dialog) return;
-                dialog->setTextValue(key.isEmpty() ? qEnvironmentVariable("NAVIDOG_TEST_STANDALONE_SSH_PASSWORD") :
-                    qEnvironmentVariable("NAVIDOG_TEST_STANDALONE_SSH_KEY_PASSPHRASE"));
+                dialog->setTextValue(key.isEmpty() ? qEnvironmentVariable("QUESAIL_TEST_STANDALONE_SSH_PASSWORD") :
+                    qEnvironmentVariable("QUESAIL_TEST_STANDALONE_SSH_KEY_PASSPHRASE"));
                 dialog->accept();
             });
         };
@@ -1904,15 +1904,15 @@ private slots:
         QVERIFY(tabs && terminal);
         QTRY_VERIFY_WITH_TIMEOUT(navigation->connectionOpen(profile.id), 6000);
         QTRY_VERIFY_WITH_TIMEOUT(terminal->toPlainText().contains("$"), 6000);
-        QTest::keyClicks(terminal, "printf '\\033[32mnavidog-%s\\033[0m\\n' 'ssh-readx");
+        QTest::keyClicks(terminal, "printf '\\033[32mquesail-%s\\033[0m\\n' 'ssh-readx");
         QTest::keyClick(terminal, Qt::Key_Backspace);
         QTest::keyClicks(terminal, "y'");
         QTest::keyClick(terminal, Qt::Key_Return);
-        QTRY_VERIFY_WITH_TIMEOUT(terminal->toPlainText().contains("navidog-ssh-ready"), 6000);
-        QCOMPARE(terminal->document()->find("navidog-ssh-ready").charFormat().foreground().color(),
+        QTRY_VERIFY_WITH_TIMEOUT(terminal->toPlainText().contains("quesail-ssh-ready"), 6000);
+        QCOMPARE(terminal->document()->find("quesail-ssh-ready").charFormat().foreground().color(),
                  QColor("#277a47"));
-        if (!qEnvironmentVariableIsEmpty("NAVIDOG_SSH_TERMINAL_SCREENSHOT"))
-            QVERIFY(pane->grab().save(qEnvironmentVariable("NAVIDOG_SSH_TERMINAL_SCREENSHOT")));
+        if (!qEnvironmentVariableIsEmpty("QUESAIL_SSH_TERMINAL_SCREENSHOT"))
+            QVERIFY(pane->grab().save(qEnvironmentVariable("QUESAIL_SSH_TERMINAL_SCREENSHOT")));
 
         auto* bar = workspaceTabs->tabBar();
         auto invokeMenu = [&](SshPane* target, const QString &actionName) {
@@ -1954,18 +1954,18 @@ private slots:
         auto* files = pane->findChild<QTreeWidget*>("sftpFiles");
         auto* path = pane->findChild<QLineEdit*>("sftpPath");
         QVERIFY(folders && files && path);
-        QTRY_COMPARE_WITH_TIMEOUT(path->text(), QString("/home/navidog"), 6000);
+        QTRY_COMPARE_WITH_TIMEOUT(path->text(), QString("/home/quesail"), 6000);
         QVERIFY(files->topLevelItemCount() > 0);
         auto samples = folders->findItems("samples", Qt::MatchExactly | Qt::MatchRecursive);
         if (!samples.isEmpty()) {
             folders->setCurrentItem(samples.first());
-            QTRY_COMPARE_WITH_TIMEOUT(path->text(), QString("/home/navidog/samples"), 6000);
+            QTRY_COMPARE_WITH_TIMEOUT(path->text(), QString("/home/quesail/samples"), 6000);
             QVERIFY(!files->findItems("example.txt", Qt::MatchExactly).isEmpty());
         } else {
             folders->setCurrentItem(folders->topLevelItem(0));
             QTRY_COMPARE_WITH_TIMEOUT(path->text(), QString("/"), 6000);
         }
-        if (!qEnvironmentVariableIsEmpty("NAVIDOG_SSH_FILES_SCREENSHOT")) {
+        if (!qEnvironmentVariableIsEmpty("QUESAIL_SSH_FILES_SCREENSHOT")) {
             QTemporaryDir local;
             QVERIFY(local.isValid());
             QFile example(local.filePath("local-notes.txt"));
@@ -1976,7 +1976,7 @@ private slots:
             localPath->setText(local.path());
             QTest::keyClick(localPath, Qt::Key_Return);
             QTest::qWait(100);
-            QVERIFY(pane->grab().save(qEnvironmentVariable("NAVIDOG_SSH_FILES_SCREENSHOT")));
+            QVERIFY(pane->grab().save(qEnvironmentVariable("QUESAIL_SSH_FILES_SCREENSHOT")));
         }
         auto* disconnect = pane->findChild<QToolButton*>("sshDisconnect");
         QVERIFY(disconnect && disconnect->isEnabled());
@@ -2010,7 +2010,7 @@ private slots:
     }
 
     void sshConfigImportPreviewsAndKeepsJumpReferences() {
-        using namespace navidog;
+        using namespace quesail;
         QTemporaryDir workspace;
         QVERIFY(workspace.isValid());
         QFile config(workspace.filePath("config"));
@@ -2050,10 +2050,10 @@ private slots:
     }
 
     void sshP0RoutedWorkspace() {
-        using namespace navidog;
-        const int port = qEnvironmentVariableIntValue("NAVIDOG_TEST_STANDALONE_SSH_PORT");
-        const auto secondKey = qEnvironmentVariable("NAVIDOG_TEST_SSH_SECOND_KEY");
-        const auto targetKey = qEnvironmentVariable("NAVIDOG_TEST_SSH_TARGET_KEY");
+        using namespace quesail;
+        const int port = qEnvironmentVariableIntValue("QUESAIL_TEST_STANDALONE_SSH_PORT");
+        const auto secondKey = qEnvironmentVariable("QUESAIL_TEST_SSH_SECOND_KEY");
+        const auto targetKey = qEnvironmentVariable("QUESAIL_TEST_SSH_TARGET_KEY");
         if (!port || secondKey.isEmpty() || targetKey.isEmpty() || !sshAvailable())
             QSKIP("需要隔离的两级 OpenSSH 跳板环境");
         QTemporaryDir workspace, upload, download;
@@ -2064,11 +2064,11 @@ private slots:
         first.driver = DatabaseKind::Ssh;
         first.host = first.ssh.host = "127.0.0.1";
         first.port = first.ssh.port = port;
-        first.user = first.ssh.user = "navidog";
+        first.user = first.ssh.user = "quesail";
         first.ssh.enabled = true;
-        first.ssh.hostKey = qEnvironmentVariable("NAVIDOG_TEST_STANDALONE_SSH_HOST_KEY");
+        first.ssh.hostKey = qEnvironmentVariable("QUESAIL_TEST_STANDALONE_SSH_HOST_KEY");
         first.ssh.authentication = SshAuthentication::PublicKey;
-        first.ssh.keyFile = qEnvironmentVariable("NAVIDOG_TEST_STANDALONE_SSH_PRIVATE_KEY");
+        first.ssh.keyFile = qEnvironmentVariable("QUESAIL_TEST_STANDALONE_SSH_PRIVATE_KEY");
         auto second = first;
         second.id = "ssh-p0-second";
         second.name = "内网跳板";
@@ -2105,7 +2105,7 @@ private slots:
         QTRY_VERIFY_WITH_TIMEOUT(pane->connected(), 10000);
         QVERIFY(workspaces->tabText(workspaces->currentIndex()).contains("生产"));
         auto *route = pane->findChild<QLabel*>("sshRoute");
-        QVERIFY(route->text().contains("navidog@second") && route->text().contains("navidog@target"));
+        QVERIFY(route->text().contains("quesail@second") && route->text().contains("quesail@target"));
         auto *term = pane->findChild<QPlainTextEdit*>("sshTerminal");
         auto send = [](QPlainTextEdit *terminal, const char *command) {
             QTest::keyClicks(terminal, command);
@@ -2121,7 +2121,7 @@ private slots:
         QTRY_VERIFY_WITH_TIMEOUT(term->toPlainText().contains("Tasks:"), 6000);
         QTest::keyClick(term, Qt::Key_F10);
         QTRY_VERIFY_WITH_TIMEOUT(!term->toPlainText().contains("Tasks:"), 6000);
-        send(term, "tmux new-session 'echo navidog-split; read x'");
+        send(term, "tmux new-session 'echo quesail-split; read x'");
         QTRY_VERIFY_WITH_TIMEOUT(term->toPlainText().contains("[0]"), 6000);
         QTest::keyClick(term, Qt::Key_Return);
         QTRY_VERIFY_WITH_TIMEOUT(term->toPlainText().contains("exited"), 6000);
@@ -2149,18 +2149,18 @@ private slots:
         auto *localPath = pane->findChild<QLineEdit*>("sftpLocalPath");
         auto *files = pane->findChild<QTreeWidget*>("sftpFiles");
         QVERIFY(remotePath && localPath && files);
-        QTRY_COMPARE_WITH_TIMEOUT(remotePath->text(), QString("/home/navidog"), 6000);
+        QTRY_COMPARE_WITH_TIMEOUT(remotePath->text(), QString("/home/quesail"), 6000);
         pane->findChild<QCheckBox *>("sftpFollowTerminal")->setChecked(true);
         auto *emulator = static_cast<SshTerminal *>(term);
         emulator->output("\x1b]7;file://unrelated.test/tmp\a");
-        QCOMPARE(remotePath->text(), QString("/home/navidog"));
+        QCOMPARE(remotePath->text(), QString("/home/quesail"));
         tabs->setCurrentIndex(0);
-        emulator->output("\x1b]7;file:///home/navidog/samples\a");
-        QCOMPARE(remotePath->text(), QString("/home/navidog"));
+        emulator->output("\x1b]7;file:///home/quesail/samples\a");
+        QCOMPARE(remotePath->text(), QString("/home/quesail"));
         tabs->setCurrentIndex(1);
-        QTRY_COMPARE_WITH_TIMEOUT(remotePath->text(), QString("/home/navidog/samples"), 6000);
-        emulator->output("\x1b]7;file:///home/navidog\a");
-        QTRY_COMPARE_WITH_TIMEOUT(remotePath->text(), QString("/home/navidog"), 6000);
+        QTRY_COMPARE_WITH_TIMEOUT(remotePath->text(), QString("/home/quesail/samples"), 6000);
+        emulator->output("\x1b]7;file:///home/quesail\a");
+        QTRY_COMPARE_WITH_TIMEOUT(remotePath->text(), QString("/home/quesail"), 6000);
         const auto filename = QUuid::createUuid().toString(QUuid::Id128) + ".txt";
         QFile source(upload.filePath(filename));
         QVERIFY(source.open(QIODevice::WriteOnly));
@@ -2194,14 +2194,14 @@ private slots:
     }
 
     void packagedDatabaseArtwork() {
-        using K = navidog::DatabaseKind;
+        using K = quesail::DatabaseKind;
         QCOMPARE(QDir(":/database-icons").entryList({"*.png"}, QDir::Files).size(),117);
         QVERIFY(QFile::exists(":/database-icons/LICENSE"));
         QVERIFY(QFile::exists(":/database-icons/NOTICE"));
         const auto verify = [](K kind,const QString &resource) {
             const auto expected = QIcon(resource).pixmap(48,48).toImage();
             QVERIFY(!expected.isNull());
-            QCOMPARE(navidog::ui::databaseIcon(kind).pixmap(48,48).toImage(),expected);
+            QCOMPARE(quesail::ui::databaseIcon(kind).pixmap(48,48).toImage(),expected);
         };
         verify(K::MySQL,":/database-icons/mysql.png");
         verify(K::Ssh,":/database-icons/ssh.png");
@@ -2213,7 +2213,7 @@ private slots:
         for (const auto kind : {K::Valkey,K::OpenSearch,K::Nats,K::Couchbase,K::Firestore,K::DocumentDb,
                                 K::CosmosDb,K::RavenDb,K::ScyllaDb,K::TimescaleDb,K::RisingWave,K::Materialize,
                                 K::Artemis,K::Sqs,K::ServiceBus,K::PubSub})
-            verify(kind, ":/database-icons/" + navidog::databaseKindKey(kind) + ".png");
+            verify(kind, ":/database-icons/" + quesail::databaseKindKey(kind) + ".png");
         const auto opaqueArea = [](const QIcon& icon) {
             const auto image = icon.pixmap(16, 16).toImage();
             int area = 0;
@@ -2222,12 +2222,12 @@ private slots:
                     area += qAlpha(image.pixel(x, y));
             return area;
         };
-        QVERIFY(opaqueArea(navidog::ui::connectionListIcon(K::MySQL)) >
-                opaqueArea(navidog::ui::databaseIcon(K::MySQL)));
+        QVERIFY(opaqueArea(quesail::ui::connectionListIcon(K::MySQL)) >
+                opaqueArea(quesail::ui::databaseIcon(K::MySQL)));
     }
 
     void querySnippetsSaveGroupOpenArchiveAndRestoreWithoutConnecting() {
-        using namespace navidog;
+        using namespace quesail;
         QTemporaryDir directory;
         const auto path = localStorePath(directory.path());
         ConnectionProfile profile; profile.id="snippet-ui";profile.name="片段测试";
@@ -2327,7 +2327,7 @@ private slots:
         const auto indentPoint = QPoint(3, groupTree->visualRect(leaf).center().y());
         const auto pixel = indentPoint * picker.devicePixelRatio();
         QCOMPARE(picker.toImage().pixelColor(pixel), QColor(Qt::white));
-        const auto pickerPreview = qEnvironmentVariable("NAVIDOG_DIALOG_PREVIEW_DIR");
+        const auto pickerPreview = qEnvironmentVariable("QUESAIL_DIALOG_PREVIEW_DIR");
         if (!pickerPreview.isEmpty())
             QVERIFY(groupTree->window()->grab().save(QDir(pickerPreview).filePath("group-picker.png")));
         groupTree->collapse(root);
@@ -2414,7 +2414,7 @@ private slots:
         connection->setExpanded(true);database->setExpanded(true);find("querySnippets")->setExpanded(true);
         for(const auto &id:{"g1","g2","g3"})find("snippetGroup",id)->setExpanded(true);
         pane->editor->setPlainText("SELECT u.id, u.name\nFROM users u\n{{snippet: team_join}}\n{{snippet: active_filter}};");
-        if(const auto screenshot=qEnvironmentVariable("NAVIDOG_SNIPPET_SCREENSHOT");!screenshot.isEmpty())window.grab().save(screenshot);
+        if(const auto screenshot=qEnvironmentVariable("QUESAIL_SNIPPET_SCREENSHOT");!screenshot.isEmpty())window.grab().save(screenshot);
 
         const auto group = find("snippetGroup", "g3")->data(0, Qt::UserRole + 2).value<CatalogNode>();
         QMenu createMenu;
@@ -2492,7 +2492,7 @@ private slots:
                                   Q_ARG(QTreeWidgetItem *, *outlineNode), Q_ARG(int, 0));
         QVERIFY(draftEditor->textCursor().selectedText().contains("active"));
         QVERIFY(draft->dirty());
-        if (const auto screenshot = qEnvironmentVariable("NAVIDOG_SNIPPET_PANE_SCREENSHOT"); !screenshot.isEmpty())
+        if (const auto screenshot = qEnvironmentVariable("QUESAIL_SNIPPET_PANE_SCREENSHOT"); !screenshot.isEmpty())
             QVERIFY(window.grab().save(screenshot));
         outline->click();
         QVERIFY(!outlineTree->isVisible());
@@ -2509,7 +2509,7 @@ private slots:
     }
 
     void connectionFormLayoutPreservesFieldsAndMasksPasswords() {
-        using namespace navidog;
+        using namespace quesail;
         ConnectionProfile profile;
         profile.name = "本地开发库";
         profile.driver = DatabaseKind::MySQL;
@@ -2538,7 +2538,7 @@ private slots:
             QVERIFY(qobject_cast<QScrollArea*>(tabs->widget(i)));
         }
 
-        const auto preview = qEnvironmentVariable("NAVIDOG_CONNECTION_FORM_PREVIEW_DIR");
+        const auto preview = qEnvironmentVariable("QUESAIL_CONNECTION_FORM_PREVIEW_DIR");
         const auto capture = [&](const char* file) {
             QCoreApplication::processEvents();
             return preview.isEmpty() || dialog.grab().save(QDir(preview).filePath(file));
@@ -2582,7 +2582,7 @@ private slots:
         readEnabled->setChecked(false);
         QVERIFY(!readTimeout->isEnabled());
         QCOMPARE(dialog.profile().advanced.readTimeout, 0);
-        auto* tlsVersions = dynamic_cast<navidog::ui::Select*>(dialog.findChild<QComboBox*>("connection_tlsVersions"));
+        auto* tlsVersions = dynamic_cast<quesail::ui::Select*>(dialog.findChild<QComboBox*>("connection_tlsVersions"));
         QVERIFY(tlsVersions);
         for (int i = 0; i < tabs->count(); ++i)
             if (tabs->tabText(i) == "SSL")
@@ -2609,7 +2609,7 @@ private slots:
     }
 
     void driverManagerJavaLaunchSettingsPreviewValidateAndPersist() {
-        using namespace navidog;
+        using namespace quesail;
         QTemporaryDir directory;
         QVERIFY(directory.isValid());
         const auto organization = QCoreApplication::organizationName();
@@ -2618,7 +2618,7 @@ private slots:
             QCoreApplication::setOrganizationName(organization);
             QSettings::setDefaultFormat(format);
         });
-        QCoreApplication::setOrganizationName("Navidog-JavaLaunch-UI-Test");
+        QCoreApplication::setOrganizationName("Quesail-JavaLaunch-UI-Test");
         QSettings::setDefaultFormat(QSettings::IniFormat);
         QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, directory.path());
         MainWindow window(directory.path());
@@ -2659,16 +2659,16 @@ private slots:
             add->click();
             // Finish the just-opened editor before changing the model in this test.
             QTest::keyClick(variables, Qt::Key_Escape);
-            model->setData(model->index(0,0), "NAVIDOG_OWNED_UI_VALUE");
+            model->setData(model->index(0,0), "QUESAIL_OWNED_UI_VALUE");
             model->setData(model->index(0,1), "configured value");
             add->click(); QTest::keyClick(variables, Qt::Key_Escape);
-            model->setData(model->index(1,0), "NAVIDOG_OWNED_UI_VALUE");
+            model->setData(model->index(1,0), "QUESAIL_OWNED_UI_VALUE");
             QVERIFY(!save->isEnabled());
             model->setData(model->index(1,0), "JDK_JAVA_OPTIONS");
             model->setData(model->index(1,2), Qt::Checked, Qt::CheckStateRole);
             QVERIFY(save->isEnabled());
             QCOMPARE(javaLaunchSettings().maximumHeapMiB, 384); // Explicit save only.
-            const auto screenshot = qEnvironmentVariable("NAVIDOG_JAVA_LAUNCH_PREVIEW_DIR");
+            const auto screenshot = qEnvironmentVariable("QUESAIL_JAVA_LAUNCH_PREVIEW_DIR");
             if (!screenshot.isEmpty()) {
                 QApplication::processEvents();
                 QVERIFY(dialog->grab().save(QDir(screenshot).filePath("java-environment.png")));
@@ -2683,7 +2683,7 @@ private slots:
         QVERIFY(inspected);
         const auto saved = javaLaunchSettings();
         QCOMPARE(saved.initialHeapMiB, 64); QCOMPARE(saved.maximumHeapMiB, 512);
-        QCOMPARE(saved.environment.value("NAVIDOG_OWNED_UI_VALUE"), QString("configured value"));
+        QCOMPARE(saved.environment.value("QUESAIL_OWNED_UI_VALUE"), QString("configured value"));
         QVERIFY(saved.removedEnvironment.contains("JDK_JAVA_OPTIONS"));
         QVERIFY(pane->findChild<QLabel*>("javaLaunchStatus")->text().contains("512"));
         JavaLaunchDialog cancelled;
@@ -2700,7 +2700,7 @@ private slots:
     }
 
     void driverManagerFiltersAndFocusesConnectionDriver() {
-        using namespace navidog;
+        using namespace quesail;
         QTemporaryDir directory;
         QVERIFY(directory.isValid());
         MainWindow window(directory.path());
@@ -2709,7 +2709,7 @@ private slots:
         auto* tree = window.findChild<QTreeWidget*>("connectionTree");
         QVERIFY(tree && tabs);
         QCOMPARE(tree->mapToGlobal(QPoint{}).y(), tabs->tabBar()->mapToGlobal(QPoint{}).y());
-        const auto preview = qEnvironmentVariable("NAVIDOG_WORKSPACE_POLISH_PREVIEW_DIR");
+        const auto preview = qEnvironmentVariable("QUESAIL_WORKSPACE_POLISH_PREVIEW_DIR");
         if (!preview.isEmpty()) {
             QCoreApplication::processEvents();
             QVERIFY(window.grab().save(QDir(preview).filePath("workspace-toolbar.png")));
@@ -2854,12 +2854,12 @@ private slots:
     }
 
     void serverAccountsWorkspaceScopeAndRestore() {
-        navidog::ConnectionProfile profile;
+        quesail::ConnectionProfile profile;
         profile.id = "owned-account-workspace";
         profile.name = "Owned fixture";
-        profile.driver = navidog::DatabaseKind::PostgreSQL;
+        profile.driver = quesail::DatabaseKind::PostgreSQL;
         int connections = 0;
-        ServerAccountsPane pane(profile, "owned", [&]() -> std::optional<navidog::ConnectionProfile> {
+        ServerAccountsPane pane(profile, "owned", [&]() -> std::optional<quesail::ConnectionProfile> {
             ++connections;
             return {};
         });
@@ -2874,16 +2874,16 @@ private slots:
         QVERIFY(refresh);
         refresh->click();
         QCOMPARE(connections,1);
-        profile.driver = navidog::DatabaseKind::SQLite;
-        ServerAccountsPane file(profile, "temporary.db", [&]() -> std::optional<navidog::ConnectionProfile> {
+        profile.driver = quesail::DatabaseKind::SQLite;
+        ServerAccountsPane file(profile, "temporary.db", [&]() -> std::optional<quesail::ConnectionProfile> {
             ++connections;
             return {};
         });
         file.refresh();
         QCOMPARE(connections,1);
         QVERIFY(!file.findChild<QToolButton *>("serverAccountsRefresh"));
-        profile.driver=navidog::DatabaseKind::SQLServer;
-        ServerAccountsPane sqlServer(profile,"owned",[&]() -> std::optional<navidog::ConnectionProfile> {
+        profile.driver=quesail::DatabaseKind::SQLServer;
+        ServerAccountsPane sqlServer(profile,"owned",[&]() -> std::optional<quesail::ConnectionProfile> {
             ++connections;
             return {};
         });
@@ -2892,22 +2892,22 @@ private slots:
         QCOMPARE(connections,1);
     }
     void serverAccountsDisplaysRoleMembership() {
-        const auto port=qEnvironmentVariableIntValue("NAVIDOG_OWNED_ACCOUNTS_UI_PORT");
+        const auto port=qEnvironmentVariableIntValue("QUESAIL_OWNED_ACCOUNTS_UI_PORT");
         if (!port) QSKIP("Set an isolated PostgreSQL UI fixture port");
-        navidog::ConnectionProfile profile;
+        quesail::ConnectionProfile profile;
         profile.id="owned-account-ui";
         profile.name="测试工作区";
-        profile.driver=navidog::DatabaseKind::PostgreSQL;
+        profile.driver=quesail::DatabaseKind::PostgreSQL;
         profile.host="127.0.0.1";
         profile.port=port;
         profile.user="postgres";
         profile.database="postgres";
         profile.tls=false;
-        profile.credentialSource=navidog::CredentialSource::Passwordless;
+        profile.credentialSource=quesail::CredentialSource::Passwordless;
         ServerAccountsPane pane(profile,"postgres",[profile] { return std::optional(profile); });
         pane.resize(1100,680);
         pane.show();
-        pane.restoreState({{"filter","navidog_demo"}});
+        pane.restoreState({{"filter","quesail_demo"}});
         pane.refresh();
         auto *tree=pane.findChild<QTreeView *>("serverAccountsList");
         auto *details=pane.findChild<QPlainTextEdit *>("serverAccountPermissions");
@@ -2916,17 +2916,17 @@ private slots:
         QTRY_VERIFY(tree->isEnabled());
         for (int i=0;i<tree->model()->rowCount();++i) {
             const auto row=tree->model()->index(i,0);
-            if (row.data().toString()=="navidog_demo_reader") {
+            if (row.data().toString()=="quesail_demo_reader") {
                 tree->setCurrentIndex(row);
                 break;
             }
         }
-        QTRY_VERIFY(details->toPlainText().contains("navidog_demo_reports"));
-        const auto screenshot=qEnvironmentVariable("NAVIDOG_OWNED_ACCOUNTS_UI_SCREENSHOT");
+        QTRY_VERIFY(details->toPlainText().contains("quesail_demo_reports"));
+        const auto screenshot=qEnvironmentVariable("QUESAIL_OWNED_ACCOUNTS_UI_SCREENSHOT");
         if (!screenshot.isEmpty()) QVERIFY(pane.grab().save(screenshot));
     }
     void mysqlAccountWorkspaceDoesNotAutoConnectAndShowsGrants() {
-        using namespace navidog;
+        using namespace quesail;
         ConnectionProfile profile;
         profile.id = "owned-mysql-account-preview";
         profile.name = "测试工作区";
@@ -2934,7 +2934,7 @@ private slots:
         profile.host = "localhost";
         profile.user = "root";
         profile.credentialSource = CredentialSource::Passwordless;
-        profile.advanced.socketFile = qEnvironmentVariable("NAVIDOG_ACCOUNTS_PREVIEW_SOCKET");
+        profile.advanced.socketFile = qEnvironmentVariable("QUESAIL_ACCOUNTS_PREVIEW_SOCKET");
         profile.tls = false;
         int connections = 0;
         MySqlAccountsPane pane(profile, [&]() -> std::optional<ConnectionProfile> {
@@ -2964,7 +2964,7 @@ private slots:
         QVERIFY(rights);
         QVERIFY(rights->model()->setData(rights->model()->index(0, 0), Qt::Checked, Qt::CheckStateRole));
         QTRY_VERIFY(grant->isEnabled());
-        const auto screenshot = qEnvironmentVariable("NAVIDOG_ACCOUNTS_PREVIEW_PATH");
+        const auto screenshot = qEnvironmentVariable("QUESAIL_ACCOUNTS_PREVIEW_PATH");
         if (!screenshot.isEmpty()) QVERIFY(pane.grab().save(screenshot));
         QString generated;
         QTimer::singleShot(0, &pane, [&] {
@@ -2987,9 +2987,9 @@ private slots:
         editor.setDebugExecutionLine(0);for(const auto& mark:editor.extraSelections())QVERIFY(mark.format.background().color()!=QColor("#fff0a8"));
     }
     void assistedDebuggerIsNonblockingAndRestoresOnlyDrafts() {
-        navidog::ConnectionProfile profile;profile.driver=navidog::DatabaseKind::MySQL;profile.name="Owned fixture";
-        navidog::CatalogNode node;node.kind="procedure";node.object=node.name="demo_debug";node.schema=node.database="owned";
-        SourcePane pane(profile,node,true);navidog::SourceDefinition definition;definition.exists=true;definition.node=node;definition.sql="CREATE PROCEDURE demo_debug(IN p_value INT) BEGIN SELECT p_value; END";pane.acceptDefinition(definition);pane.resize(1000,700);pane.show();
+        quesail::ConnectionProfile profile;profile.driver=quesail::DatabaseKind::MySQL;profile.name="Owned fixture";
+        quesail::CatalogNode node;node.kind="procedure";node.object=node.name="demo_debug";node.schema=node.database="owned";
+        SourcePane pane(profile,node,true);quesail::SourceDefinition definition;definition.exists=true;definition.node=node;definition.sql="CREATE PROCEDURE demo_debug(IN p_value INT) BEGIN SELECT p_value; END";pane.acceptDefinition(definition);pane.resize(1000,700);pane.show();
         pane.startDebugger(profile);auto* notice=pane.findChild<QDialog*>("debugAssistanceDialog");QVERIFY(notice);QVERIFY(notice->isVisible());QVERIFY(!notice->isModal());auto* suppress=notice->findChild<QCheckBox*>();QVERIFY(suppress);QVERIFY(!suppress->isChecked());QVERIFY(!pane.debugging());
         QApplication::processEvents();auto* continueButton=pane.findChild<QToolButton*>("debugContinue");QVERIFY(continueButton);QVERIFY(continueButton->isHidden());
         auto* testCopy=notice->findChild<QToolButton*>("mysqlTestCopyRequested");
@@ -3004,7 +3004,7 @@ private slots:
         SourcePane restored(profile,node,true);restored.restoreState(state);QVERIFY(!restored.debugging());QCOMPARE(restored.editor->toPlainText(),definition.sql);QVERIFY(!restored.dirty());QCOMPARE(restored.sessionState()["debugger"].toObject()["suppressAssistance"].toBool(),true);
     }
     void debuggerPausedPresentationKeepsDefinition() {
-        using namespace navidog;ConnectionProfile profile;profile.driver=DatabaseKind::PostgreSQL;profile.name="Owned test";
+        using namespace quesail;ConnectionProfile profile;profile.driver=DatabaseKind::PostgreSQL;profile.name="Owned test";
         CatalogNode node;node.kind="function";node.object=node.name="calculate_total";node.schema="public";node.key="101";SourcePane pane(profile,node,true);
         SourceDefinition definition;definition.node=node;definition.exists=true;definition.sql="CREATE FUNCTION public.calculate_total(p_value integer) RETURNS integer LANGUAGE plpgsql AS $body$\nDECLARE\n v_total integer;\nBEGIN\n v_total := p_value + 1;\n RETURN v_total;\nEND;\n$body$;";pane.acceptDefinition(definition);
         DebugBreakpoint bp;bp.routine=node.object;bp.schema=node.schema;bp.key=node.key;bp.line=5;pane.debugger->restoreState({{"breakpoints",QJsonArray{debugBreakpointJson(bp)}}});
@@ -3014,10 +3014,10 @@ private slots:
         QCOMPARE(pane.editor->toPlainText(),definition.sql);QVERIFY(!pane.dirty());auto* code=pane.findChild<SqlEditor*>("debugSourceEditor");QVERIFY(code);bool execution=false;for(const auto& mark:code->extraSelections())execution|=mark.cursor.blockNumber()==4 && mark.format.background().color()==QColor("#fff0a8");QVERIFY(execution);
         auto* panels=pane.findChild<QTabWidget*>("debugPanels");auto* variables=qobject_cast<QTreeView*>(panels->widget(0));QVERIFY(variables);QCOMPARE(variables->model()->rowCount(),1);QCOMPARE(variables->model()->index(0,2).data().toString(),QString("3"));
         auto* keymap=pane.findChild<QComboBox*>("debugKeymap");auto* guide=pane.findChild<QToolButton*>("debugGuide");QVERIFY(keymap);QVERIFY(guide);QTRY_VERIFY(!keymap->geometry().intersects(guide->geometry()));
-        auto image=qEnvironmentVariable("NAVIDOG_DEBUGGER_PREVIEW");if(!image.isEmpty())QVERIFY(pane.grab().save(image));
+        auto image=qEnvironmentVariable("QUESAIL_DEBUGGER_PREVIEW");if(!image.isEmpty())QVERIFY(pane.grab().save(image));
     }
     void splTraceControlsKeepTheSavedRoutineSeparateFromTheDraft() {
-        using namespace navidog;
+        using namespace quesail;
         ConnectionProfile profile;
         profile.driver = DatabaseKind::Informix;
         CatalogNode node;
@@ -3058,7 +3058,7 @@ private slots:
         QCOMPARE(pane.baseline.sql, definition.sql);
     }
     void oracleDebugSourceUsesServerLineNumbersBeforeStarting(){
-        using namespace navidog;ConnectionProfile p;p.driver=DatabaseKind::Oracle;CatalogNode n;n.kind="function";n.schema="OWNER";n.object=n.name="DEMO";SourcePane pane(p,n,true);
+        using namespace quesail;ConnectionProfile p;p.driver=DatabaseKind::Oracle;CatalogNode n;n.kind="function";n.schema="OWNER";n.object=n.name="DEMO";SourcePane pane(p,n,true);
         SourceDefinition d;d.exists=true;d.node=n;d.sql="\n  CREATE OR REPLACE EDITIONABLE FUNCTION OWNER.DEMO RETURN NUMBER IS\nBEGIN\n RETURN 1;\nEND;";d.debugSql="FUNCTION DEMO RETURN NUMBER IS\nBEGIN\n RETURN 1;\nEND;\n";pane.acceptDefinition(d);
         auto* code=pane.findChild<SqlEditor*>("debugSourceEditor");QVERIFY(code);QCOMPARE(code->toPlainText(),d.debugSql);QCOMPARE(pane.editor->toPlainText(),d.sql);auto state=pane.sessionState();QCOMPARE(state["debugSql"].toString(),d.debugSql);SourcePane restored(p,n,true);restored.restoreState(state);QCOMPARE(restored.findChild<SqlEditor*>("debugSourceEditor")->toPlainText(),d.debugSql);QVERIFY(!restored.debugging());
     }
@@ -3068,7 +3068,7 @@ private slots:
         auto state=pane.sessionState();QCOMPARE(state["breakpoints"].toArray().size(),1);QCOMPARE(state["watches"].toArray().size(),2);QVERIFY(!state.contains("invocation"));QVERIFY(!state.contains("variables"));QVERIFY(!pane.active());
     }
     void compactToolbarFitsTemporaryActionsAndRestoresCommands() {
-        using namespace navidog::ui;
+        using namespace quesail::ui;
         OverflowStrip strip;
         auto* first = new Button("打开 SQL");
         auto* second = new Button("保存到查询库");
@@ -3098,11 +3098,11 @@ private slots:
         QTRY_VERIFY(first->isVisible() && second->isVisible() && more->isHidden());
     }
     void queryToolbarOverflowKeepsHiddenCommandsReachable() {
-        navidog::ui::OverflowStrip strip;QList<QToolButton*> buttons;int clicks=0;
-        for(int i=0;i<8;++i){auto* b=new navidog::ui::Button(QString("操作 %1").arg(i));strip.row()->addWidget(b);buttons.push_back(b);connect(b,&QToolButton::clicked,this,[&]{++clicks;});}
+        quesail::ui::OverflowStrip strip;QList<QToolButton*> buttons;int clicks=0;
+        for(int i=0;i<8;++i){auto* b=new quesail::ui::Button(QString("操作 %1").arg(i));strip.row()->addWidget(b);buttons.push_back(b);connect(b,&QToolButton::clicked,this,[&]{++clicks;});}
         buttons.back()->setCheckable(true);
         buttons.back()->setChecked(true);
-        navidog::ui::setButtonIcon(buttons.back(), navidog::ui::QuickActionIcon::LayoutBeside);
+        quesail::ui::setButtonIcon(buttons.back(), quesail::ui::QuickActionIcon::LayoutBeside);
         strip.complete(buttons);strip.resize(200,45);strip.show();auto* more=strip.findChild<QToolButton*>("queryToolbarMore");QTRY_VERIFY(more->isVisible());QVERIFY(buttons.back()->isHidden());
         QCOMPARE(more->text(), QString("更多"));
         QCOMPARE(more->menu()->objectName(), QString("toolbarPopup"));
@@ -3113,7 +3113,7 @@ private slots:
         QVERIFY(!action->icon().pixmap(16,16).isNull());
         QVERIFY(action->isCheckable() && action->isChecked());
         QCOMPARE(action->icon().pixmap(16, 16).toImage(),
-                 navidog::ui::quickActionIcon(navidog::ui::QuickActionIcon::Check, false).pixmap(16, 16).toImage());
+                 quesail::ui::quickActionIcon(quesail::ui::QuickActionIcon::Check, false).pixmap(16, 16).toImage());
         const auto rightEdge = more->mapToGlobal(QPoint(more->width(), 0)).x();
         QCOMPARE(more->menu()->geometry().right() + 1, rightEdge);
         action->trigger();
@@ -3123,13 +3123,13 @@ private slots:
         strip.resize(2400,45);QTRY_VERIFY(!more->isVisible());for(auto* b:buttons)QVERIFY(!b->isHidden());
     }
     void scriptDdlDeclarationsParticipateInEditorChecks() {
-      using namespace navidog;auto token=std::make_shared<std::atomic_bool>(false);
+      using namespace quesail;auto token=std::make_shared<std::atomic_bool>(false);
       auto checked=checkEditorSql("CREATE TABLE script_owned(id INTEGER);ALTER TABLE script_owned ADD COLUMN title TEXT;SELECT missing FROM script_owned;",DatabaseKind::PostgreSQL,{},{},token);
       QVERIFY(std::any_of(checked.diagnostics.begin(),checked.diagnostics.end(),[](const auto &d){return d.error && d.message.contains("missing");}));
       checked=checkEditorSql("CREATE TABLE script_owned(id INTEGER);SELECT id FROM script_owned;",DatabaseKind::PostgreSQL,{},{},token);QVERIFY(checked.diagnostics.isEmpty());
       checked=checkEditorSql("CREATE TABLE script_owned(id INTEGER);DROP TABLE script_owned;SELECT id FROM script_owned;",DatabaseKind::PostgreSQL,{},{},token);QVERIFY(!checked.diagnostics.isEmpty());QVERIFY(checked.diagnostics.back().error);
       const QString versions = "UPDATE script_owned SET id=1 RETURNING WITH (OLD AS was) was.id;";
-      navidog::sql::compiler::ServerVersionOptions server;
+      quesail::sql::compiler::ServerVersionOptions server;
       server.postgresMajor = 17;
       checked = checkEditorSql(versions, DatabaseKind::PostgreSQL, {}, {}, token, {}, false, server);
       QVERIFY(std::any_of(checked.diagnostics.begin(), checked.diagnostics.end(), [&](const auto &issue) {
@@ -3151,7 +3151,7 @@ private slots:
       QVERIFY(checked.diagnostics.isEmpty());
     }
     void routineDiagnosticsCheckScopesAndCurrentCatalogWithoutExecuting() {
-        using namespace navidog;auto token=std::make_shared<std::atomic_bool>(false);
+        using namespace quesail;auto token=std::make_shared<std::atomic_bool>(false);
         auto broken=checkEditorSql("CREATE FUNCTION f(p INTEGER) RETURNS INTEGER DETERMINISTIC RETURN missing_variable;",DatabaseKind::MySQL,"owned","owned",token);
         QVERIFY(std::any_of(broken.diagnostics.begin(),broken.diagnostics.end(),[](const auto &d){return d.error&&d.message.contains("变量");}));
         auto snapshot=std::make_shared<MetadataSnapshot>();snapshot->driver=DatabaseKind::MySQL;snapshot->database=snapshot->schema="owned";snapshot->searchPath={"owned"};snapshot->verified=true;snapshot->refreshedMs=QDateTime::currentMSecsSinceEpoch();snapshot->tablesComplete=snapshot->columnsComplete=snapshot->routinesComplete=true;
@@ -3202,7 +3202,7 @@ private slots:
     }
     void localOptimizationShowsPlansAndPersistsOnlyManualStatistics() {
         QTemporaryDir directory;QVERIFY(directory.isValid());
-        const auto path=navidog::localStorePath(directory.path());
+        const auto path=quesail::localStorePath(directory.path());
         bool complete=false,saved=false;QString failure;int stage=0;QTimer poll;poll.setInterval(30);
         connect(&poll,&QTimer::timeout,this,[&]{
             auto* dialog=qobject_cast<QDialog*>(QApplication::activeModalWidget());if(!dialog)return;
@@ -3216,10 +3216,10 @@ private slots:
             saved=true;dialog->accept();
         });poll.start();
         QTimer deadline;deadline.setSingleShot(true);connect(&deadline,&QTimer::timeout,this,[&]{failure="local optimization timed out";if(auto* d=qobject_cast<QDialog*>(QApplication::activeModalWidget()))d->reject();});deadline.start(10000);
-        navidog::sql::compiler::NameResolutionContext context;context.dialect=navidog::sql::compiler::Dialect::PostgreSQL;
+        quesail::sql::compiler::NameResolutionContext context;context.dialect=quesail::sql::compiler::Dialect::PostgreSQL;
         showSqlOptimization(nullptr,context.dialect,"SELECT a.id FROM a WHERE a.id=1;",context,{},path,"owned.optimizer.statistics");poll.stop();deadline.stop();
         QVERIFY2(failure.isEmpty(),qPrintable(failure));QVERIFY(complete);QVERIFY(saved);
-        navidog::LocalStore store(path);auto bytes=store.document("owned.optimizer.statistics");QVERIFY(bytes);auto tables=QJsonDocument::fromJson(*bytes).object()["tables"].toArray();QCOMPARE(tables.size(),1);QCOMPARE(tables[0].toObject()["rows"].toDouble(),12345.);
+        quesail::LocalStore store(path);auto bytes=store.document("owned.optimizer.statistics");QVERIFY(bytes);auto tables=QJsonDocument::fromJson(*bytes).object()["tables"].toArray();QCOMPARE(tables.size(),1);QCOMPARE(tables[0].toObject()["rows"].toDouble(),12345.);
     }
     void localOptimizationCanEnableCalciteUnpivot() {
         QTemporaryDir directory;
@@ -3278,12 +3278,12 @@ private slots:
         });
         poll.start();
         deadline.start(10000);
-        navidog::sql::compiler::NameResolutionContext context;
-        context.dialect=navidog::sql::compiler::Dialect::PostgreSQL;
+        quesail::sql::compiler::NameResolutionContext context;
+        context.dialect=quesail::sql::compiler::Dialect::PostgreSQL;
         showSqlOptimization(nullptr,context.dialect,
             "SELECT u.* FROM (VALUES (1,2,3,4)) s(q1,v1,q2,v2) "
             "UNPIVOT ((total,units) FOR (label,period) IN ((q1,v1),(q2,v2))) u",
-            context,{},navidog::localStorePath(directory.path()),"owned.optimizer.calcite");
+            context,{},quesail::localStorePath(directory.path()),"owned.optimizer.calcite");
         QVERIFY2(failure.isEmpty(),qPrintable(failure));
         QCOMPARE(stage,3);
     }
@@ -3298,13 +3298,13 @@ private slots:
             for (const auto &item:snapshot.items) result.push_back(item.label);
             return result;
         };
-        editor.setDiagnosticContext(navidog::DatabaseKind::PostgreSQL);
+        editor.setDiagnosticContext(quesail::DatabaseKind::PostgreSQL);
         editor.setPlainText("SELECT * FROM (VALUES (1,2,3)) s(id,q1,q2) UNPIVOT INC");
         editor.moveCursor(QTextCursor::End);
         completion->request(SqlCompletionController::Activation::Manual);
         QTRY_VERIFY(!ready.isEmpty());
         QVERIFY(!labels().contains("INCLUDE NULLS"));
-        editor.setDiagnosticContext(navidog::DatabaseKind::PostgreSQL,{},{},true);
+        editor.setDiagnosticContext(quesail::DatabaseKind::PostgreSQL,{},{},true);
         completion->request(SqlCompletionController::Activation::Manual);
         QTRY_VERIFY(!ready.isEmpty());
         QVERIFY(labels().contains("INCLUDE NULLS"));
@@ -3312,9 +3312,9 @@ private slots:
                             "UNPIVOT INCLUDE NULLS (total FOR label IN (q1,q2)) u");
         QTRY_VERIFY_WITH_TIMEOUT(editor.diagnosticStatus().contains("未发现问题"),3000);
         QVERIFY(editor.diagnostics().isEmpty());
-        editor.setDiagnosticContext(navidog::DatabaseKind::PostgreSQL);
+        editor.setDiagnosticContext(quesail::DatabaseKind::PostgreSQL);
         QTRY_VERIFY_WITH_TIMEOUT(!editor.diagnostics().isEmpty(),3000);
-        editor.setDiagnosticContext(navidog::DatabaseKind::OceanBaseOracle);
+        editor.setDiagnosticContext(quesail::DatabaseKind::OceanBaseOracle);
         editor.setPlainText("SELECT rownu");
         editor.moveCursor(QTextCursor::End);
         completion->request(SqlCompletionController::Activation::Manual);
@@ -3322,7 +3322,7 @@ private slots:
         QVERIFY(labels().contains("ROWNUM"));
     }
     void extendedEditorChecksAndCompletesNativeSyntax() {
-        using navidog::DatabaseKind;
+        using quesail::DatabaseKind;
         SqlEditor editor;
         auto* completion = editor.findChild<SqlCompletionController*>();
         QVERIFY(completion);
@@ -3355,7 +3355,7 @@ private slots:
             [](const auto& item) { return item.label == "PREWHERE"; }));
     }
     void completionUsesExplicitDatabaseScopes() {
-        using namespace navidog;
+        using namespace quesail;
         const auto makeSnapshot = [](QString database, QString table, QString column) {
             auto snapshot = std::make_shared<MetadataSnapshot>();
             snapshot->driver = DatabaseKind::MySQL;
@@ -3418,7 +3418,7 @@ private slots:
         QVERIFY(!contains("archived_orders"));
     }
     void privilegeColumnsCompleteWhenOpeningTheList() {
-        using namespace navidog;
+        using namespace quesail;
         auto snapshot = std::make_shared<MetadataSnapshot>();
         snapshot->driver = DatabaseKind::PostgreSQL;
         snapshot->database = "owned";
@@ -3456,7 +3456,7 @@ private slots:
         QCOMPARE(editor.toPlainText(), QString("GRANT SELECT (order_total) ON public.orders TO auditor;"));
     }
     void completionReplacementPreservesUnicodeDocumentOffsets() {
-        using namespace navidog;
+        using namespace quesail;
         auto metadata=std::make_shared<MetadataSnapshot>();
         metadata->driver=DatabaseKind::PostgreSQL;
         metadata->database="owned";
@@ -3497,7 +3497,7 @@ private slots:
         QCOMPARE(matches,2);
     }
     void mysqlObjectCompletionRefreshesAsMetadataArrives() {
-        using namespace navidog;
+        using namespace quesail;
         SqlEditor editor;
         editor.setDiagnosticContext(DatabaseKind::MySQL, "owned");
         editor.setPlainText("USE owned_ne");
@@ -3531,7 +3531,7 @@ private slots:
         QCOMPARE(editor.toPlainText(), QString("USE owned_ne"));
     }
     void automaticCompletionAcceptsEnterAndResumesAfterEscape() {
-        SqlEditor editor;editor.setDiagnosticContext(navidog::DatabaseKind::PostgreSQL);editor.resize(800,500);editor.show();editor.activateWindow();editor.setFocus();
+        SqlEditor editor;editor.setDiagnosticContext(quesail::DatabaseKind::PostgreSQL);editor.resize(800,500);editor.show();editor.activateWindow();editor.setFocus();
         auto* popup=editor.findChild<QTreeView*>("sqlCompletionPopup");QVERIFY(popup);QSignalSpy completionReady(editor.findChild<SqlCompletionController*>(),&SqlCompletionController::ready);
         QTest::keyClicks(&editor,"S");QTRY_VERIFY(popup->isVisible());
         QCOMPARE(popup->currentIndex().data().toString(),QString("SELECT"));
@@ -3555,7 +3555,7 @@ private slots:
     }
     void projectionCompletionAfterSpaceAndSharedPreviewHighlighting() {
         SqlEditor editor;
-        editor.setDiagnosticContext(navidog::DatabaseKind::MySQL);
+        editor.setDiagnosticContext(quesail::DatabaseKind::MySQL);
         editor.resize(800,500);
         editor.show();
         editor.activateWindow();
@@ -3576,7 +3576,7 @@ private slots:
         QCOMPARE(editor.toPlainText(),QString("SELECT * FROM items "));
 
         SqlReadOnlyView preview;
-        preview.setDatabaseKind(navidog::DatabaseKind::SQLServer);
+        preview.setDatabaseKind(quesail::DatabaseKind::SQLServer);
         preview.setPlainText(QString::fromUtf8("CREATE TABLE [表名] (id INT);"));
         preview.show();
         QTRY_VERIFY(preview.document()->firstBlock().layout()->formats().size()>=3);
@@ -3593,11 +3593,11 @@ private slots:
         QTemporaryDir dir;
         QVERIFY(dir.isValid());
         ErPane pane(dir.path());
-        navidog::er::Project project;
-        navidog::TableDefinition annotated;
+        quesail::er::Project project;
+        quesail::TableDefinition annotated;
         annotated.node.kind = "table";
         annotated.node.object = "annotated";
-        navidog::TableColumn column;
+        quesail::TableColumn column;
         column.type = "INTEGER";
         column.comment = "字段说明";
         for (int i = 1; i <= 5; ++i) {
@@ -3616,7 +3616,7 @@ private slots:
 
         auto* comments = pane.findChild<QToolButton*>("erToggleComments");
         auto* list = pane.findChild<QListView*>("erTableList");
-        auto* canvas = static_cast<navidog::ui::er::Canvas*>(pane.findChild<QWidget*>("erCanvas"));
+        auto* canvas = static_cast<quesail::ui::er::Canvas*>(pane.findChild<QWidget*>("erCanvas"));
         QVERIFY(comments && comments->isVisible() && comments->isEnabled());
         list->setCurrentIndex(list->model()->index(0,0));
         QVERIFY(comments->isEnabled());
@@ -3642,14 +3642,14 @@ private slots:
         QVERIFY(!pane.dirty());
     }
     void erDragKeepsPointerPositionWithExpandedComments() {
-        navidog::er::Project project;
+        quesail::er::Project project;
         for(int i=0;i<3;++i) {
-            navidog::TableDefinition t;t.node.kind="table";t.node.object=QString("table_%1").arg(i);t.comment="表注释";
-            for(int j=0;j<8;++j) {navidog::TableColumn c;c.name=QString("field_%1").arg(j);c.type="INTEGER";c.comment="字段注释";t.columns.push_back(c);}
+            quesail::TableDefinition t;t.node.kind="table";t.node.object=QString("table_%1").arg(i);t.comment="表注释";
+            for(int j=0;j<8;++j) {quesail::TableColumn c;c.name=QString("field_%1").arg(j);c.type="INTEGER";c.comment="字段注释";t.columns.push_back(c);}
             project.add(t);
         }
-        auto graph=navidog::er::makeGraph(project);auto scene=navidog::er::arrange(project,graph);navidog::er::SpatialIndex index;index.reset(scene);
-        navidog::ui::er::Canvas canvas;canvas.resize(1000,700);canvas.show();
+        auto graph=quesail::er::makeGraph(project);auto scene=quesail::er::arrange(project,graph);quesail::er::SpatialIndex index;index.reset(scene);
+        quesail::ui::er::Canvas canvas;canvas.resize(1000,700);canvas.show();
         qreal scale=1;canvas.zoomed=[&](qreal value){scale=value;};
         canvas.reset(project,graph,scene,index);canvas.setAnnotationsVisible(true);canvas.select(1,true);
         const auto before=canvas.arrangement().boxes[1].topLeft();
@@ -3663,11 +3663,11 @@ private slots:
         QTest::mouseRelease(&canvas,Qt::LeftButton,Qt::NoModifier,start+delta);
         QVERIFY(moved);QCOMPARE(canvas.arrangement().boxes[1].topLeft(),during);
         QVERIFY(QLineF(during,before+QPointF(delta)/scale).length()<2);
-        scene=navidog::er::arrange(project,graph);index.reset(scene);canvas.reset(project,graph,scene,index,true);
+        scene=quesail::er::arrange(project,graph);index.reset(scene);canvas.reset(project,graph,scene,index,true);
         QCOMPARE(canvas.arrangement().boxes[1].topLeft(),during);
     }
     void erComparisonUsesOwnedDatabaseWithoutOverwritingModel() {
-        using namespace navidog;
+        using namespace quesail;
         QTemporaryDir dir;
         ConnectionProfile profile;profile.driver=DatabaseKind::SQLite;profile.database=ensureDemoDatabase(dir.path());
         auto db=connectDatabase(profile);const auto token=cancellation();
@@ -3684,21 +3684,21 @@ private slots:
     }
     void mysqlStringInsertInWhileHasNoEditorError() {
         const QString sql="CREATE PROCEDURE audit_loop() BEGIN DECLARE i INT DEFAULT 1; DECLARE s2_len INT DEFAULT 10; DECLARE cv1 VARBINARY(255) DEFAULT ''; WHILE i <= s2_len DO SET cv1 = INSERT(cv1, i + 1, 1, CHAR(i)); SET i = i + 1; END WHILE; END;";
-        const auto checked=checkEditorSql(sql,navidog::DatabaseKind::MySQL,{}, {},std::make_shared<std::atomic_bool>(false));
+        const auto checked=checkEditorSql(sql,quesail::DatabaseKind::MySQL,{}, {},std::make_shared<std::atomic_bool>(false));
         for(const auto& d:checked.diagnostics) QVERIFY2(!d.error,qPrintable(d.message));
     }
     void erCanvasEditingWaitsForMouseRelease() {
         QTemporaryDir directory;
         ErPane pane(directory.path());
-        navidog::er::Project project;
-        navidog::TableDefinition table;
+        quesail::er::Project project;
+        quesail::TableDefinition table;
         table.node.kind = "table";
         table.node.object = "owned";
         project.add(table);
         pane.useProject(std::move(project));
         pane.resize(1150,750);
         pane.show();
-        auto* canvas = static_cast<navidog::ui::er::Canvas*>(pane.findChild<QWidget*>("erCanvas"));
+        auto* canvas = static_cast<quesail::ui::er::Canvas*>(pane.findChild<QWidget*>("erCanvas"));
         canvas->select(0,true);
         checkDialogAfterMouseRelease(canvas,canvas->rect().center(),"编辑模型对象");
     }
@@ -3706,8 +3706,8 @@ private slots:
     void erListEditingWaitsForMouseRelease() {
         QTemporaryDir directory;
         ErPane pane(directory.path());
-        navidog::er::Project project;
-        navidog::TableDefinition table;
+        quesail::er::Project project;
+        quesail::TableDefinition table;
         table.node.kind = "table";
         table.node.object = "owned";
         project.add(table);
@@ -3724,9 +3724,9 @@ private slots:
         {
             MainWindow window(dir.path());
             window.show();
-            const auto p = navidog::ProfileStore(navidog::localStorePath(dir.path())).load().front();
-            auto db = navidog::connectDatabase(p);
-            const auto token = navidog::cancellation();
+            const auto p = quesail::ProfileStore(quesail::localStorePath(dir.path())).load().front();
+            auto db = quesail::connectDatabase(p);
+            const auto token = quesail::cancellation();
             for (const auto* sql : {"CREATE TABLE er_parent (id INTEGER PRIMARY KEY, name TEXT, address TEXT, city TEXT, postcode TEXT, phone TEXT)",
                  "CREATE TABLE er_child (id INTEGER PRIMARY KEY, parent_id INTEGER REFERENCES er_parent(id))"}) {
                 const auto result = db->execute(sql,{},token);
@@ -3815,7 +3815,7 @@ private slots:
 
             auto* list = pane->findChild<QListView*>("erTableList");
             auto* search = pane->findChild<QLineEdit*>("erSearch");
-            auto* canvas = static_cast<navidog::ui::er::Canvas*>(pane->findChild<QWidget*>("erCanvas"));
+            auto* canvas = static_cast<quesail::ui::er::Canvas*>(pane->findChild<QWidget*>("erCanvas"));
             search->setText("child");
             QTRY_COMPARE(list->model()->rowCount(),1);
             list->setCurrentIndex(list->model()->index(0,0));
@@ -3832,7 +3832,7 @@ private slots:
             QVERIFY(search->text().isEmpty());
             const int targetIndex = int(target-entities.cbegin());
             const auto collapsed = canvas->arrangement().boxes[targetIndex];
-            const auto link = canvas->rect().center() + QPoint(0,qRound((navidog::er::cardHeight/2-12)*zoom));
+            const auto link = canvas->rect().center() + QPoint(0,qRound((quesail::er::cardHeight/2-12)*zoom));
             QTest::mouseClick(canvas,Qt::LeftButton,Qt::NoModifier,link);
             const auto expanded = canvas->arrangement().boxes[targetIndex];
             QCOMPARE(expanded.topLeft(),collapsed.topLeft());
@@ -3869,7 +3869,7 @@ private slots:
             QTest::mouseClick(pane->findChild<QToolButton*>("erDDL"),Qt::LeftButton);
             previewDriver.stop();
             QVERIFY(generated.contains("CREATE TABLE \"main\".\"sales_note\""));
-            const auto capture = qEnvironmentVariable("NAVIDOG_TEST_ER_WORKSPACE_SCREENSHOT");
+            const auto capture = qEnvironmentVariable("QUESAIL_TEST_ER_WORKSPACE_SCREENSHOT");
             if (!capture.isEmpty()) {
                 QTest::mouseClick(pane->findChild<QToolButton*>("erFit"),Qt::LeftButton);
                 QVERIFY(pane->grab().save(capture));
@@ -3900,7 +3900,7 @@ private slots:
         folder->setExpanded(true);
         QTRY_VERIFY(folder->childCount()>0);
         auto* table=folder->child(0);
-        QCOMPARE(table->data(0,Qt::UserRole+2).value<navidog::CatalogNode>().kind,QString("table"));
+        QCOMPARE(table->data(0,Qt::UserRole+2).value<quesail::CatalogNode>().kind,QString("table"));
 
         const auto point=tree->visualItemRect(table).center();
         QTest::mouseClick(tree->viewport(),Qt::LeftButton,Qt::NoModifier,point);
@@ -3978,7 +3978,7 @@ private slots:
         window.show();
         auto *navigation = window.findChild<NavigationPane *>("navigationPane");
         auto *tree = navigation->findChild<QTreeWidget *>("connectionTree");
-        auto *service = window.findChild<navidog::QueryService *>();
+        auto *service = window.findChild<quesail::QueryService *>();
         auto *connection = navigation->connectionItem("harbor-demo");
         auto *node = connection;
         if (!connectionNode) {
@@ -4005,7 +4005,7 @@ private slots:
         const auto firstChild = navigation->indexFor(node->child(0));
         const auto sessions = service->sessionCount();
         QVERIFY(sessions > 0);
-        QSignalSpy catalogResults(service, &navidog::QueryService::catalogCompleted);
+        QSignalSpy catalogResults(service, &quesail::QueryService::catalogCompleted);
 
         doubleClickNode();
         QTRY_VERIFY(!node->isExpanded());
@@ -4029,7 +4029,7 @@ private slots:
         settings.showCounts = false;
         navigation->setObjectNavigationSettings(settings);
         auto *tree = navigation->findChild<QTreeWidget *>("connectionTree");
-        auto *service = window.findChild<navidog::QueryService *>();
+        auto *service = window.findChild<quesail::QueryService *>();
         auto *connection = navigation->connectionItem("harbor-demo");
         QVERIFY(connection);
 
@@ -4070,7 +4070,7 @@ private slots:
         const auto openConnection = paintIcon(connection);
         QVERIFY(contrast(closedConnection) > 0);
         QVERIFY(contrast(closedConnection) < contrast(openConnection));
-        navidog::ui::EnlargedItemIconDelegate standardDelegate;
+        quesail::ui::EnlargedItemIconDelegate standardDelegate;
         const auto standard = paintRow(connection, &standardDelegate);
         const auto navigationRow = paintRow(connection, tree->itemDelegate());
         QCOMPARE(navigationRow.copy(24, 0, 176, 28), standard.copy(24, 0, 176, 28));
@@ -4169,9 +4169,9 @@ private slots:
     }
 
     void objectBrowserSortsStatisticsAndIgnoresStaleDefinitions() {
-        using namespace navidog;
+        using namespace quesail;
         ObjectsPane pane;
-        navidog::ui::applyTheme(&pane);
+        quesail::ui::applyTheme(&pane);
         pane.resize(1450, 480);
         ConnectionProfile profile;
         profile.id = "owned";
@@ -4219,7 +4219,7 @@ private slots:
             });
         };
         QTRY_VERIFY(statisticsVisible());
-        const auto image = qEnvironmentVariable("NAVIDOG_TEST_OBJECT_BROWSER_SCREENSHOT");
+        const auto image = qEnvironmentVariable("QUESAIL_TEST_OBJECT_BROWSER_SCREENSHOT");
         if (!image.isEmpty()) QVERIFY(pane.grab().save(image));
         QCOMPARE(requests.count(), 0);
         inspector->setCurrentIndex(1);
@@ -4237,7 +4237,7 @@ private slots:
     }
 
     void navigationSearchUsesCacheForOpenAndClosedConnectionsAndLocatesColumns() {
-        using namespace navidog;
+        using namespace quesail;
         QTemporaryDir directory;
         QVERIFY(directory.isValid());
         const auto path = localStorePath(directory.path());
@@ -4373,7 +4373,7 @@ private slots:
     }
 
     void navigationSearchRebuildsCachedDatabaseAndSchemaPathWithoutConnecting() {
-        using namespace navidog;
+        using namespace quesail;
         QTemporaryDir directory;
         QVERIFY(directory.isValid());
         const auto path = localStorePath(directory.path());
@@ -4457,11 +4457,11 @@ private slots:
     void closingConnectionKeepsOtherNavigationInteractive() {
         QTemporaryDir dir;
         QVERIFY(dir.isValid());
-        const auto database = navidog::ensureDemoDatabase(dir.path());
-        navidog::ProfileStore store(navidog::localStorePath(dir.path()));
-        QVector<navidog::ConnectionProfile> profiles;
+        const auto database = quesail::ensureDemoDatabase(dir.path());
+        quesail::ProfileStore store(quesail::localStorePath(dir.path()));
+        QVector<quesail::ConnectionProfile> profiles;
         for (auto name : {"owned-first", "owned-second", "owned-third"}) {
-            navidog::ConnectionProfile profile;
+            quesail::ConnectionProfile profile;
             profile.id = profile.name = name;
             profile.database = database;
             profiles << profile;
@@ -4472,7 +4472,7 @@ private slots:
         window.show();
         window.activateWindow();
         auto* tree = window.findChild<QTreeWidget*>("connectionTree");
-        auto* service = window.findChild<navidog::QueryService*>();
+        auto* service = window.findChild<quesail::QueryService*>();
         auto* tabs = window.findChild<QTabWidget*>("queryTabs");
         auto* query = qobject_cast<QueryPane*>(tabs->currentWidget());
         QVERIFY(query);
@@ -4503,7 +4503,7 @@ private slots:
         bool confirmed = false;
         QTimer menuDriver;
         connect(&menuDriver,&QTimer::timeout,&window,[&] {
-            if (auto* box = qobject_cast<navidog::ui::MessageDialog*>(QApplication::activeModalWidget())) {
+            if (auto* box = qobject_cast<quesail::ui::MessageDialog*>(QApplication::activeModalWidget())) {
                 confirmed = true;
                 box->button(QMessageBox::Yes)->click();
             } else if (auto* menu = qobject_cast<QMenu*>(QApplication::activePopupWidget()); menu && !menuSelected) {
@@ -4557,10 +4557,10 @@ private slots:
         auto* query=dynamic_cast<QueryPane*>(tabs->currentWidget());
         QVERIFY(query);
         auto* tree=window.findChild<QTreeWidget*>("connectionTree");
-        QSignalSpy executed(window.findChild<navidog::QueryService*>(),&navidog::QueryService::completed);
+        QSignalSpy executed(window.findChild<quesail::QueryService*>(),&quesail::QueryService::completed);
         QTimer confirmDdl;
         connect(&confirmDdl, &QTimer::timeout, &window, [&] {
-            if (auto* dialog = window.findChild<navidog::ui::MessageDialog*>("confirmQuerySafety"); dialog && dialog->isVisible())
+            if (auto* dialog = window.findChild<quesail::ui::MessageDialog*>("confirmQuerySafety"); dialog && dialog->isVisible())
                 dialog->findChild<QPushButton*>("executeRiskySql")->click();
         });
         confirmDdl.start(10);
@@ -4570,7 +4570,7 @@ private slots:
             QTRY_VERIFY(query->run->isEnabled());
             query->run->click();
             QTRY_COMPARE(executed.count(),before+1);
-            const auto result=executed.last().front().value<navidog::QueryOutcome>();
+            const auto result=executed.last().front().value<quesail::QueryOutcome>();
             QVERIFY2(result.result.error.isEmpty(),qPrintable(result.result.error));
         };
         run("CREATE TABLE owned_drop_a(id INTEGER); CREATE TABLE owned_drop_b(id INTEGER);");
@@ -4596,19 +4596,19 @@ private slots:
         QCOMPARE(tree->itemFromIndex(retained),lookup("owned_drop_b"));
 
         run("BEGIN; DROP TABLE owned_drop_b;");
-        QVERIFY(!executed.last().front().value<navidog::QueryOutcome>().catalogChanged);
+        QVERIFY(!executed.last().front().value<quesail::QueryOutcome>().catalogChanged);
         QVERIFY(lookup("owned_drop_b"));
         run("ROLLBACK;");
-        QVERIFY(!executed.last().front().value<navidog::QueryOutcome>().catalogChanged);
+        QVERIFY(!executed.last().front().value<quesail::QueryOutcome>().catalogChanged);
         QVERIFY(lookup("owned_drop_b"));
         run("BEGIN; DROP TABLE owned_drop_b; COMMIT;");
-        QVERIFY(executed.last().front().value<navidog::QueryOutcome>().catalogChanged);
+        QVERIFY(executed.last().front().value<quesail::QueryOutcome>().catalogChanged);
         QTRY_VERIFY(!lookup("owned_drop_b"));
         QVERIFY(!retained.isValid());
         QVERIFY(!folder->isExpanded());
     }
     void dangerousWritesWarnPreviewAndCancelBeforeExecution() {
-        using namespace navidog;
+        using namespace quesail;
         QTemporaryDir directory;
         ConnectionProfile profile;
         profile.id = "owned-write-review";
@@ -4645,7 +4645,7 @@ private slots:
         bool accept = false;
         QTimer responder;
         connect(&responder, &QTimer::timeout, &window, [&] {
-            if (auto* dialog = window.findChild<navidog::ui::MessageDialog*>("confirmQuerySafety"); dialog && dialog->isVisible()) {
+            if (auto* dialog = window.findChild<quesail::ui::MessageDialog*>("confirmQuerySafety"); dialog && dialog->isVisible()) {
                 review = dialog->detailedText();
                 auto* button = accept ? dialog->findChild<QPushButton*>("executeRiskySql") :
                                         dialog->button(QMessageBox::Cancel);
@@ -4660,7 +4660,7 @@ private slots:
         const auto messages = pane->messages->toPlainText();
         QVERIFY(messages.contains("执行前预查 · 第 1 条 · 匹配行数"));
         QVERIFY(messages.contains("执行前预查 · 第 1 条 · 目标总行数"));
-        QVERIFY(messages.contains("SELECT COUNT(*) FROM (SELECT 1 AS navidog_row FROM owned_guard"));
+        QVERIFY(messages.contains("SELECT COUNT(*) FROM (SELECT 1 AS quesail_row FROM owned_guard"));
         QVERIFY(!messages.contains("DELETE FROM owned_guard"));
         QCOMPARE(db->execute("SELECT COUNT(*) FROM owned_guard", {}, token).rows.front().front().toInt(), 3);
         accept = true;
@@ -4679,7 +4679,7 @@ private slots:
     }
 
     void sqlMessagesShowSubmittedTextAndLocateSelection() {
-        using namespace navidog;
+        using namespace quesail;
         QTemporaryDir directory;
         MainWindow window(directory.path());
         window.show();
@@ -4727,8 +4727,8 @@ private slots:
         QVERIFY(!pane->editor->textCursor().hasSelection());
     }
     void workspaceTabsFoldByRecencyAndKeepTheirWidgets() {
-        navidog::ui::WorkspaceTabs tabs;
-        navidog::ui::applyTheme(&tabs);
+        quesail::ui::WorkspaceTabs tabs;
+        quesail::ui::applyTheme(&tabs);
         QList<QLineEdit*> pages;
         for (int i = 0; i < 12; ++i) {
             auto* page = new QLineEdit(QString("draft %1").arg(i));
@@ -4780,8 +4780,8 @@ private slots:
     }
 
     void workspaceOverflowListsOnlyFoldedTabsAndHidesWhenAllFit() {
-        navidog::ui::WorkspaceTabs tabs;
-        navidog::ui::applyTheme(&tabs);
+        quesail::ui::WorkspaceTabs tabs;
+        quesail::ui::applyTheme(&tabs);
         tabs.resize(480, 300);
         tabs.show();
         auto* overflow = tabs.findChild<QToolButton*>("workspaceTabPicker");
@@ -4859,8 +4859,8 @@ private slots:
     }
 
     void workspaceOverflowShowsCountAndUnsavedStatus() {
-        navidog::ui::WorkspaceTabs tabs;
-        navidog::ui::applyTheme(&tabs);
+        quesail::ui::WorkspaceTabs tabs;
+        quesail::ui::applyTheme(&tabs);
         WorkspaceTabSettings settings;
         settings.keepEditedVisible = false;
         tabs.applyPreferences(settings);
@@ -4917,13 +4917,13 @@ private slots:
     }
 
     void workspaceTabsPersistSettingsAndPinnedTitles() {
-        using navidog::ui::WorkspaceTabs;
+        using quesail::ui::WorkspaceTabs;
         struct DraftPage final : WorkspacePane {
             QJsonObject sessionState() const override { return {{"kind", "query"}}; }
         };
         QTemporaryDir directory;
         QVERIFY(directory.isValid());
-        const auto path = navidog::localStorePath(directory.path());
+        const auto path = quesail::localStorePath(directory.path());
         ApplicationSettings preferences;
         preferences.workspaceTabs = {WorkspaceTabSettings::Insertion::Start, true, false, false, false, false};
         saveApplicationSettings(path, preferences);
@@ -4950,13 +4950,13 @@ private slots:
     void completionLeavesTreeBranchesAndWorkspaceTabsClickable() {
         QWidget window;
         QHBoxLayout layout(&window);
-        navidog::ui::ObjectTree tree;
+        quesail::ui::ObjectTree tree;
         tree.setHeaderHidden(true);
         auto* group = new QTreeWidgetItem(&tree, {"Owned group"});
         new QTreeWidgetItem(group, {"Owned child"});
         layout.addWidget(&tree);
 
-        navidog::ui::WorkspaceTabs tabs;
+        quesail::ui::WorkspaceTabs tabs;
         auto* alternate = new QWidget;
         auto* editor = new SqlEditor;
         tabs.addTab(alternate, "Alternate");
@@ -5020,16 +5020,16 @@ private slots:
     void connectionAndWorkspaceHoverCardsShowContextWithoutSelecting() {
         QTemporaryDir directory;
         QVERIFY(directory.isValid());
-        navidog::ConnectionProfile profile;
+        quesail::ConnectionProfile profile;
         profile.id = "hover-fixture";
         profile.name = "Local <dev>";
-        profile.driver = navidog::DatabaseKind::MySQL;
+        profile.driver = quesail::DatabaseKind::MySQL;
         profile.host = "127.0.0.1";
         profile.port = 3306;
         profile.database = "sandbox";
         profile.user = "reader";
         profile.serverVersion = "8.4.9";
-        navidog::ProfileStore(directory.filePath("navidog.sqlite")).save({profile});
+        quesail::ProfileStore(directory.filePath("quesail.sqlite")).save({profile});
 
         MainWindow window(directory.path());
         window.show();
@@ -5041,7 +5041,7 @@ private slots:
         auto* connection = navigation->connectionItem(profile.id);
         QVERIFY(connection);
         const auto originalSelection = tree->currentItem();
-        const auto preview = qEnvironmentVariable("NAVIDOG_HOVER_PREVIEW_DIR");
+        const auto preview = qEnvironmentVariable("QUESAIL_HOVER_PREVIEW_DIR");
 
         const auto showDetails = [](QWidget* anchor, const QPoint& position) {
             QHelpEvent event(QEvent::ToolTip, position, anchor->mapToGlobal(position));
@@ -5079,12 +5079,12 @@ private slots:
         QApplication::sendEvent(tree->viewport(), &leave);
         QVERIFY(!connectionCard->isVisible());
 
-        auto* service = window.findChild<navidog::QueryService*>();
+        auto* service = window.findChild<quesail::QueryService*>();
         QVERIFY(service);
         connection->setData(0, Qt::UserRole + 3, true);
         auto addChild = [&](QTreeWidgetItem* parent, const QString& kind, const QString& name) {
             auto* item = new QTreeWidgetItem(parent, {name});
-            navidog::CatalogNode node;
+            quesail::CatalogNode node;
             node.kind = kind;
             node.name = name;
             node.database = profile.database;
@@ -5093,7 +5093,7 @@ private slots:
             item->setData(0, Qt::UserRole + 2, QVariant::fromValue(node));
             item->setData(0, Qt::UserRole + 3, true);
             item->setToolTip(0, "已关闭");
-            item->setIcon(0, navidog::ui::objectIcon(kind, true));
+            item->setIcon(0, quesail::ui::objectIcon(kind, true));
             return item;
         };
         auto* database = addChild(connection, "database", profile.database);
@@ -5143,7 +5143,7 @@ private slots:
     }
 
     void sharedMessageDialogKeepsSafeKeyboardDefaultsAndReadableDetails() {
-        using navidog::ui::MessageDialog;
+        using quesail::ui::MessageDialog;
         MessageDialog prompt(QMessageBox::Question, "未保存的更改",
             "“订单查询”还有未保存修改。关闭前是否保存到文件？",
             QMessageBox::Save | QMessageBox::Discard | QMessageBox::Cancel);
@@ -5152,7 +5152,7 @@ private slots:
         auto* cancel = prompt.button(QMessageBox::Cancel);
         QVERIFY(cancel->isDefault());
         QVERIFY(prompt.button(QMessageBox::Save)->property("messagePrimary").toBool());
-        const auto preview = qEnvironmentVariable("NAVIDOG_DIALOG_PREVIEW_DIR");
+        const auto preview = qEnvironmentVariable("QUESAIL_DIALOG_PREVIEW_DIR");
         if (!preview.isEmpty())
             QVERIFY(prompt.grab().save(QDir(preview).filePath("unsaved-dialog.png")));
         QTest::keyClick(&prompt, Qt::Key_Return);
@@ -5163,7 +5163,7 @@ private slots:
             QMessageBox::Close);
         update.setDefaultButton(QMessageBox::Close);
         auto* release = update.addButton("查看 GitHub 发布", QMessageBox::ActionRole);
-        release->setIcon(navidog::ui::quickActionIcon(navidog::ui::QuickActionIcon::Link, false));
+        release->setIcon(quesail::ui::quickActionIcon(quesail::ui::QuickActionIcon::Link, false));
         update.show();
         QCoreApplication::processEvents();
         if (!preview.isEmpty())
@@ -5187,7 +5187,7 @@ private slots:
     }
 
     void diagnosticHoverCardIsBoundedEscapedAndNonActivating() {
-      SqlEditor editor;editor.applyPreferences(14,2,false,false);editor.setDiagnosticContext(navidog::DatabaseKind::PostgreSQL);
+      SqlEditor editor;editor.applyPreferences(14,2,false,false);editor.setDiagnosticContext(quesail::DatabaseKind::PostgreSQL);
       editor.setPlainText("SELECT FROM");editor.resize(780,460);editor.show();editor.activateWindow();editor.setFocus();
       QTRY_VERIFY_WITH_TIMEOUT(!editor.diagnostics().isEmpty(),4000);
       const auto mark=editor.diagnostics().front();auto cursor=editor.textCursor();cursor.setPosition(mark.begin);editor.setTextCursor(cursor);
@@ -5201,11 +5201,11 @@ private slots:
       QVERIFY(QApplication::clipboard()->text().contains(mark.message));
       auto *title=card->findChild<QLabel*>("diagnosticCardTitle"),*body=card->findChild<QLabel*>("diagnosticCardBody"),*footer=card->findChild<QLabel*>("diagnosticCardFooter");
       QVERIFY(title && body && footer);QVERIFY(title->text().contains("SQL"));QVERIFY(footer->text().contains("第 1 行"));QCOMPARE(body->textFormat(),Qt::PlainText);QVERIFY(card->width()<=440);
-      const auto screenshot=qEnvironmentVariable("NAVIDOG_TEST_HOVER_SCREENSHOT");if(!screenshot.isEmpty())QVERIFY(card->grab().save(screenshot));
+      const auto screenshot=qEnvironmentVariable("QUESAIL_TEST_HOVER_SCREENSHOT");if(!screenshot.isEmpty())QVERIFY(card->grab().save(screenshot));
       QTest::keyClick(&editor,Qt::Key_End);QVERIFY(!card->isVisible());QCOMPARE(editor.toPlainText(),QString("SELECT FROM"));
       // A completion popup above the cursor must also leave a full gap.
       QWidget hint;hint.resize(300,220);auto area=QGuiApplication::primaryScreen()->availableGeometry();
-      QRect lowCaret(area.left()+30,area.bottom()-45,2,20);QVERIFY(navidog::ui::placeEditorHint(&hint,lowCaret,32));
+      QRect lowCaret(area.left()+30,area.bottom()-45,2,20);QVERIFY(quesail::ui::placeEditorHint(&hint,lowCaret,32));
       QVERIFY(hint.geometry().bottom()<=lowCaret.top()-32);QVERIFY(area.contains(hint.geometry()));
     }
     void completionSettingsMigrateThePreviousDefault() {
@@ -5252,12 +5252,12 @@ private slots:
     }
     void sourceSqlToolsUseTheirOwnSelectionWhileAnotherTabIsActive() {
         QTemporaryDir directory;
-        navidog::ensureDemoDatabase(directory.path());
+        quesail::ensureDemoDatabase(directory.path());
         QJsonObject node{{"kind", "view"}, {"object", "owned_view"}, {"schema", "main"}};
         QJsonObject source{{"kind", "source"}, {"profileId", "harbor-demo"}, {"node", node},
                            {"sql", "CREATE VIEW owned_view AS\nSELECT 271 AS value\nFROM customers;"}};
         QJsonObject query{{"kind", "query"}, {"profileId", "harbor-demo"}, {"sql", "SELECT 42;"}};
-        navidog::LocalStore(navidog::localStorePath(directory.path())).putDocument(
+        quesail::LocalStore(quesail::localStorePath(directory.path())).putDocument(
             "workspace-session", QJsonDocument(QJsonObject{{"queries", QJsonArray{query, source}},
                                                             {"active", 0}}).toJson());
         MainWindow window(directory.path());
@@ -5296,7 +5296,7 @@ private slots:
         QVERIFY(qobject_cast<QueryPane *>(tabs->currentWidget()));
     }
     void contextualCompletionInsertsColumnsAndTemplates() {
-        using namespace navidog;
+        using namespace quesail;
         SqlEditor editor;editor.setDiagnosticContext(DatabaseKind::PostgreSQL,"owned","public");
         auto metadata=std::make_shared<MetadataSnapshot>();metadata->driver=DatabaseKind::PostgreSQL;metadata->database="owned";metadata->schema="public";metadata->verified=true;metadata->refreshedMs=QDateTime::currentMSecsSinceEpoch();metadata->tablesComplete=metadata->columnsComplete=true;metadata->searchPath={"public"};
         MetadataObject object;object.kind="table";object.database="owned";object.schema="public";object.name="owned_users";object.columns={{"name","text",{},0,true,false,false},{"id","integer",{},1,true,false,false}};metadata->objects.push_back(object);editor.setMetadataSnapshot(metadata);
@@ -5365,7 +5365,7 @@ private slots:
         editor.setDiagnosticContext(DatabaseKind::MySQL,"different",{});editor.setPlainText("SELECT * FROM own");cursor=editor.textCursor();cursor.movePosition(QTextCursor::End);editor.setTextCursor(cursor);QTest::keyClick(&editor,Qt::Key_Space,Qt::ControlModifier);QTest::qWait(300);QVERIFY(!popup->isVisible());
     }
     void conversionDoesNotRequireTablesInAFreshDirectorySnapshot() {
-        using namespace navidog;using namespace navidog::sql::compiler;
+        using namespace quesail;using namespace quesail::sql::compiler;
         auto snapshot=std::make_shared<MetadataSnapshot>();snapshot->driver=DatabaseKind::PostgreSQL;snapshot->database="owned";snapshot->schema="public";snapshot->searchPath={"public"};snapshot->verified=true;snapshot->refreshedMs=QDateTime::currentMSecsSinceEpoch();snapshot->tablesComplete=snapshot->columnsComplete=snapshot->routinesComplete=true;
         NameResolutionContext names;names.dialect=Dialect::PostgreSQL;names.database="owned";names.schema="public";
         const QString text="SELECT id FROM future_orders;";auto cancelled=std::make_shared<std::atomic_bool>(false);
@@ -5380,7 +5380,7 @@ private slots:
         QTimer deadline;deadline.setSingleShot(true);connect(&deadline,&QTimer::timeout,[&]{failure="conversion timed out";if(auto* d=qobject_cast<QDialog*>(QApplication::activeModalWidget()))d->reject();});deadline.start(5000);poll.start();showSqlConversion(nullptr,Dialect::PostgreSQL,text,names,snapshot);poll.stop();deadline.stop();QVERIFY2(failure.isEmpty(),qPrintable(failure));QVERIFY(converted);
     }
     void sqlConversionDialogIsAtomicAndInvalidatesEditedResults() {
-        using namespace navidog::sql::compiler;
+        using namespace quesail::sql::compiler;
         const QString original="CREATE FUNCTION f(p INTEGER) RETURNS INTEGER DETERMINISTIC SQL SECURITY INVOKER BEGIN DECLARE v INTEGER DEFAULT p+1; RETURN v; END;";
         QTimer poll;poll.setInterval(10);int stage=0;bool success=false,scope=false,cleared=false,failed=false,explained=false,highlighted=false;QPointer<QDialog> active;
         connect(&poll,&QTimer::timeout,[&]{
@@ -5395,7 +5395,7 @@ private slots:
         showSqlConversion(nullptr,Dialect::MySQL,original);poll.stop();QCOMPARE(stage,3);QVERIFY(success);QVERIFY(scope);QVERIFY(explained);QVERIFY(highlighted);QVERIFY(cleared);QVERIFY(failed);
     }
     void sqlConversionUsesSelectedSqlServerNullMode() {
-        using namespace navidog::sql::compiler;
+        using namespace quesail::sql::compiler;
         QString failure;
         int stage = 0;
         QTimer poll;
@@ -5448,9 +5448,9 @@ private slots:
         QCOMPARE(stage, 3);
     }
     void sqlConversionVersionsAreIndependent() {
-        using namespace navidog::sql::compiler;
-        using navidog::DatabaseKind;
-        using navidog::DatabaseVersion;
+        using namespace quesail::sql::compiler;
+        using quesail::DatabaseKind;
+        using quesail::DatabaseVersion;
         const QString source = "COPY (SELECT 1 AS id) TO STDOUT WITH (FORMAT CSV, FORCE_ARRAY FALSE);";
         ServerVersionOptions versions;
         versions.postgresMajor = 19;
@@ -5524,7 +5524,7 @@ private slots:
         QCOMPARE(stage, 3);
     }
     void localOptimizationUsesTheQueryServerVersion() {
-        using namespace navidog::sql::compiler;
+        using namespace quesail::sql::compiler;
         ServerVersionOptions versions;
         versions.postgresMajor = 18;
         NameResolutionContext context;
@@ -5564,7 +5564,7 @@ private slots:
         deadline.start(8000);
         showSqlOptimization(nullptr, Dialect::PostgreSQL,
             "SELECT FIRST_VALUE(v) IGNORE NULLS OVER (ORDER BY v) FROM (VALUES (1)) t(v);",
-            context, {}, {}, {}, {}, {}, navidog::DatabaseKind::PostgreSQL, versions);
+            context, {}, {}, {}, {}, {}, quesail::DatabaseKind::PostgreSQL, versions);
         QVERIFY2(failure.isEmpty(), qPrintable(failure));
         QCOMPARE(stage, 2);
     }
@@ -5582,7 +5582,7 @@ private slots:
         }
     }
     void mysqlAndMariaDbTriggerNavigationMenusCreateDrafts() {
-        using namespace navidog;
+        using namespace quesail;
         for(auto driver:{DatabaseKind::MySQL,DatabaseKind::MariaDB}) {
             QTemporaryDir own;
             ConnectionProfile profile;profile.id="owned-trigger-menu";profile.name="Owned trigger menu";
@@ -5630,7 +5630,7 @@ private slots:
         }
     }
     void crossDatabaseTriggerEditorsRestoreTheirOwnDrafts() {
-        using namespace navidog;
+        using namespace quesail;
         for(auto kind:{DatabaseKind::SQLite,DatabaseKind::PostgreSQL,DatabaseKind::Oracle,
                        DatabaseKind::SQLServer,DatabaseKind::Db2,DatabaseKind::H2,
                        DatabaseKind::Dameng,DatabaseKind::OpenGauss}) {
@@ -5653,7 +5653,7 @@ private slots:
         }
     }
     void mysqlAndMariaDbTriggerEditorAndObjectBrowser() {
-        using namespace navidog;
+        using namespace quesail;
         for(auto driver:{DatabaseKind::MySQL,DatabaseKind::MariaDB}) {
             ConnectionProfile profile;profile.id="owned-trigger-ui";profile.name="Owned trigger UI";
             profile.driver=driver;profile.database="owned";
@@ -5686,11 +5686,11 @@ private slots:
         }
     }
     void sourceDesignerOffersLocalFormatting() {
-        navidog::ConnectionProfile profile;
-        profile.driver = navidog::DatabaseKind::PostgreSQL;
+        quesail::ConnectionProfile profile;
+        profile.driver = quesail::DatabaseKind::PostgreSQL;
         profile.id = "format-test";
         for (const auto* kind : {"function", "procedure", "trigger", "view"}) {
-            navidog::CatalogNode node;
+            quesail::CatalogNode node;
             node.kind = kind;
             node.object = "example";
             SourcePane pane(profile, node, false);
@@ -5706,7 +5706,7 @@ private slots:
         }
     }
     void restoredDefinitionKeepsTextClearOfLineNumbers() {
-        using namespace navidog;
+        using namespace quesail;
         ConnectionProfile profile;
         profile.driver = DatabaseKind::MySQL;
         CatalogNode node;
@@ -5742,9 +5742,9 @@ private slots:
         QCOMPARE(gutter->geometry().right() + 1, editor->viewport()->geometry().left());
     }
     void mysqlFunctionDesignerCompletesParameterInDelimitedDraft() {
-        navidog::ConnectionProfile profile;
-        profile.driver = navidog::DatabaseKind::MySQL;
-        navidog::CatalogNode node;
+        quesail::ConnectionProfile profile;
+        profile.driver = quesail::DatabaseKind::MySQL;
+        quesail::CatalogNode node;
         node.kind = "function";
         node.object = "f_get_quantity";
         SourcePane pane(profile, node, false);
@@ -5808,7 +5808,7 @@ private slots:
         QCOMPARE(editor->textCursor().selectedText(), QString("condition"));
     }
     void sqlEditorCompletesFuzzyNamesWithOriginalSpelling() {
-        using namespace navidog;
+        using namespace quesail;
         auto snapshot = std::make_shared<MetadataSnapshot>();
         snapshot->driver = DatabaseKind::MySQL;
         snapshot->database = snapshot->schema = "owned";
@@ -5851,7 +5851,7 @@ private slots:
         QCOMPARE(editor.toPlainText(), QString("SELECT o.user_id FROM order_items o"));
     }
     void sqlServerEditorUsesTheSelectedDatabaseCompatibility() {
-        using namespace navidog;
+        using namespace quesail;
         sql::compiler::ServerVersionOptions options;
         options.sqlServerMajor = 16;
         SqlEditor editor;
@@ -5873,7 +5873,7 @@ private slots:
         QVERIFY(editor.serverVersions() == options);
     }
     void procedureDesignerCompletesVariablesAndCachedRelations() {
-        using namespace navidog;
+        using namespace quesail;
         QTemporaryDir directory;
         const auto path = localStorePath(directory.path());
         ConnectionProfile profile;
@@ -5970,9 +5970,9 @@ private slots:
         QCOMPARE(service->sessionCount(), 0);
     }
     void sqlPreviewFormatsAndCopiesWithoutLosingNewerSource() {
-        using namespace navidog::sql::compiler;
+        using namespace quesail::sql::compiler;
         QTemporaryDir directory;
-        const auto path = navidog::localStorePath(directory.path());
+        const auto path = quesail::localStorePath(directory.path());
         ApplicationSettings settings;
         settings.formatting.keywordCase = KeywordCase::Lower;
         saveApplicationSettings(path, settings);
@@ -6026,9 +6026,9 @@ private slots:
         QVERIFY(preview->toPlainText().contains("varchar(256) null,\n"));
         QVERIFY(preview->toPlainText().contains("decimal(18, 4)"));
 
-        QueryPane definition({}, navidog::WorkspaceTabKind::Definition);
-        definition.setConnectionCapabilities(navidog::DatabaseKind::SQLite, true);
-        navidog::QueryOutcome outcome;
+        QueryPane definition({}, quesail::WorkspaceTabKind::Definition);
+        definition.setConnectionCapabilities(quesail::DatabaseKind::SQLite, true);
+        quesail::QueryOutcome outcome;
         outcome.result.columns = {"sql"};
         outcome.result.rows = {{original}};
         outcome.results = {outcome.result};
@@ -6042,16 +6042,16 @@ private slots:
         QTemporaryDir dir;SqlEditor editor;
         const QString original="-- preserve prefix\nselect a,b from t where a=1 and b=2;\n-- preserve suffix";
         editor.setPlainText(original);auto cursor=editor.textCursor();const auto start=original.indexOf("select");const auto finish=original.indexOf(";",start)+1;cursor.setPosition(start);cursor.setPosition(finish,QTextCursor::KeepAnchor);editor.setTextCursor(cursor);
-        QString message;formatEditorAsync(&editor,navidog::sql::compiler::Dialect::SQLite,dir.filePath("style"),{},[]{return true;},[&](const QString& s){message=s;});
+        QString message;formatEditorAsync(&editor,quesail::sql::compiler::Dialect::SQLite,dir.filePath("style"),{},[]{return true;},[&](const QString& s){message=s;});
         QTRY_VERIFY_WITH_TIMEOUT(!editor.property("sqlFormatting").toBool(),5000);
         QVERIFY(message.isEmpty());
         QVERIFY(editor.toPlainText().startsWith("-- preserve prefix\nSELECT"));QVERIFY(editor.toPlainText().endsWith("\n-- preserve suffix"));QVERIFY(editor.toPlainText().contains("\nFROM t"));editor.undo();QCOMPARE(editor.toPlainText(),original);
         cursor=editor.textCursor();cursor.clearSelection();editor.setTextCursor(cursor);
-        formatEditorAsync(&editor,navidog::sql::compiler::Dialect::SQLite,dir.filePath("style"),{},[]{return true;},[&](const QString& s){message=s;});
+        formatEditorAsync(&editor,quesail::sql::compiler::Dialect::SQLite,dir.filePath("style"),{},[]{return true;},[&](const QString& s){message=s;});
         editor.insertPlainText("changed");const auto changed=editor.toPlainText();
         QTRY_VERIFY_WITH_TIMEOUT(!editor.property("sqlFormatting").toBool(),5000);QCOMPARE(editor.toPlainText(),changed);QVERIFY(message.contains("忽略"));
         editor.setPlainText("SELECT 1;");
-        formatEditorAsync(&editor,navidog::sql::compiler::Dialect::SQLite,dir.filePath("style"),{},[]{return true;},[&](const QString& s){message=s;});
+        formatEditorAsync(&editor,quesail::sql::compiler::Dialect::SQLite,dir.filePath("style"),{},[]{return true;},[&](const QString& s){message=s;});
         QTRY_VERIFY_WITH_TIMEOUT(!editor.property("sqlFormatting").toBool(),5000);
         QCOMPARE(editor.toPlainText(), QString("SELECT 1;"));
         QVERIFY(message.isEmpty());
@@ -6082,7 +6082,7 @@ private slots:
                 dialog->resize(1120, 700);
                 QCoreApplication::processEvents();
                 check(split->orientation() == Qt::Horizontal, "wide preview alignment");
-                const auto screenshot = qEnvironmentVariable("NAVIDOG_SETTINGS_SCREENSHOT");
+                const auto screenshot = qEnvironmentVariable("QUESAIL_SETTINGS_SCREENSHOT");
                 if (!screenshot.isEmpty()) {
                     QTest::qWait(350);
                     check(dialog->grab().save(screenshot), "save preview screenshot");
@@ -6137,7 +6137,7 @@ private slots:
             }
             dialog->findChild<QDialogButtonBox*>()->button(QDialogButtonBox::Save)->click();
         });
-        QVERIFY(editApplicationSettings(nullptr,path,navidog::sql::compiler::Dialect::PostgreSQL,"select a,b from t;",3));QVERIFY(saw);auto saved=loadApplicationSettings(path);QCOMPARE(saved.formatting.indentWidth,4u);QCOMPARE(saved.editorFontSize,16);QCOMPARE(saved.editorIndentWidth,2);QVERIFY(saved.editorWordWrap);QVERIFY(!saved.editorCompletion);QCOMPARE(saved.completionMinPrefix,3);QCOMPARE(saved.optimizerAssumedRows,33333);QVERIFY(!saved.optimizerHep);QVERIFY(!optimizationOptions(saved).heuristic.enabled);QCOMPARE(optimizationOptions(saved).maxTimeMs,std::size_t(1500));
+        QVERIFY(editApplicationSettings(nullptr,path,quesail::sql::compiler::Dialect::PostgreSQL,"select a,b from t;",3));QVERIFY(saw);auto saved=loadApplicationSettings(path);QCOMPARE(saved.formatting.indentWidth,4u);QCOMPARE(saved.editorFontSize,16);QCOMPARE(saved.editorIndentWidth,2);QVERIFY(saved.editorWordWrap);QVERIFY(!saved.editorCompletion);QCOMPARE(saved.completionMinPrefix,3);QCOMPARE(saved.optimizerAssumedRows,33333);QVERIFY(!saved.optimizerHep);QVERIFY(!optimizationOptions(saved).heuristic.enabled);QCOMPARE(optimizationOptions(saved).maxTimeMs,std::size_t(1500));
         QCOMPARE(saved.sshDefaults.keepAliveSeconds,55);
         QCOMPARE(saved.sshCursorStyle,SshCursorStyle::Bar);
         QVERIFY(!saved.sshCursorBlink);
@@ -6148,7 +6148,7 @@ private slots:
         QCOMPARE(saved.databaseConsole.retainedLines, 850);
         QFile file(path);QVERIFY(file.open(QIODevice::ReadOnly));const auto bytes=file.readAll();file.close();
         QTimer::singleShot(0,[&]{auto* dialog=qobject_cast<QDialog*>(QApplication::activeModalWidget());if(!dialog)return;dialog->findChild<QSpinBox*>("formatIndentWidth")->setValue(7);dialog->reject();});
-        QVERIFY(!editApplicationSettings(nullptr,path,navidog::sql::compiler::Dialect::PostgreSQL,"select 1;"));QVERIFY(file.open(QIODevice::ReadOnly));QCOMPARE(file.readAll(),bytes);file.close();
+        QVERIFY(!editApplicationSettings(nullptr,path,quesail::sql::compiler::Dialect::PostgreSQL,"select 1;"));QVERIFY(file.open(QIODevice::ReadOnly));QCOMPARE(file.readAll(),bytes);file.close();
         MainWindow window(dir.path());auto* pane=dynamic_cast<QueryPane*>(window.findChild<QTabWidget*>("queryTabs")->currentWidget());QVERIFY(pane);QCOMPARE(pane->editor->font().pointSize(),16);QCOMPARE(pane->editor->lineWrapMode(),QPlainTextEdit::WidgetWidth);pane->editor->setPlainText("select 1");pane->editor->indentLines();QVERIFY(pane->editor->toPlainText().startsWith("  select"));
         QVERIFY(window.findChild<QAction*>("applicationSettingsAction"));QVERIFY(!window.findChild<QAction*>("sqlFormatSettingsAction"));
     }
@@ -6190,7 +6190,7 @@ private slots:
         settings->trigger();
         QVERIFY(!chosen.isEmpty());
         QVERIFY(previewMatches);
-        QCOMPARE(loadApplicationSettings(navidog::localStorePath(dir.path())).editorFontFamily, chosen);
+        QCOMPARE(loadApplicationSettings(quesail::localStorePath(dir.path())).editorFontFamily, chosen);
         QCOMPARE(pane->editor->font().pointSize(), 19);
         QCOMPARE(pane->editor->font().family().compare(chosen, Qt::CaseInsensitive), 0);
         QCOMPARE(pane->editor->toPlainText(), oldText);
@@ -6212,11 +6212,11 @@ private slots:
     }
 
     void pgCronTasksOpenFromTheEventsDesigner() {
-        using namespace navidog;
+        using namespace quesail;
         bool configured = false;
-        const auto port = qEnvironmentVariableIntValue("NAVIDOG_TEST_PG_CRON_PORT", &configured);
+        const auto port = qEnvironmentVariableIntValue("QUESAIL_TEST_PG_CRON_PORT", &configured);
         if (!configured || port <= 0 || port > 65535)
-            QSKIP("Set NAVIDOG_TEST_PG_CRON_PORT to a disposable localhost pg_cron instance");
+            QSKIP("Set QUESAIL_TEST_PG_CRON_PORT to a disposable localhost pg_cron instance");
         ConnectionProfile profile;
         profile.id = "owned-pg-cron-ui";
         profile.driver = DatabaseKind::PostgreSQL;
@@ -6233,7 +6233,7 @@ private slots:
         profile.name = "Owned pg_cron";
         profile.credentialSource = CredentialSource::Passwordless;
         ProfileStore(localStorePath(directory.path())).save({profile});
-        const auto name = "navidog_ui_" + QUuid::createUuid().toString(QUuid::Id128).left(8);
+        const auto name = "quesail_ui_" + QUuid::createUuid().toString(QUuid::Id128).left(8);
         const QString sql = "SELECT 'owned fixture';";
         {
             MainWindow window(directory.path());
@@ -6314,7 +6314,7 @@ private slots:
     }
 
     void restoredMysqlEventListShowsCommandIconsWithoutConnecting() {
-        using namespace navidog;
+        using namespace quesail;
         QTemporaryDir directory;
         const auto path = localStorePath(directory.path());
         ConnectionProfile profile;
@@ -6334,7 +6334,7 @@ private slots:
         auto* pane = qobject_cast<QueryPane*>(tabs->currentWidget());
         QVERIFY(pane && pane->property("mysqlEventList").toBool());
         QCOMPARE(pane->run->icon().cacheKey(),
-                 navidog::ui::quickActionIcon(navidog::ui::QuickActionIcon::Refresh, false, Qt::white).cacheKey());
+                 quesail::ui::quickActionIcon(quesail::ui::QuickActionIcon::Refresh, false, Qt::white).cacheKey());
         for (const auto* name : {"newServerEvent", "viewServerEventDefinition", "editServerEvent",
                                   "eventENABLE", "eventDISABLE", "eventDROP"}) {
             const auto* button = pane->findChild<QToolButton*>(name);
@@ -6343,7 +6343,7 @@ private slots:
         QCOMPARE(window.findChild<QueryService*>()->sessionCount(), 0);
     }
     void mysqlEventFormValidatesAndPreviewsSql() {
-        using namespace navidog;
+        using namespace quesail;
         ConnectionProfile profile;
         profile.driver = DatabaseKind::MySQL;
         profile.database = "owned_schema";
@@ -6516,7 +6516,7 @@ private slots:
     }
 
     void objectNavigationPreferencesUpdateLoadedTree() {
-        using namespace navidog;
+        using namespace quesail;
         QTemporaryDir directory;
         QVERIFY(directory.isValid());
         const auto storePath = localStorePath(directory.path());
@@ -6679,7 +6679,7 @@ private slots:
     }
 
     void navigationPrefetchesCountsWhileChildFoldersRemainCollapsed() {
-        using namespace navidog;
+        using namespace quesail;
         QTemporaryDir directory;
         QVERIFY(directory.isValid());
         MainWindow window(directory.path());
@@ -6750,7 +6750,7 @@ private slots:
     }
 
     void navigationCountsActualObjectsRatherThanFixedSections() {
-        using namespace navidog;
+        using namespace quesail;
         QTemporaryDir directory;
         QVERIFY(directory.isValid());
         MainWindow window(directory.path());
@@ -6799,11 +6799,11 @@ private slots:
     }
 
     void exportPreferencesApplyToOpenQueryAndFileFormat() {
-        using namespace navidog::ui;
+        using namespace quesail::ui;
         const QDateTime time(QDate(2026, 11, 27), QTime(21, 2, 3));
         QCOMPARE(exportStem({"QA:/East", {}, "public"}, "查询:结果", time),
                  QString("QA__East-public-查询_结果-20261127-210203"));
-        QCOMPARE(exportStem({}, "查询脚本", time), QString("Navidog-查询脚本-20261127-210203"));
+        QCOMPARE(exportStem({}, "查询脚本", time), QString("Quesail-查询脚本-20261127-210203"));
 
         QTemporaryDir directory;
         QVERIFY(directory.isValid());
@@ -6835,7 +6835,7 @@ private slots:
         };
         setPreference(false);
         QCOMPARE(exportDirectory(pane), folder);
-        const auto storePath = navidog::localStorePath(directory.path());
+        const auto storePath = quesail::localStorePath(directory.path());
         QCOMPARE(loadApplicationSettings(storePath).exportDirectory, folder);
 
         pane->editor->setPlainText("SELECT 7 AS number");
@@ -6854,7 +6854,7 @@ private slots:
         });
         pane->exportButton->click();
         QCOMPARE(initialDirectory, folder);
-        QVERIFY(QRegularExpression(R"(^Navidog 示例库-harbor-demo-查询结果-\d{8}-\d{6}\.csv$)").match(suggested).hasMatch());
+        QVERIFY(QRegularExpression(R"(^Quesail 示例库-harbor-demo-查询结果-\d{8}-\d{6}\.csv$)").match(suggested).hasMatch());
         auto expected = suggested;
         expected.chop(4);
         expected += ".json";
@@ -6868,7 +6868,7 @@ private slots:
         QCOMPARE(exportDirectory(pane), systemDownloadDirectory());
     }
     void mysqlWindowsAndDialectErrorsDoNotSuppressOtherStatementCatalogChecks(){
-        using namespace navidog;auto snapshot=std::make_shared<MetadataSnapshot>();snapshot->driver=DatabaseKind::MySQL;snapshot->database=snapshot->schema="owned";snapshot->searchPath={"owned"};snapshot->verified=true;snapshot->refreshedMs=QDateTime::currentMSecsSinceEpoch();snapshot->tablesComplete=snapshot->columnsComplete=snapshot->routinesComplete=true;
+        using namespace quesail;auto snapshot=std::make_shared<MetadataSnapshot>();snapshot->driver=DatabaseKind::MySQL;snapshot->database=snapshot->schema="owned";snapshot->searchPath={"owned"};snapshot->verified=true;snapshot->refreshedMs=QDateTime::currentMSecsSinceEpoch();snapshot->tablesComplete=snapshot->columnsComplete=snapshot->routinesComplete=true;
         MetadataObject table;table.kind="table";table.name="orders";table.schema=table.database="owned";table.key="orders";table.columns={{"id","int",{},1},{"user_id","int",{},2}};snapshot->objects<<table;
         const QString sql="INSERT INTO missing_target(id) SELECT ROW_NUMBER() OVER (ORDER BY id) FROM orders ON CONFLICT(id) DO UPDATE SET id=EXCLUDED.id;\nWITH q AS(SELECT ROW_NUMBER() OVER(PARTITION BY absent ORDER BY id) AS rn FROM orders) SELECT * FROM q JOIN absent_table t ON t.id=q.rn;";
         auto result=checkEditorSql(sql,DatabaseKind::MySQL,"owned","owned",std::make_shared<std::atomic_bool>(false),snapshot);bool dialect=false,tableMissing=false,columnMissing=false;for(const auto& mark:result.diagnostics){if(mark.error && mark.message.contains("ON DUPLICATE"))dialect=true;if(mark.metadata && mark.message.contains("未找到该表"))tableMissing=true;if(mark.metadata && mark.message.contains("absent"))columnMissing=true;QVERIFY(mark.begin>=0 && mark.end<=sql.size());}QVERIFY(dialect);QVERIFY(tableMissing);QVERIFY(columnMissing);
@@ -6876,7 +6876,7 @@ private slots:
     }
 
     void mergeChecksBothRelationsUsingCurrentCatalog(){
-        using namespace navidog;auto snapshot=std::make_shared<MetadataSnapshot>();snapshot->driver=DatabaseKind::PostgreSQL;snapshot->database="owned";snapshot->schema="public";snapshot->searchPath={"public"};snapshot->verified=true;snapshot->refreshedMs=QDateTime::currentMSecsSinceEpoch();snapshot->tablesComplete=snapshot->columnsComplete=true;
+        using namespace quesail;auto snapshot=std::make_shared<MetadataSnapshot>();snapshot->driver=DatabaseKind::PostgreSQL;snapshot->database="owned";snapshot->schema="public";snapshot->searchPath={"public"};snapshot->verified=true;snapshot->refreshedMs=QDateTime::currentMSecsSinceEpoch();snapshot->tablesComplete=snapshot->columnsComplete=true;
         const QString sql="MERGE INTO missing_target t USING missing_source s ON t.id=s.id WHEN MATCHED THEN UPDATE SET n=s.n;";
         auto result=checkEditorSql(sql,DatabaseKind::PostgreSQL,"owned","public",std::make_shared<std::atomic_bool>(false),snapshot);QStringList missing;
         for(const auto &mark:result.diagnostics)if(mark.metadata && mark.message.contains("未找到该表"))missing<<sql.mid(mark.begin,mark.end-mark.begin);
@@ -6884,21 +6884,21 @@ private slots:
     }
 
     void connectionDialogOffersEncryptedRememberingWithoutKeychain(){
-        using namespace navidog;ConnectionProfile legacy;legacy.id="owned-ui-password";legacy.name="Owned";legacy.driver=DatabaseKind::MySQL;legacy.credentialSource=CredentialSource::SystemStore;legacy.savePassword=true;legacy.password="owned-runtime-only";QueryService service;ConnectionDialog dialog(legacy,true,{},service);dialog.show();auto* control=dialog.findChild<QCheckBox*>("saveConnectionPassword");QVERIFY(control && control->isVisible() && control->isEnabled());QVERIFY(!control->isChecked());control->setChecked(true);auto profile=dialog.profile();QCOMPARE(profile.password,legacy.password);QCOMPARE(profile.credentialSource,CredentialSource::LocalEncrypted);QVERIFY(profile.savePassword);control->setChecked(false);QVERIFY(!dialog.profile().savePassword);
+        using namespace quesail;ConnectionProfile legacy;legacy.id="owned-ui-password";legacy.name="Owned";legacy.driver=DatabaseKind::MySQL;legacy.credentialSource=CredentialSource::SystemStore;legacy.savePassword=true;legacy.password="owned-runtime-only";QueryService service;ConnectionDialog dialog(legacy,true,{},service);dialog.show();auto* control=dialog.findChild<QCheckBox*>("saveConnectionPassword");QVERIFY(control && control->isVisible() && control->isEnabled());QVERIFY(!control->isChecked());control->setChecked(true);auto profile=dialog.profile();QCOMPARE(profile.password,legacy.password);QCOMPARE(profile.credentialSource,CredentialSource::LocalEncrypted);QVERIFY(profile.savePassword);control->setChecked(false);QVERIFY(!dialog.profile().savePassword);
     }
     void renameDialogDoesNotClaimUnreadableSavedPasswordWasLoaded(){
-        navidog::ConnectionProfile saved;saved.id="owned-unloaded";saved.name="Owned";saved.driver=navidog::DatabaseKind::MySQL;saved.credentialSource=navidog::CredentialSource::LocalEncrypted;saved.savePassword=true;
-        navidog::QueryService service;ConnectionDialog dialog(saved,true,{},service);auto result=dialog.profile();QVERIFY(result.savePassword);QVERIFY(result.password.isEmpty());QVERIFY(!result.secretsLoaded);
+        quesail::ConnectionProfile saved;saved.id="owned-unloaded";saved.name="Owned";saved.driver=quesail::DatabaseKind::MySQL;saved.credentialSource=quesail::CredentialSource::LocalEncrypted;saved.savePassword=true;
+        quesail::QueryService service;ConnectionDialog dialog(saved,true,{},service);auto result=dialog.profile();QVERIFY(result.savePassword);QVERIFY(result.password.isEmpty());QVERIFY(!result.secretsLoaded);
     }
     void sqliteMigrationKeepsLegacyFilesAndWorkspaceDrafts(){
-        using namespace navidog;QTemporaryDir owned;ConnectionProfile p;p.id="owned-migration";p.name="Legacy connection";p.database=ensureDemoDatabase(owned.path());p.groupId="legacy-group";ProfileStore legacy(owned.filePath("connections.json"));legacy.saveWorkspace({{p},{{"legacy-group","Legacy group"}}});ApplicationSettings preferences;preferences.editorFontSize=15;saveApplicationSettings(owned.filePath("settings.json"),preferences);
+        using namespace quesail;QTemporaryDir owned;ConnectionProfile p;p.id="owned-migration";p.name="Legacy connection";p.database=ensureDemoDatabase(owned.path());p.groupId="legacy-group";ProfileStore legacy(owned.filePath("connections.json"));legacy.saveWorkspace({{p},{{"legacy-group","Legacy group"}}});ApplicationSettings preferences;preferences.editorFontSize=15;saveApplicationSettings(owned.filePath("settings.json"),preferences);
         QJsonObject draft{{"version",3},{"active",0},{"queries",QJsonArray{QJsonObject{{"kind","query"},{"title","Original draft"},{"profileId",p.id},{"sql","SELECT migration_owned_draft"}}}}};QFile session(owned.filePath("session.json"));QVERIFY(session.open(QIODevice::WriteOnly));const auto sessionBytes=QJsonDocument(draft).toJson();session.write(sessionBytes);session.close();QFile oldProfiles(owned.filePath("connections.json"));QVERIFY(oldProfiles.open(QIODevice::ReadOnly));const auto profileBytes=oldProfiles.readAll();oldProfiles.close();
         {MainWindow window(owned.path());auto* pane=dynamic_cast<QueryPane*>(window.findChild<QTabWidget*>("queryTabs")->currentWidget());QVERIFY(pane);QCOMPARE(pane->editor->toPlainText(),QString("SELECT migration_owned_draft"));QCOMPARE(pane->editor->font().pointSize(),15);QVERIFY(window.close());}
         LocalStore central(localStorePath(owned.path()));QVERIFY(central.document("connections"));QVERIFY(central.document("application-settings"));QVERIFY(central.document("workspace-session"));QVERIFY(session.open(QIODevice::ReadOnly));QCOMPARE(session.readAll(),sessionBytes);QVERIFY(oldProfiles.open(QIODevice::ReadOnly));QCOMPARE(oldProfiles.readAll(),profileBytes);
         auto loaded=ProfileStore(localStorePath(owned.path())).loadWorkspace();QVERIFY(!loaded.groups.isEmpty());QCOMPARE(loaded.groups.front().name,QString("Legacy group"));
     }
     void queryContextHidesRedundantMySqlSchemaAndDropdownStillOpens(){
-        using namespace navidog;QTemporaryDir owned;ConnectionProfile mysql;mysql.id="owned-dropdown";mysql.name="Owned MySQL";mysql.driver=DatabaseKind::MySQL;mysql.database="owned";ProfileStore(localStorePath(owned.path())).save({mysql});MainWindow window(owned.path());window.show();auto* pane=dynamic_cast<QueryPane*>(window.findChild<QTabWidget*>("queryTabs")->currentWidget());pane->connection->setCurrentIndex(pane->connection->findData(mysql.id));QVERIFY(pane->schemaContext->isHidden());QVERIFY(!pane->databaseContext->isHidden());QVERIFY(!window.findChild<QToolButton*>("syncMetadata"));QCOMPARE(window.findChild<QueryService*>()->sessionCount(),0);
+        using namespace quesail;QTemporaryDir owned;ConnectionProfile mysql;mysql.id="owned-dropdown";mysql.name="Owned MySQL";mysql.driver=DatabaseKind::MySQL;mysql.database="owned";ProfileStore(localStorePath(owned.path())).save({mysql});MainWindow window(owned.path());window.show();auto* pane=dynamic_cast<QueryPane*>(window.findChild<QTabWidget*>("queryTabs")->currentWidget());pane->connection->setCurrentIndex(pane->connection->findData(mysql.id));QVERIFY(pane->schemaContext->isHidden());QVERIFY(!pane->databaseContext->isHidden());QVERIFY(!window.findChild<QToolButton*>("syncMetadata"));QCOMPARE(window.findChild<QueryService*>()->sessionCount(),0);
         for (const auto *database : {"owned_one", "owned_two"}) {
             pane->databaseContext->setEditText(database);
             QSignalSpy changes(pane, &QueryPane::contextChangeRequested);
@@ -6918,10 +6918,10 @@ private slots:
         QTest::keyClick(picker, Qt::Key_Escape);
         QVERIFY(!picker->isVisible());
         QCOMPARE(pane->profileId, mysql.id);
-        navidog::ui::Select select;navidog::ui::applyTheme(&select);select.addItems({"First","Second"});select.resize(180,32);select.show();QTest::mouseClick(&select,Qt::LeftButton,{},QPoint(select.width()-10,select.height()/2));QTRY_VERIFY(select.view()->isVisible());select.hidePopup();
+        quesail::ui::Select select;quesail::ui::applyTheme(&select);select.addItems({"First","Second"});select.resize(180,32);select.show();QTest::mouseClick(&select,Qt::LeftButton,{},QPoint(select.width()-10,select.height()/2));QTRY_VERIFY(select.view()->isVisible());select.hidePopup();
     }
     void namespaceDropKeepsConfirmationOpenUntilServerResult() {
-        using namespace navidog;
+        using namespace quesail;
         NamespaceDropDialog dialog(DatabaseKind::OceanBase, NamespaceKind::Database,
                                    "owned", "DROP DATABASE `owned`;", nullptr);
         int calls = 0;
@@ -6950,7 +6950,7 @@ private slots:
     }
 
     void customJdbcTableDraftRestoresItsDialectAndOriginalColumn() {
-        using namespace navidog;
+        using namespace quesail;
         ConnectionProfile profile;
         profile.driver=DatabaseKind::JdbcX;
         TableDefinition before;
@@ -6988,7 +6988,7 @@ private slots:
     }
 
     void tableDraftTriggerFollowsTableNameAndShowsPrimaryKey() {
-        using namespace navidog;
+        using namespace quesail;
         ConnectionProfile profile;
         profile.driver = DatabaseKind::OceanBase;
         CatalogNode node;
@@ -7002,8 +7002,8 @@ private slots:
         QVERIFY(!qvariant_cast<QIcon>(pane.model->index(0, 0).data(Qt::DecorationRole)).isNull());
         pane.focusObject("trigger", {}, 1);
         QVERIFY(trigger->toPlainText().contains("ON `owned`.`first_name`"));
-        trigger->setPlainText(trigger->toPlainText().replace("SET @navidog_trigger_seen = 1;",
-            "SET @navidog_trigger_seen = 'owned.first_name';"));
+        trigger->setPlainText(trigger->toPlainText().replace("SET @quesail_trigger_seen = 1;",
+            "SET @quesail_trigger_seen = 'owned.first_name';"));
         name->setText("renamed");
         QVERIFY(trigger->toPlainText().contains("ON `owned`.`renamed`"));
         QVERIFY(trigger->toPlainText().contains("'owned.first_name'"));
@@ -7013,13 +7013,13 @@ private slots:
     }
 
     void namespaceDropDialogRequiresTheExactName() {
-        using namespace navidog;
+        using namespace quesail;
         NamespaceDropDialog dialog(DatabaseKind::PostgreSQL, NamespaceKind::Schema,
                                    "Owned Schema", "DROP SCHEMA \"Owned Schema\";", nullptr);
         auto* preview = dialog.findChild<QPlainTextEdit*>("dropNamespaceSqlPreview");
         QVERIFY(preview && preview->isReadOnly());
         QCOMPARE(preview->lineWrapMode(), QPlainTextEdit::WidgetWidth);
-        const auto screenshots = qEnvironmentVariable("NAVIDOG_DATABASE_DIALOG_PREVIEW_DIR");
+        const auto screenshots = qEnvironmentVariable("QUESAIL_DATABASE_DIALOG_PREVIEW_DIR");
         if (!screenshots.isEmpty()) {
             NamespaceDropDialog database(DatabaseKind::MySQL, NamespaceKind::Database,
                                          "workbench_dev", "DROP DATABASE `workbench_dev`;", nullptr);
@@ -7040,13 +7040,13 @@ private slots:
         QCOMPARE(dialog.result(), int(QDialog::Accepted));
     }
     void missingJoinedTablesAreMarkedEvenWithAnInvalidAlias(){
-        using namespace navidog;auto snapshot=std::make_shared<MetadataSnapshot>();snapshot->driver=DatabaseKind::MySQL;snapshot->database="owned";snapshot->searchPath={"owned"};snapshot->verified=true;snapshot->refreshedMs=QDateTime::currentMSecsSinceEpoch();snapshot->tablesComplete=snapshot->columnsComplete=true;
+        using namespace quesail;auto snapshot=std::make_shared<MetadataSnapshot>();snapshot->driver=DatabaseKind::MySQL;snapshot->database="owned";snapshot->searchPath={"owned"};snapshot->verified=true;snapshot->refreshedMs=QDateTime::currentMSecsSinceEpoch();snapshot->tablesComplete=snapshot->columnsComplete=true;
         const QString sql="SELECT *\nFROM abc a\nLEFT JOIN cccc c2\nON a.b=c.df\nWHERE 1=4;";
         auto result=checkEditorSql(sql,DatabaseKind::MySQL,"owned",{},std::make_shared<std::atomic_bool>(false),snapshot);QStringList missing;for(const auto& mark:result.diagnostics)if(mark.metadata && mark.message.contains("未找到该表"))missing<<sql.mid(mark.begin,mark.end-mark.begin);QVERIFY(missing.contains("abc"));QVERIFY(missing.contains("cccc"));QVERIFY(result.status.contains("对象提示"));
         snapshot->verified=false;result=checkEditorSql(sql,DatabaseKind::MySQL,"owned",{},std::make_shared<std::atomic_bool>(false),snapshot);for(const auto& mark:result.diagnostics)QVERIFY(!mark.metadata);QVERIFY(result.status.contains("表/字段未校验"));
     }
     void trailingInvalidStatementKeepsEarlierTableChecksAndVisibleRedWaves(){
-        using namespace navidog;auto snapshot=std::make_shared<MetadataSnapshot>();snapshot->driver=DatabaseKind::MySQL;snapshot->database="hello";snapshot->searchPath={"hello"};snapshot->verified=true;snapshot->refreshedMs=QDateTime::currentMSecsSinceEpoch();snapshot->tablesComplete=snapshot->columnsComplete=snapshot->routinesComplete=true;
+        using namespace quesail;auto snapshot=std::make_shared<MetadataSnapshot>();snapshot->driver=DatabaseKind::MySQL;snapshot->database="hello";snapshot->searchPath={"hello"};snapshot->verified=true;snapshot->refreshedMs=QDateTime::currentMSecsSinceEpoch();snapshot->tablesComplete=snapshot->columnsComplete=snapshot->routinesComplete=true;
         const QString text="-- 示例 SQL\nSELECT o.id, c.name\nFROM orders AS o\nJOIN customers AS c ON c.id=o.customer_id;\n\na";
         auto cancel=std::make_shared<std::atomic_bool>(false);auto checked=checkEditorSql(text,DatabaseKind::MySQL,"hello",{},cancel,snapshot);QStringList missing;bool syntax=false;for(const auto& mark:checked.diagnostics){if(mark.metadata)missing<<text.mid(mark.begin,mark.end-mark.begin);else if(mark.error)syntax=true;}QVERIFY(missing.contains("orders"));QVERIFY(missing.contains("customers"));QVERIFY(syntax);QVERIFY(checked.status.contains("对象提示"));
         auto barrier=checkEditorSql("SELECT * FROM orders; a; SELECT * FROM later_table;",DatabaseKind::MySQL,"hello",{},cancel,snapshot);missing.clear();for(const auto& mark:barrier.diagnostics)if(mark.metadata)missing<<mark.message;QVERIFY(std::any_of(missing.begin(),missing.end(),[](const auto& message){return message.contains("orders");}));QVERIFY(std::none_of(missing.begin(),missing.end(),[](const auto& message){return message.contains("later_table");}));
@@ -7055,11 +7055,11 @@ private slots:
         SqlEditor editor;editor.resize(900,420);editor.applyPreferences(14,2,false);editor.setDiagnosticContext(DatabaseKind::MySQL,"hello",{});editor.setMetadataSnapshot(snapshot);editor.setPlainText(text);editor.show();QTRY_VERIFY_WITH_TIMEOUT(editor.diagnostics().size()>=3,4000);QVERIFY(editor.diagnosticAtPosition(text.indexOf("orders")).contains("未找到该表"));
         QTextCursor cursor(editor.document());cursor.setPosition(text.indexOf("orders"));const auto start=editor.cursorRect(cursor);cursor.setPosition(text.indexOf("orders")+6);const auto finish=editor.cursorRect(cursor);auto raster=editor.viewport()->grab().toImage();const auto scale=qreal(raster.width())/editor.viewport()->width();int pixels=0;
         for(int y=qMax(0,qRound((start.bottom()-5)*scale));y<qMin(raster.height(),qRound((start.bottom()+2)*scale));++y)for(int x=qMax(0,qRound(start.left()*scale));x<qMin(raster.width(),qRound(finish.left()*scale));++x){const auto color=raster.pixelColor(x,y);if(color.red()>140 && color.green()<95 && color.blue()<125)++pixels;}QVERIFY2(pixels>15,"Expected a clearly visible red wave below orders");
-        const auto capture=qEnvironmentVariable("NAVIDOG_TEST_DIAGNOSTIC_SCREENSHOT");if(!capture.isEmpty())QVERIFY(editor.grab().save(capture));
+        const auto capture=qEnvironmentVariable("QUESAIL_TEST_DIAGNOSTIC_SCREENSHOT");if(!capture.isEmpty())QVERIFY(editor.grab().save(capture));
     }
     void fullwidthCommaIsVisibleAndDoesNotHideMissingTablesInTheSameStatement(){
-        using namespace navidog;auto snapshot=std::make_shared<MetadataSnapshot>();snapshot->driver=DatabaseKind::MySQL;snapshot->database="hello";snapshot->searchPath={"hello"};snapshot->verified=true;snapshot->refreshedMs=QDateTime::currentMSecsSinceEpoch();snapshot->tablesComplete=snapshot->columnsComplete=snapshot->routinesComplete=true;
-        const QString text=QString::fromUtf8(R"SQL(-- Navidog 示例库 · 100,000 条订单
+        using namespace quesail;auto snapshot=std::make_shared<MetadataSnapshot>();snapshot->driver=DatabaseKind::MySQL;snapshot->database="hello";snapshot->searchPath={"hello"};snapshot->verified=true;snapshot->refreshedMs=QDateTime::currentMSecsSinceEpoch();snapshot->tablesComplete=snapshot->columnsComplete=snapshot->routinesComplete=true;
+        const QString text=QString::fromUtf8(R"SQL(-- Quesail 示例库 · 100,000 条订单
 
 SELECT
   o.order_no,
@@ -7082,27 +7082,27 @@ a
         for(const auto& mark:checked.diagnostics){if(mark.metadata)missing<<text.mid(mark.begin,mark.end-mark.begin);if(mark.message.startsWith("疑似中文")){QCOMPARE(mark.begin,text.lastIndexOf(QChar(0xff0c)));QCOMPARE(mark.end,mark.begin+1);QVERIFY(mark.error);comma=true;}if(mark.error && text.mid(mark.begin,mark.end-mark.begin)=="a")tail=true;}
         QVERIFY(comma);QVERIFY(tail);QVERIFY(missing.contains("orders"));QVERIFY(missing.contains("customers"));QVERIFY(checked.status.contains("对象提示"));
         auto offline=checkEditorSql(text,DatabaseKind::MySQL,"hello",{},cancel);QVERIFY(std::any_of(offline.diagnostics.begin(),offline.diagnostics.end(),[](const auto& mark){return mark.message.startsWith("疑似中文");}));for(const auto& mark:offline.diagnostics)QVERIFY(!mark.metadata);
-        const auto before=text;SqlEditor editor;editor.resize(940,680);editor.applyPreferences(13,2,false);editor.setDiagnosticContext(DatabaseKind::MySQL,"hello",{});editor.setMetadataSnapshot(snapshot);editor.setPlainText(text);editor.show();QTRY_VERIFY_WITH_TIMEOUT(editor.diagnosticAtPosition(text.lastIndexOf(QChar(0xff0c))).contains("疑似中文"),4000);QVERIFY(editor.diagnosticAtPosition(text.indexOf("orders AS")).contains("未找到该表"));QCOMPARE(editor.toPlainText(),before);const auto capture=qEnvironmentVariable("NAVIDOG_TEST_PUNCTUATION_SCREENSHOT");if(!capture.isEmpty())QVERIFY(editor.grab().save(capture));
+        const auto before=text;SqlEditor editor;editor.resize(940,680);editor.applyPreferences(13,2,false);editor.setDiagnosticContext(DatabaseKind::MySQL,"hello",{});editor.setMetadataSnapshot(snapshot);editor.setPlainText(text);editor.show();QTRY_VERIFY_WITH_TIMEOUT(editor.diagnosticAtPosition(text.lastIndexOf(QChar(0xff0c))).contains("疑似中文"),4000);QVERIFY(editor.diagnosticAtPosition(text.indexOf("orders AS")).contains("未找到该表"));QCOMPARE(editor.toPlainText(),before);const auto capture=qEnvironmentVariable("QUESAIL_TEST_PUNCTUATION_SCREENSHOT");if(!capture.isEmpty())QVERIFY(editor.grab().save(capture));
         const QString emoji="SELECT 1 AS 前😀缀， 2 FROM absent;";auto unicode=checkEditorSql(emoji,DatabaseKind::MySQL,"hello",{},cancel,snapshot);for(const auto& mark:unicode.diagnostics)if(mark.message.startsWith("疑似中文"))QCOMPARE(mark.begin,emoji.indexOf(QChar(0xff0c)));
         const QString fragment="SELECT * FROM odd，name;";auto exact=checkEditorSql(fragment,DatabaseKind::MySQL,"hello",{},cancel,snapshot);for(const auto& mark:exact.diagnostics)if(mark.metadata)QCOMPARE(fragment.mid(mark.begin,mark.end-mark.begin),QString("odd，name"));
     }
     void silentCatalogSyncChecksTablesEvenWithAFullwidthProjectionComma(){
-        using namespace navidog;QTemporaryDir owned;ConnectionProfile p;p.id="owned-punctuation-catalog";p.name="Owned empty SQLite";p.database=owned.filePath("empty.sqlite");{QFile file(p.database);QVERIFY(file.open(QIODevice::WriteOnly));}ProfileStore(localStorePath(owned.path())).save({p});
+        using namespace quesail;QTemporaryDir owned;ConnectionProfile p;p.id="owned-punctuation-catalog";p.name="Owned empty SQLite";p.database=owned.filePath("empty.sqlite");{QFile file(p.database);QVERIFY(file.open(QIODevice::WriteOnly));}ProfileStore(localStorePath(owned.path())).save({p});
         MainWindow window(owned.path());window.show();auto* pane=dynamic_cast<QueryPane*>(window.findChild<QTabWidget*>("queryTabs")->currentWidget());QVERIFY(pane);pane->connection->setCurrentIndex(pane->connection->findData(p.id));const QString text="SELECT o.id AS customer， c.name FROM orders o JOIN customers c ON c.id=o.id; a";pane->editor->setPlainText(text);QSignalSpy executed(&window,&MainWindow::queryFinished);CatalogNode root;root.kind="connection";QVERIFY(window.findChild<QueryService*>()->catalog(p,root,"owned-punctuation-sync"));
         QTRY_VERIFY2_WITH_TIMEOUT(pane->editor->diagnosticAtPosition(text.indexOf("orders o")).contains("未找到该表"),qPrintable(pane->editor->diagnosticStatus()),5000);QVERIFY(pane->editor->diagnosticAtPosition(text.indexOf("customers c")).contains("未找到该表"));QVERIFY(pane->editor->diagnosticAtPosition(text.indexOf(QChar(0xff0c))).contains("疑似中文"));QCOMPARE(executed.count(),0);QCOMPARE(pane->editor->toPlainText(),text);
     }
     void punctuationInsideStringsCommentsAndQuotedNamesIsOpaque(){
         const auto cancel=std::make_shared<std::atomic_bool>(false);
-        const QList<QPair<navidog::DatabaseKind,QString>> examples={
-          {navidog::DatabaseKind::MySQL,"-- 注释，；（）\nSELECT '字符串，；（）', `字段，名` FROM `表，名`;"},
-          {navidog::DatabaseKind::PostgreSQL,"SELECT $$字符串，；（）$$, \"字段，名\" FROM \"表，名\";"},
-          {navidog::DatabaseKind::SQLServer,"SELECT N'字符串，', [字段，名] FROM [表，名];"},
-          {navidog::DatabaseKind::Oracle,"SELECT q'[字符串，；]', \"字段，名\" FROM \"表，名\";"},
-          {navidog::DatabaseKind::SQLite,"SELECT '字符串，', \"字段，名\" FROM \"表，名\";"}};
+        const QList<QPair<quesail::DatabaseKind,QString>> examples={
+          {quesail::DatabaseKind::MySQL,"-- 注释，；（）\nSELECT '字符串，；（）', `字段，名` FROM `表，名`;"},
+          {quesail::DatabaseKind::PostgreSQL,"SELECT $$字符串，；（）$$, \"字段，名\" FROM \"表，名\";"},
+          {quesail::DatabaseKind::SQLServer,"SELECT N'字符串，', [字段，名] FROM [表，名];"},
+          {quesail::DatabaseKind::Oracle,"SELECT q'[字符串，；]', \"字段，名\" FROM \"表，名\";"},
+          {quesail::DatabaseKind::SQLite,"SELECT '字符串，', \"字段，名\" FROM \"表，名\";"}};
         for(const auto& example:examples){auto checked=checkEditorSql(example.second,example.first,"owned",{},cancel);for(const auto& mark:checked.diagnostics)QVERIFY2(!mark.message.startsWith("疑似中文"),qPrintable(example.second));}
     }
     void metadataHintsUseFreshSnapshotsAndWithdrawOnInvalidation(){
-        using namespace navidog;auto snapshot=std::make_shared<MetadataSnapshot>();snapshot->driver=DatabaseKind::PostgreSQL;snapshot->database="owned";snapshot->schema="public";snapshot->searchPath={"pg_catalog","public"};snapshot->verified=true;snapshot->refreshedMs=QDateTime::currentMSecsSinceEpoch();snapshot->tablesComplete=snapshot->columnsComplete=snapshot->routinesComplete=true;
+        using namespace quesail;auto snapshot=std::make_shared<MetadataSnapshot>();snapshot->driver=DatabaseKind::PostgreSQL;snapshot->database="owned";snapshot->schema="public";snapshot->searchPath={"pg_catalog","public"};snapshot->verified=true;snapshot->refreshedMs=QDateTime::currentMSecsSinceEpoch();snapshot->tablesComplete=snapshot->columnsComplete=snapshot->routinesComplete=true;
         MetadataObject table;table.kind="table";table.name="items";table.schema="public";table.database="owned";table.key="items";table.columns={{"id","integer",{},1}};snapshot->objects<<table;
         SqlEditor editor;editor.setDiagnosticContext(DatabaseKind::PostgreSQL,"owned","public");editor.setMetadataSnapshot(snapshot);editor.setPlainText("SELECT absent FROM public.items");
         QTRY_COMPARE_WITH_TIMEOUT(editor.diagnostics().size(),1,4000);QVERIFY(editor.diagnostics()[0].metadata);QVERIFY(!editor.diagnostics()[0].error);QVERIFY(editor.diagnosticAtPosition(editor.diagnostics()[0].begin).contains("后台"));
@@ -7118,8 +7118,8 @@ a
         auto cancel=std::make_shared<std::atomic_bool>(false);auto ddl=checkEditorSql("CREATE TABLE fresh_owned(id int);SELECT id FROM fresh_owned",DatabaseKind::PostgreSQL,"owned","public",cancel,snapshot);for(const auto& mark:ddl.diagnostics)QVERIFY(!mark.metadata);
     }
     void metadataSyncInQueryWindowIsLocalAndDdlInvalidates(){
-        using namespace navidog;QTemporaryDir dir;MainWindow window(dir.path());window.show();auto* tabs=window.findChild<QTabWidget*>("queryTabs");auto* pane=dynamic_cast<QueryPane*>(tabs->currentWidget());QVERIFY(pane);pane->editor->setPlainText("SELECT absent FROM orders");
-        QSignalSpy done(&window,&MainWindow::queryFinished);auto profile=navidog::ProfileStore(navidog::localStorePath(dir.path())).load().front();navidog::CatalogNode root;root.kind="connection";QVERIFY(!window.findChild<QToolButton*>("syncMetadata"));QVERIFY(window.findChild<navidog::QueryService*>()->catalog(profile,root,"owned-background-sync"));QTRY_VERIFY2_WITH_TIMEOUT(pane->editor->diagnosticStatus().contains("元数据有效"),qPrintable(pane->editor->diagnosticStatus()),5000);QCOMPARE(done.count(),0);QVERIFY(!pane->editor->diagnostics().isEmpty());QVERIFY(pane->editor->diagnostics()[0].metadata);QVERIFY(QFile::exists(navidog::localStorePath(dir.path())));
+        using namespace quesail;QTemporaryDir dir;MainWindow window(dir.path());window.show();auto* tabs=window.findChild<QTabWidget*>("queryTabs");auto* pane=dynamic_cast<QueryPane*>(tabs->currentWidget());QVERIFY(pane);pane->editor->setPlainText("SELECT absent FROM orders");
+        QSignalSpy done(&window,&MainWindow::queryFinished);auto profile=quesail::ProfileStore(quesail::localStorePath(dir.path())).load().front();quesail::CatalogNode root;root.kind="connection";QVERIFY(!window.findChild<QToolButton*>("syncMetadata"));QVERIFY(window.findChild<quesail::QueryService*>()->catalog(profile,root,"owned-background-sync"));QTRY_VERIFY2_WITH_TIMEOUT(pane->editor->diagnosticStatus().contains("元数据有效"),qPrintable(pane->editor->diagnosticStatus()),5000);QCOMPARE(done.count(),0);QVERIFY(!pane->editor->diagnostics().isEmpty());QVERIFY(pane->editor->diagnostics()[0].metadata);QVERIFY(QFile::exists(quesail::localStorePath(dir.path())));
         pane->editor->setPlainText("SELECT id FROM orders");QTRY_VERIFY_WITH_TIMEOUT(pane->editor->diagnosticStatus().contains("未发现问题"),4000);QVERIFY(pane->editor->diagnostics().isEmpty());
         pane->beginTransaction->click();QTRY_COMPARE_WITH_TIMEOUT(done.count(),1,3000);QCOMPARE(pane->transactionState,TransactionState::Active);
         pane->editor->setPlainText("CREATE TABLE metadata_ui_transaction_owned(n int)");pane->run->click();QTRY_COMPARE_WITH_TIMEOUT(done.count(),2,3000);QCOMPARE(pane->transactionState,TransactionState::Active);
@@ -7128,7 +7128,7 @@ a
         pane->editor->setPlainText("SELECT n FROM metadata_ui_transaction_owned");QTRY_VERIFY_WITH_TIMEOUT(!pane->editor->diagnostics().isEmpty(),4000);QVERIFY(pane->editor->diagnostics()[0].metadata);
     }
     void liveSqlDiagnosticsUnderlineHoverAndClearAfterEdit(){
-        using namespace navidog;SqlEditor editor;editor.resize(900,400);editor.show();
+        using namespace quesail;SqlEditor editor;editor.resize(900,400);editor.show();
         editor.setDiagnosticContext(DatabaseKind::PostgreSQL,"offline","public");
         const QString sql=QString::fromUtf8("SELECT '中文😀';\r\nSELECT (1 + );\nUPDATE t SET n=;\nSELECT 1");
         editor.setPlainText(sql);editor.document()->setModified(false);
@@ -7153,7 +7153,7 @@ a
         QTRY_VERIFY_WITH_TIMEOUT(editor.diagnosticStatus().contains("未发现问题"),4000);QVERIFY(editor.diagnostics().isEmpty());QVERIFY(QToolTip::text().isEmpty());
     }
     void localSqlChecksDistinguishUnsupportedAndBoundWork(){
-        using namespace navidog;auto cancel=std::make_shared<std::atomic_bool>(false);
+        using namespace quesail;auto cancel=std::make_shared<std::atomic_bool>(false);
         auto result=checkEditorSql("SELECT sum(n) OVER(ORDER BY n ROWS UNBOUNDED PRECEDING EXCLUDE NO OTHERS) FROM t",DatabaseKind::PostgreSQL,{},{},cancel);
         QVERIFY(result.diagnostics.isEmpty());
         result=checkEditorSql("VACUUM (ANALYZE) t",DatabaseKind::PostgreSQL,{},{},cancel);
@@ -7213,7 +7213,7 @@ a
         cancel->store(true);result=checkEditorSql("SELECT 1",DatabaseKind::SQLite,{},{},cancel);QVERIFY(result.status.contains("未完成"));QVERIFY(result.diagnostics.isEmpty());
     }
     void editorDiagnosticContextAndStaleResultsAreSafe(){
-        using namespace navidog;auto* editor=new SqlEditor;editor->setDiagnosticContext(DatabaseKind::PostgreSQL);editor->setPlainText("SELECT `id` FROM items");
+        using namespace quesail;auto* editor=new SqlEditor;editor->setDiagnosticContext(DatabaseKind::PostgreSQL);editor->setPlainText("SELECT `id` FROM items");
         QTRY_VERIFY_WITH_TIMEOUT(!editor->diagnostics().isEmpty(),4000);QVERIFY(editor->diagnostics()[0].error);
         editor->setDiagnosticContext(DatabaseKind::MySQL);QVERIFY(editor->diagnostics().isEmpty());
         QTRY_VERIFY_WITH_TIMEOUT(editor->diagnosticStatus().contains("未发现问题"),4000);
@@ -7224,11 +7224,11 @@ a
     void queryEditorChecksDoNotExecuteOrOpenConnections(){
         QTemporaryDir dir;MainWindow window(dir.path());auto* tabs=window.findChild<QTabWidget*>("queryTabs");auto* pane=dynamic_cast<QueryPane*>(tabs->currentWidget());QVERIFY(pane);
         QSignalSpy done(&window,&MainWindow::queryFinished);pane->editor->setPlainText("DELETE FROM never_created WHERE id=; SELECT FROM");
-        QTRY_COMPARE_WITH_TIMEOUT(pane->editor->diagnostics().size(),2,4000);QCOMPARE(done.count(),0);QCOMPARE(pane->transactionState,navidog::TransactionState::Idle);QVERIFY(!pane->executing);
+        QTRY_COMPARE_WITH_TIMEOUT(pane->editor->diagnostics().size(),2,4000);QCOMPARE(done.count(),0);QCOMPARE(pane->transactionState,quesail::TransactionState::Idle);QVERIFY(!pane->executing);
         QVERIFY(pane->findChild<QLabel*>("sqlCheckStatus")->text().contains("2 处"));
     }
     void unifiedAstCanBeViewedWithoutExecutingAndKeepsPreviousResults(){
-        using namespace navidog;QTemporaryDir dir;MainWindow window(dir.path());window.show();auto* tabs=window.findChild<QTabWidget*>("queryTabs");auto* pane=dynamic_cast<QueryPane*>(tabs->currentWidget());QVERIFY(pane);
+        using namespace quesail;QTemporaryDir dir;MainWindow window(dir.path());window.show();auto* tabs=window.findChild<QTabWidget*>("queryTabs");auto* pane=dynamic_cast<QueryPane*>(tabs->currentWidget());QVERIFY(pane);
         QSignalSpy done(&window,&MainWindow::queryFinished);pane->editor->setPlainText("SELECT 17 AS saved_result");pane->run->click();QTRY_COMPARE_WITH_TIMEOUT(done.count(),1,3000);QCOMPARE(pane->model->index(0,0).data().toInt(),17);
         pane->editor->setPlainText("INSERT INTO ast_never_created(id) SELECT id FROM source_items WHERE EXISTS(SELECT 1 FROM other_items);UPDATE ast_never_created SET id=3;DELETE FROM ast_never_created");
         pane->parseAst->click();QVERIFY(pane->executing);QTRY_COMPARE_WITH_TIMEOUT(done.count(),2,3000);QCOMPARE(pane->model->index(0,0).data().toInt(),17);QCOMPARE(pane->resultTabs->currentWidget(),pane->astView);QVERIFY(pane->generatedSql->isReadOnly());pane->resultTabs->setCurrentWidget(pane->generatedSql->parentWidget());QVERIFY(pane->generatedSql->toPlainText().contains("INSERT INTO"));
@@ -7241,7 +7241,7 @@ a
         pane->editor->setPlainText("SELECT FROM");pane->parseAst->click();QTRY_COMPARE_WITH_TIMEOUT(done.count(),3,3000);QCOMPARE(tree->model()->rowCount(),1);QCOMPARE(pane->model->index(0,0).data().toInt(),17);pane->resultTabs->setCurrentWidget(pane->analysis);QVERIFY(pane->analysis->toPlainText().contains("本地未能解析"));
     }
     void astSelectionCanResetAndCloseWithAccessibilityActive(){
-        using namespace navidog;QAccessible::setActive(true);QTemporaryDir dir;MainWindow window(dir.path());window.show();auto* tabs=window.findChild<QTabWidget*>("queryTabs");auto* pane=dynamic_cast<QueryPane*>(tabs->currentWidget());
+        using namespace quesail;QAccessible::setActive(true);QTemporaryDir dir;MainWindow window(dir.path());window.show();auto* tabs=window.findChild<QTabWidget*>("queryTabs");auto* pane=dynamic_cast<QueryPane*>(tabs->currentWidget());
         pane->editor->setPlainText("SELECT 1,(SELECT 2)");pane->editor->document()->setModified(false);QSignalSpy done(&window,&MainWindow::queryFinished);pane->parseAst->click();QTRY_COMPARE_WITH_TIMEOUT(done.count(),1,3000);
         auto* tree=pane->findChild<QTreeView*>("queryAstTree");auto* interface=QAccessible::queryAccessibleInterface(tree);QVERIFY(interface);QVERIFY(interface->tableInterface());
         tree->expandAll();auto index=tree->model()->index(0,0);tree->setCurrentIndex(index);tree->selectionModel()->select(index,QItemSelectionModel::Select|QItemSelectionModel::Rows);QVERIFY(!tree->selectionModel()->selectedIndexes().isEmpty());
@@ -7262,16 +7262,16 @@ a
         button=qobject_cast<QAbstractButton*>(tabs->tabBar()->tabButton(0,QTabBar::RightSide));QVERIFY(button);QTest::mouseClick(button,Qt::LeftButton);QTRY_COMPARE(tabs->count(),0);QVERIFY(window.close());}
         MainWindow restored(dir.path());QVERIFY(restored.restoredSession());QCOMPARE(restored.findChild<QTabWidget*>("queryTabs")->count(),0);
         QVERIFY(restored.findChildren<QueryPane*>().isEmpty());
-        QCOMPARE(restored.findChild<navidog::QueryService*>()->sessionCount(),0);restored.findChild<QToolButton*>("newQuery")->click();QCOMPARE(restored.findChild<QTabWidget*>("queryTabs")->count(),1);
+        QCOMPARE(restored.findChild<quesail::QueryService*>()->sessionCount(),0);restored.findChild<QToolButton*>("newQuery")->click();QCOMPARE(restored.findChild<QTabWidget*>("queryTabs")->count(),1);
     }
     void dirtySqlAndActiveTransactionCanCancelCloseThenRollback(){
-        using namespace navidog;QTemporaryDir dir;MainWindow window(dir.path());window.show();auto* tabs=window.findChild<QTabWidget*>("queryTabs");auto* pane=dynamic_cast<QueryPane*>(tabs->currentWidget());QVERIFY(pane);
-        auto* service=window.findChild<QueryService*>();auto profile=ProfileStore(dir.filePath("navidog.sqlite")).load().front();auto db=connectDatabase(profile);auto token=cancellation();db->execute("CREATE TABLE close_tx_owned(n INTEGER)",{},token);
+        using namespace quesail;QTemporaryDir dir;MainWindow window(dir.path());window.show();auto* tabs=window.findChild<QTabWidget*>("queryTabs");auto* pane=dynamic_cast<QueryPane*>(tabs->currentWidget());QVERIFY(pane);
+        auto* service=window.findChild<QueryService*>();auto profile=ProfileStore(dir.filePath("quesail.sqlite")).load().front();auto db=connectDatabase(profile);auto token=cancellation();db->execute("CREATE TABLE close_tx_owned(n INTEGER)",{},token);
         pane->editor->setPlainText("INSERT INTO close_tx_owned VALUES(19)");pane->editor->document()->setModified(true);
-        QTimer prompts;prompts.setInterval(5);connect(&prompts,&QTimer::timeout,&window,[&]{if(auto* box=window.findChild<navidog::ui::MessageDialog*>("workspaceSaveSql");box && box->isVisible())box->button(QMessageBox::Cancel)->click();});prompts.start();
+        QTimer prompts;prompts.setInterval(5);connect(&prompts,&QTimer::timeout,&window,[&]{if(auto* box=window.findChild<quesail::ui::MessageDialog*>("workspaceSaveSql");box && box->isVisible())box->button(QMessageBox::Cancel)->click();});prompts.start();
         window.findChild<QAction*>("menuCloseTab")->trigger();QTRY_VERIFY(window.findChild<QLabel*>("queryTransactionStatus"));QTest::qWait(30);QCOMPARE(tabs->count(),1);QVERIFY(pane->dirty());prompts.stop();
         pane->editor->document()->setModified(false);pane->autoCommit->setChecked(false);QSignalSpy done(&window,&MainWindow::queryFinished);pane->run->click();QTRY_COMPARE_WITH_TIMEOUT(done.count(),1,3000);QCOMPARE(pane->transactionState,TransactionState::Active);
-        bool accept=false;QTimer transaction;transaction.setInterval(5);connect(&transaction,&QTimer::timeout,&window,[&]{if(auto* box=window.findChild<navidog::ui::MessageDialog*>("workspaceCloseTransaction");box && box->isVisible())box->button(accept?QMessageBox::Yes:QMessageBox::Cancel)->click();});transaction.start();
+        bool accept=false;QTimer transaction;transaction.setInterval(5);connect(&transaction,&QTimer::timeout,&window,[&]{if(auto* box=window.findChild<quesail::ui::MessageDialog*>("workspaceCloseTransaction");box && box->isVisible())box->button(accept?QMessageBox::Yes:QMessageBox::Cancel)->click();});transaction.start();
         window.findChild<QAction*>("menuCloseTab")->trigger();QTest::qWait(30);QCOMPARE(tabs->count(),1);QCOMPARE(pane->transactionState,TransactionState::Active);
         accept=true;window.findChild<QAction*>("menuCloseTab")->trigger();QTRY_COMPARE(tabs->count(),0);QTRY_COMPARE(service->sessionCount(),0);
         QCOMPARE(db->execute("SELECT count(*) FROM close_tx_owned",{},token).rows[0][0].toInt(),0);
@@ -7280,12 +7280,12 @@ a
         QTemporaryDir dir;MainWindow window(dir.path());window.show();auto* tabs=window.findChild<QTabWidget*>("queryTabs");auto* first=dynamic_cast<QueryPane*>(tabs->currentWidget());QPointer<QueryPane> pending=first;
         first->editor->setPlainText("WITH RECURSIVE n(x) AS(SELECT 1 UNION ALL SELECT x+1 FROM n WHERE x<1000000000) SELECT sum(x) FROM n");first->editor->document()->setModified(false);
         first->run->click();QVERIFY(first->executing);window.findChild<QToolButton*>("newQuery")->click();auto* other=dynamic_cast<QueryPane*>(tabs->currentWidget());QVERIFY(other!=first);
-        QTimer prompts;prompts.setInterval(5);connect(&prompts,&QTimer::timeout,&window,[&]{if(auto* box=window.findChild<navidog::ui::MessageDialog*>("workspaceStopAndClose");box && box->isVisible())box->button(QMessageBox::Yes)->click();});prompts.start();
+        QTimer prompts;prompts.setInterval(5);connect(&prompts,&QTimer::timeout,&window,[&]{if(auto* box=window.findChild<quesail::ui::MessageDialog*>("workspaceStopAndClose");box && box->isVisible())box->button(QMessageBox::Yes)->click();});prompts.start();
         auto* close=qobject_cast<QAbstractButton*>(tabs->tabBar()->tabButton(tabs->indexOf(first),QTabBar::RightSide));QVERIFY(close);close->click();QTRY_VERIFY_WITH_TIMEOUT(pending.isNull(),3000);QCOMPARE(tabs->count(),1);QCOMPARE(tabs->currentWidget(),other);QVERIFY(other->run->isEnabled());
         other->editor->setPlainText("SELECT 31");QSignalSpy done(&window,&MainWindow::queryFinished);other->run->click();QTRY_COMPARE_WITH_TIMEOUT(done.count(),1,3000);QCOMPARE(other->model->index(0,0).data().toInt(),31);
     }
     void connectionEditCanCloseRelatedDraftsOrReturnWithoutPartialClosure(){
-        using namespace navidog;QTemporaryDir dir;ConnectionProfile p;p.id="owned-close-edit";p.name="Owned edit";p.database=ensureDemoDatabase(dir.path());ProfileStore store(dir.filePath("navidog.sqlite"));store.save({p});MainWindow window(dir.path());window.show();
+        using namespace quesail;QTemporaryDir dir;ConnectionProfile p;p.id="owned-close-edit";p.name="Owned edit";p.database=ensureDemoDatabase(dir.path());ProfileStore store(dir.filePath("quesail.sqlite"));store.save({p});MainWindow window(dir.path());window.show();
         auto* tree=window.findChild<QTreeWidget*>("connectionTree");auto* root=tree->topLevelItem(1);auto* tabs=window.findChild<QTabWidget*>("queryTabs");QPointer<QWidget> unrelated=tabs->widget(0);tree->setCurrentItem(root);window.findChild<QToolButton*>("newQuery")->click();auto* query=dynamic_cast<QueryPane*>(tabs->currentWidget());QVERIFY(query);QPointer<QueryPane> target=query;
         query->editor->setPlainText("SELECT 'draft retained'");query->editor->document()->setModified(true);
         root->setExpanded(true);QTRY_COMPARE_WITH_TIMEOUT(root->childCount(),1,3000);auto* database=root->child(0);database->setExpanded(true);QTRY_COMPARE_WITH_TIMEOUT(database->childCount(),5,3000);tree->setCurrentItem(database);QVERIFY(window.findChild<QAction*>("menuNewTable")->isEnabled());window.findChild<QAction*>("menuNewTable")->trigger();auto* table=dynamic_cast<TablePane*>(tabs->currentWidget());QVERIFY(table);QPointer<TablePane> draft=table;table->name->setText("owned draft");QVERIFY(table->dirty());tree->setCurrentItem(root);
@@ -7300,7 +7300,7 @@ a
                 auto* buttons = active->findChild<QDialogButtonBox*>();
                 (mode==0 ? buttons->button(QDialogButtonBox::Cancel) :
                            active->findChild<QPushButton*>("closeConnectionTabsAndEdit"))->click();
-            } else if(auto* box=qobject_cast<navidog::ui::MessageDialog*>(active)) {
+            } else if(auto* box=qobject_cast<quesail::ui::MessageDialog*>(active)) {
                 if(box->objectName()=="workspaceSaveSql")box->button(QMessageBox::Discard)->click();
                 else if(box->objectName()=="workspaceDiscardChanges")box->button(mode==1?QMessageBox::Cancel:QMessageBox::Discard)->click();
                 else box->reject();
@@ -7312,8 +7312,8 @@ a
     }
     void ordinarySelectHighlightsHoverWithoutChangingSelection() {
         QWidget host;
-        navidog::ui::applyTheme(&host);
-        navidog::ui::Select select(&host);
+        quesail::ui::applyTheme(&host);
+        quesail::ui::Select select(&host);
         select.setGeometry(20, 20, 150, 28);
         select.addItem("全部状态", 0);
         select.addItem("可用", 1);
@@ -7352,7 +7352,7 @@ a
         QCOMPARE(rowBackground(0), QColor("#deedfc"));
         QCOMPARE(rowBackground(2), QColor("#edf3f8"));
         QCOMPARE(rowBackground(3), QColor(Qt::white));
-        if (const auto path = qEnvironmentVariable("NAVIDOG_SELECT_SCREENSHOT"); !path.isEmpty())
+        if (const auto path = qEnvironmentVariable("QUESAIL_SELECT_SCREENSHOT"); !path.isEmpty())
             QVERIFY(popup->grab().save(path));
         QTest::keyClick(choices, Qt::Key_Escape);
         QTRY_VERIFY(!popup->isVisible());
@@ -7378,8 +7378,8 @@ a
 
     void filteredSelectUsesOrdinarySelectRows() {
         QWidget window;
-        navidog::ui::applyTheme(&window);
-        navidog::ui::Select select(&window);
+        quesail::ui::applyTheme(&window);
+        quesail::ui::Select select(&window);
         select.setGeometry(18, 18, 240, 32);
         select.setEditable(true);
         select.setInsertPolicy(QComboBox::NoInsert);
@@ -7411,8 +7411,8 @@ a
         QWidget window;
         auto *layout = new QHBoxLayout(&window);
         layout->setAlignment(Qt::AlignTop);
-        navidog::ui::applyTheme(&window);
-        auto *combo = new navidog::ui::ContextSelect(&window);
+        quesail::ui::applyTheme(&window);
+        auto *combo = new quesail::ui::ContextSelect(&window);
         combo->setEditable(true);
         combo->setNamesCopyable(true);
         combo->setMinimumWidth(130);
@@ -7478,7 +7478,7 @@ a
         QCOMPARE(activated.count(), 1);
     }
     void typedContextAndItemsWithoutDataKeepTheirDatabaseNames(){
-        using namespace navidog;QTemporaryDir dir;ConnectionProfile pg;pg.id="owned-typed-context";pg.name="Owned context";pg.driver=DatabaseKind::PostgreSQL;pg.database="initial";pg.credentialSource=CredentialSource::Passwordless;ProfileStore(QDir(dir.path()).filePath("navidog.sqlite")).save({pg});
+        using namespace quesail;QTemporaryDir dir;ConnectionProfile pg;pg.id="owned-typed-context";pg.name="Owned context";pg.driver=DatabaseKind::PostgreSQL;pg.database="initial";pg.credentialSource=CredentialSource::Passwordless;ProfileStore(QDir(dir.path()).filePath("quesail.sqlite")).save({pg});
         MainWindow window(dir.path());window.show();auto* tabs=window.findChild<QTabWidget*>("queryTabs");auto* pane=dynamic_cast<QueryPane*>(tabs->currentWidget());QVERIFY(pane);
         pane->connection->setCurrentIndex(pane->connection->findData(pg.id));pane->editor->setPlainText("SELECT owned_draft");
         QCOMPARE(pane->databaseContext->insertPolicy(),QComboBox::NoInsert);QCOMPARE(pane->schemaContext->insertPolicy(),QComboBox::NoInsert);
@@ -7518,7 +7518,7 @@ a
         pane->resultTabs->setCurrentWidget(analysis);QCOMPARE(pane->resultTabs->currentWidget(),analysis);
     }
     void queryEntrypointsCarryTreeContextAndSelectorsPreserveDrafts(){
-        using namespace navidog;QTemporaryDir dir;ConnectionProfile pg;pg.id="owned-context-pg";pg.name="Owned PG";pg.driver=DatabaseKind::PostgreSQL;pg.database="initial_db";pg.credentialSource=CredentialSource::Passwordless;ProfileStore(QDir(dir.path()).filePath("navidog.sqlite")).save({pg});
+        using namespace quesail;QTemporaryDir dir;ConnectionProfile pg;pg.id="owned-context-pg";pg.name="Owned PG";pg.driver=DatabaseKind::PostgreSQL;pg.database="initial_db";pg.credentialSource=CredentialSource::Passwordless;ProfileStore(QDir(dir.path()).filePath("quesail.sqlite")).save({pg});
         {MainWindow window(dir.path());window.show();auto* tree=window.findChild<QTreeWidget*>("connectionTree");QTreeWidgetItem* root=nullptr;for(int i=0;i<tree->topLevelItemCount();++i)if(tree->topLevelItem(i)->data(0,Qt::UserRole).toString()==pg.id)root=tree->topLevelItem(i);QVERIFY(root);root->setData(0,Qt::UserRole+3,true);
         auto* selected=new QTreeWidgetItem(root,{"owned_column"});CatalogNode n;n.kind="column";n.database="owned_db";n.schema="Odd Schema";selected->setData(0,Qt::UserRole,pg.id);selected->setData(0,Qt::UserRole+2,QVariant::fromValue(n));tree->setCurrentItem(selected);
         auto* tabs=window.findChild<QTabWidget*>("queryTabs");
@@ -7531,23 +7531,23 @@ a
         auto *connections = newPane->connection;
         QCOMPARE(connections->currentData().toString(), pg.id);
         QCOMPARE(connections->itemIcon(connections->currentIndex()).pixmap(16, 16).toImage(),
-                 navidog::ui::connectionListIcon(DatabaseKind::PostgreSQL).pixmap(16, 16).toImage());
+                 quesail::ui::connectionListIcon(DatabaseKind::PostgreSQL).pixmap(16, 16).toImage());
         const auto demoIndex = connections->findData("harbor-demo");
         QVERIFY(demoIndex >= 0);
         QCOMPARE(connections->itemIcon(demoIndex).pixmap(16, 16).toImage(),
-                 navidog::ui::connectionListIcon(DatabaseKind::SQLite).pixmap(16, 16).toImage());
+                 quesail::ui::connectionListIcon(DatabaseKind::SQLite).pixmap(16, 16).toImage());
         QTest::mouseClick(window.findChild<QToolButton*>("browse_queries"),Qt::LeftButton);
         QCOMPARE(tabs->count(),initialCount+2);
         auto* library=dynamic_cast<WorkspacePane*>(tabs->currentWidget());QVERIFY(library);
         QCOMPARE(library->objectName(),QString("queryLibrary"));QCOMPARE(library->profileId,pg.id);
         QCOMPARE(library->database,QString("owned_db"));QCOMPARE(library->sessionState()["schema"].toString(),QString("Odd Schema"));
         auto count=tabs->count();window.findChild<QAction*>("menuNewQuery")->trigger();QCOMPARE(tabs->count(),count+1);auto* pane=dynamic_cast<QueryPane*>(tabs->currentWidget());pane->editor->setPlainText("SELECT owned_draft");pane->databaseContext->setEditText("other_db");QMetaObject::invokeMethod(pane->databaseContext->lineEdit(),"editingFinished",Qt::DirectConnection);QCOMPARE(pane->database,QString("other_db"));QVERIFY(pane->schema.isEmpty());pane->schemaContext->setEditText("other_schema");QMetaObject::invokeMethod(pane->schemaContext->lineEdit(),"editingFinished",Qt::DirectConnection);QCOMPARE(pane->schema,QString("other_schema"));
-        const auto session=pane->sessionId;pane->transactionState=TransactionState::Active;QTimer cancelPrompt;cancelPrompt.setInterval(10);connect(&cancelPrompt,&QTimer::timeout,&window,[]{for(auto* widget:QApplication::topLevelWidgets())if(auto* message=qobject_cast<navidog::ui::MessageDialog*>(widget);message && message->isVisible()){message->reject();}});cancelPrompt.start();pane->schemaContext->setEditText("cancelled_schema");QMetaObject::invokeMethod(pane->schemaContext->lineEdit(),"editingFinished",Qt::DirectConnection);QCOMPARE(pane->schema,QString("other_schema"));QCOMPARE(pane->schemaContext->currentText(),QString("other_schema"));QCOMPARE(pane->sessionId,session);pane->transactionState=TransactionState::Idle;cancelPrompt.stop();
+        const auto session=pane->sessionId;pane->transactionState=TransactionState::Active;QTimer cancelPrompt;cancelPrompt.setInterval(10);connect(&cancelPrompt,&QTimer::timeout,&window,[]{for(auto* widget:QApplication::topLevelWidgets())if(auto* message=qobject_cast<quesail::ui::MessageDialog*>(widget);message && message->isVisible()){message->reject();}});cancelPrompt.start();pane->schemaContext->setEditText("cancelled_schema");QMetaObject::invokeMethod(pane->schemaContext->lineEdit(),"editingFinished",Qt::DirectConnection);QCOMPARE(pane->schema,QString("other_schema"));QCOMPARE(pane->schemaContext->currentText(),QString("other_schema"));QCOMPARE(pane->sessionId,session);pane->transactionState=TransactionState::Idle;cancelPrompt.stop();
         pane->connection->setCurrentIndex(pane->connection->findData("harbor-demo"));QVERIFY(!pane->databaseContext->isEnabled());QVERIFY(!pane->schemaContext->isEnabled());QCOMPARE(pane->editor->toPlainText(),QString("SELECT owned_draft"));pane->connection->setCurrentIndex(pane->connection->findData(pg.id));QCOMPARE(pane->database,QString("initial_db"));QVERIFY(pane->schema.isEmpty());pane->schemaContext->setEditText("persisted_schema");QMetaObject::invokeMethod(pane->schemaContext->lineEdit(),"editingFinished",Qt::DirectConnection);QCOMPARE(window.findChild<QueryService*>()->sessionCount(),0);window.close();}
         MainWindow restored(dir.path());auto* pane=dynamic_cast<QueryPane*>(restored.findChild<QTabWidget*>("queryTabs")->currentWidget());QVERIFY(pane);QCOMPARE(pane->schema,QString("persisted_schema"));QCOMPARE(pane->editor->toPlainText(),QString("SELECT owned_draft"));QCOMPARE(restored.findChild<QueryService*>()->sessionCount(),0);
     }
     void databaseTreeAndToolbarShareQueriesAndSnippetGroups() {
-        using namespace navidog;
+        using namespace quesail;
         QTemporaryDir directory;
         QVERIFY(directory.isValid());
         const auto store = localStorePath(directory.path());
@@ -7666,7 +7666,7 @@ a
         QVERIFY(copy->isEnabled());
         QTest::mouseClick(copy, Qt::LeftButton);
         QCOMPARE(QApplication::clipboard()->text(), longSql);
-        const auto preview = qEnvironmentVariable("NAVIDOG_QUERY_LIBRARY_PREVIEW_PATH");
+        const auto preview = qEnvironmentVariable("QUESAIL_QUERY_LIBRARY_PREVIEW_PATH");
         if (!preview.isEmpty()) {
             QCoreApplication::processEvents();
             QVERIFY(window.grab().save(preview));
@@ -7702,7 +7702,7 @@ a
         });
         window.findChild<QAction*>("menuSaveQueryInLibrary")->trigger();
         QVERIFY(!query->script.path.isEmpty());
-        QCOMPARE(navidog::readScriptDocument(query->script.path).text, sql);
+        QCOMPARE(quesail::readScriptDocument(query->script.path).text, sql);
         window.findChild<QToolButton*>("browse_queries")->click();
         auto* library = tabs->currentWidget();
         QCOMPARE(library->objectName(), QString("queryLibrary"));
@@ -7768,15 +7768,15 @@ a
         QCOMPARE(tabs->count(), workspaceCount);
         QCOMPARE(grid->model()->rowCount(), 2);
         QCOMPARE(grid->currentIndex().siblingAtColumn(0).data().toString(), newName);
-        QCOMPARE(navidog::readScriptDocument(savedPath).text, newSql);
-        QCOMPARE(navidog::readScriptDocument(query->script.path).text, sql);
+        QCOMPARE(quesail::readScriptDocument(savedPath).text, newSql);
+        QCOMPARE(quesail::readScriptDocument(query->script.path).text, sql);
         library->findChild<QToolButton*>("openSavedQuery")->click();
         QCOMPARE(tabs->count(), workspaceCount + 1);
         auto* opened = qobject_cast<QueryPane*>(tabs->currentWidget());
         QVERIFY(opened);
         QTRY_COMPARE(opened->editor->toPlainText(), newSql);
         QCOMPARE(opened->profileId, query->profileId);
-        QCOMPARE(window.findChild<navidog::QueryService*>()->sessionCount(), 0);
+        QCOMPARE(window.findChild<quesail::QueryService*>()->sessionCount(), 0);
     }
     void automationWritesAnIndependentSQLiteCopy() {
         QTemporaryDir dir;
@@ -7796,13 +7796,13 @@ a
         window.findChild<QToolButton*>("openAutomation")->click();
         QDir backups(root.filePath("backups"));
         QTRY_COMPARE_WITH_TIMEOUT(backups.entryList({"*.sqlite"}, QDir::Files).size(), 1, 5000);
-        QTRY_VERIFY_WITH_TIMEOUT(navidog::LocalStore(navidog::localStorePath(dir.path()))
+        QTRY_VERIFY_WITH_TIMEOUT(quesail::LocalStore(quesail::localStorePath(dir.path()))
             .document("quick-backup-schedule").value_or(QByteArray{}).contains("lastFinished"), 5000);
-        navidog::ConnectionProfile copy;
+        quesail::ConnectionProfile copy;
         copy.database = backups.filePath(backups.entryList({"*.sqlite"}, QDir::Files).first());
         copy.readOnly = true;
-        auto db = navidog::connectDatabase(copy);
-        const auto check = db->execute("SELECT COUNT(*) FROM orders", {}, navidog::cancellation());
+        auto db = quesail::connectDatabase(copy);
+        const auto check = db->execute("SELECT COUNT(*) FROM orders", {}, quesail::cancellation());
         QVERIFY2(check.error.isEmpty(), qPrintable(check.error));
         QVERIFY(check.rows.value(0).value(0).toLongLong() > 0);
     }
@@ -7830,7 +7830,7 @@ a
             QVERIFY(dir.isValid());
             MainWindow window(dir.path());
             window.show();
-            auto* toolbar = window.findChild<navidog::ui::QuickEntryBar*>("globalToolbar");
+            auto* toolbar = window.findChild<quesail::ui::QuickEntryBar*>("globalToolbar");
             QVERIFY(toolbar);
             auto* tableButton = toolbar->findChild<QToolButton*>("browse_tables");
             auto* modelButton = toolbar->findChild<QToolButton*>("openModels");
@@ -7878,21 +7878,21 @@ a
     }
     void restoringObjectTabsDoesNotOverwritePreviousTableDraftTitle(){
         QTemporaryDir dir;QStringList titles;
-        {MainWindow window(dir.path());window.show();auto* tree=window.findChild<QTreeWidget*>("connectionTree");auto* root=tree->topLevelItem(0);root->setExpanded(true);QTRY_COMPARE_WITH_TIMEOUT(root->childCount(),1,3000);auto* db=root->child(0);db->setExpanded(true);QTRY_COMPARE_WITH_TIMEOUT(db->childCount(),5,3000);tree->setCurrentItem(db);window.findChild<QAction*>("menuNewTable")->trigger();auto* tabs=window.findChild<QTabWidget*>("queryTabs");QVERIFY(dynamic_cast<TablePane*>(tabs->currentWidget()));tabs->setTabText(tabs->currentIndex(),"owned table draft title");auto* folder=db->child(0);QMetaObject::invokeMethod(tree,"itemDoubleClicked",Qt::DirectConnection,Q_ARG(QTreeWidgetItem*,folder),Q_ARG(int,0));QVERIFY(dynamic_cast<ObjectsPane*>(tabs->currentWidget()));QTRY_VERIFY_WITH_TIMEOUT(!window.findChild<navidog::QueryService*>()->busy(),3000);for(int i=0;i<tabs->count();++i)titles<<tabs->tabText(i);QVERIFY(window.close());}
+        {MainWindow window(dir.path());window.show();auto* tree=window.findChild<QTreeWidget*>("connectionTree");auto* root=tree->topLevelItem(0);root->setExpanded(true);QTRY_COMPARE_WITH_TIMEOUT(root->childCount(),1,3000);auto* db=root->child(0);db->setExpanded(true);QTRY_COMPARE_WITH_TIMEOUT(db->childCount(),5,3000);tree->setCurrentItem(db);window.findChild<QAction*>("menuNewTable")->trigger();auto* tabs=window.findChild<QTabWidget*>("queryTabs");QVERIFY(dynamic_cast<TablePane*>(tabs->currentWidget()));tabs->setTabText(tabs->currentIndex(),"owned table draft title");auto* folder=db->child(0);QMetaObject::invokeMethod(tree,"itemDoubleClicked",Qt::DirectConnection,Q_ARG(QTreeWidgetItem*,folder),Q_ARG(int,0));QVERIFY(dynamic_cast<ObjectsPane*>(tabs->currentWidget()));QTRY_VERIFY_WITH_TIMEOUT(!window.findChild<quesail::QueryService*>()->busy(),3000);for(int i=0;i<tabs->count();++i)titles<<tabs->tabText(i);QVERIFY(window.close());}
         MainWindow restored(dir.path());auto* tabs=restored.findChild<QTabWidget*>("queryTabs");QCOMPARE(tabs->count(),titles.size());for(int i=0;i<tabs->count();++i)QCOMPARE(tabs->tabText(i),titles[i]);QVERIFY(dynamic_cast<TablePane*>(tabs->widget(1)));
     }
     void databaseErrorsRemainVisibleWithoutBlockingNewQuery() {
         QTemporaryDir dir;
         MainWindow window(dir.path());
         window.show();
-        auto* service = window.findChild<navidog::QueryService*>();
-        navidog::QueryOutcome localError;
+        auto* service = window.findChild<quesail::QueryService*>();
+        quesail::QueryOutcome localError;
         localError.sessionId = QuerySessionController::createLocalResultSessionId();
         localError.result.error = "owned Redis workspace failure";
         service->completed(localError);
         QVERIFY(!window.findChild<QDialog*>("databaseErrorDialog"));
 
-        navidog::QueryOutcome error;
+        quesail::QueryOutcome error;
         error.result.error = "owned catalog failure\nSQLSTATE: XX000\nHint: <plain text>";
         service->completed(error);
         auto* dialog = window.findChild<QDialog*>("databaseErrorDialog");
@@ -7914,7 +7914,7 @@ a
         dialog->accept();
     }
     void rightClickMenusStartAfterMouseReleaseAndDoNotBlockOtherControls() {
-        class ProbeTree : public navidog::ui::ObjectTree {
+        class ProbeTree : public quesail::ui::ObjectTree {
         public:
             bool inRelease = false;
         protected:
@@ -7957,7 +7957,7 @@ a
         }
     }
     void objectGridRightClickQueuesOneContextMenu() {
-        navidog::ui::ObjectGrid grid;
+        quesail::ui::ObjectGrid grid;
         QStandardItemModel model(1,1);
         grid.setModel(&model);
         grid.setContextMenuPolicy(Qt::CustomContextMenu);
@@ -7999,34 +7999,34 @@ a
     void resultCellInspectionWaitsForMouseRelease() {
         QWidget window;
         QVBoxLayout layout(&window);
-        navidog::ui::ObjectGrid grid;
+        quesail::ui::ObjectGrid grid;
         layout.addWidget(&grid);
         ResultModel model;
-        navidog::QueryResult result;
+        quesail::QueryResult result;
         result.columns = {"owned"};
         result.rows = {{1}};
         model.setResult(result);
         grid.setModel(&model);
-        navidog::ui::configureResultGrid(&grid);
+        quesail::ui::configureResultGrid(&grid);
         window.show();
         checkDialogAfterMouseRelease(grid.viewport(),grid.visualRect(model.index(0,0)).center(),
                                      "resultCellDialog");
     }
 
     void resultGridsInspectJsonAndCopyEmptyNullBinaryAndHeaders(){
-        navidog::ui::ObjectGrid grid;ResultModel model;grid.setModel(&model);navidog::ui::configureResultGrid(&grid);navidog::QueryResult result;result.columns={"first","second"};result.columnTypes={"TEXT","BLOB"};result.rows={{QString(""),QVariant{}},{QString("a\tb"),QByteArray::fromHex("00ff")}};model.setResult(result);grid.selectAll();
-        QCOMPARE(navidog::ui::resultSelectionText(&grid),QString("\tNULL\n\"a\tb\"\t00ff"));QCOMPARE(navidog::ui::resultSelectionText(&grid,true),QString("first\tsecond\n\tNULL\n\"a\tb\"\t00ff"));QCOMPARE(model.headerData(0,Qt::Horizontal,Qt::DisplayRole).toString(),QString("first\nTEXT"));
-        grid.horizontalHeader()->moveSection(0,1);QCOMPARE(navidog::ui::resultSelectionText(&grid,true),QString("second\tfirst\nNULL\t\n00ff\t\"a\tb\""));grid.horizontalHeader()->moveSection(0,1);
+        quesail::ui::ObjectGrid grid;ResultModel model;grid.setModel(&model);quesail::ui::configureResultGrid(&grid);quesail::QueryResult result;result.columns={"first","second"};result.columnTypes={"TEXT","BLOB"};result.rows={{QString(""),QVariant{}},{QString("a\tb"),QByteArray::fromHex("00ff")}};model.setResult(result);grid.selectAll();
+        QCOMPARE(quesail::ui::resultSelectionText(&grid),QString("\tNULL\n\"a\tb\"\t00ff"));QCOMPARE(quesail::ui::resultSelectionText(&grid,true),QString("first\tsecond\n\tNULL\n\"a\tb\"\t00ff"));QCOMPARE(model.headerData(0,Qt::Horizontal,Qt::DisplayRole).toString(),QString("first\nTEXT"));
+        grid.horizontalHeader()->moveSection(0,1);QCOMPARE(quesail::ui::resultSelectionText(&grid,true),QString("second\tfirst\nNULL\t\n00ff\t\"a\tb\""));grid.horizontalHeader()->moveSection(0,1);
         result.rows={{QString("{\"owned\": 1}"),QVariant{}}};model.setResult(result);grid.show();bool inspected=false;
         QTimer::singleShot(20,&grid,[&]{auto* dialog=grid.findChild<QDialog*>("resultCellDialog");if(!dialog)return;auto* text=dialog->findChild<QPlainTextEdit*>("resultCellText");QVERIFY(text && text->isReadOnly());QVERIFY(dialog->findChild<QPlainTextEdit*>("resultCellJson")->toPlainText().contains("owned"));inspected=true;dialog->reject();});
         grid.doubleClicked(model.index(0,0));QVERIFY(inspected);
         grid.setCurrentIndex(model.index(0,0));bool contextOpened=false;QTimer::singleShot(20,&grid,[&]{auto* menu=qobject_cast<QMenu*>(QApplication::activePopupWidget());if(!menu)return;QStringList labels;for(auto* action:menu->actions())labels<<action->text();QVERIFY(labels.contains("复制并包含列名"));contextOpened=true;menu->close();});QTest::keyClick(&grid,Qt::Key_F10,Qt::ShiftModifier);QVERIFY(contextOpened);
-        result.columns={"bounded"};result.columnTypes.clear();result.rows.clear();for(int i=0;i<10001;++i)result.rows<<QVector<QVariant>{i};model.setResult(result);grid.selectAll();QVERIFY_THROWS_EXCEPTION(std::runtime_error,navidog::ui::resultSelectionText(&grid));
+        result.columns={"bounded"};result.columnTypes.clear();result.rows.clear();for(int i=0;i<10001;++i)result.rows<<QVector<QVariant>{i};model.setResult(result);grid.selectAll();QVERIFY_THROWS_EXCEPTION(std::runtime_error,quesail::ui::resultSelectionText(&grid));
     }
 
     void queryResultFiltersAndSortsLocalRows() {
         using Op = ResultModel::FilterOperator;
-        QueryPane pane({}, navidog::WorkspaceTabKind::Query);
+        QueryPane pane({}, quesail::WorkspaceTabKind::Query);
         pane.show();
         auto* filter = pane.findChild<QToolButton*>("queryResultFilter");
         auto* sort = pane.findChild<QToolButton*>("queryResultSort");
@@ -8034,7 +8034,7 @@ a
         QVERIFY(filter && sort && count);
         QVERIFY(!filter->isEnabled());
         const auto huge = std::numeric_limits<quint64>::max();
-        navidog::QueryResult result;
+        quesail::QueryResult result;
         result.columns = {"id", "name", "name"};
         result.columnTypes = {"INT", "TEXT", "TEXT"};
         result.rows = {{QVariant::fromValue(huge), "group", "delta"},
@@ -8083,7 +8083,7 @@ a
         QCOMPARE(pane.model->result().rows.size(), 7);
         QVERIFY(count->text().contains("5 / 7"));
         pane.table->selectAll();
-        QVERIFY(!navidog::ui::resultSelectionText(pane.table, true).contains("gamma"));
+        QVERIFY(!quesail::ui::resultSelectionText(pane.table, true).contains("gamma"));
         QCOMPARE(pane.model->displayedResult().rows[1][2].toString(), QString("alpha"));
         QVERIFY(pane.model->displayedResult().rows.last().value(0).isNull());
 
@@ -8111,13 +8111,13 @@ a
     }
 
     void queryResultColumnToolsRespectHiddenFieldsAndResultShape() {
-        QueryPane pane({}, navidog::WorkspaceTabKind::Query);
+        QueryPane pane({}, quesail::WorkspaceTabKind::Query);
         pane.show();
         auto* columns = pane.findChild<QToolButton*>("queryResultColumns");
         auto* jump = pane.findChild<QToolButton*>("queryResultColumnJump");
         QVERIFY(columns && jump);
         QVERIFY(!columns->isEnabled());
-        navidog::QueryResult result;
+        quesail::QueryResult result;
         result.columns = {"id", "details", "details"};
         result.rows = {{1, QString("left"), QString("right")}};
         pane.model->setResult(result);
@@ -8139,7 +8139,7 @@ a
         QVERIFY(edited);
         QVERIFY(pane.table->isColumnHidden(1));
         pane.table->selectAll();
-        QCOMPARE(navidog::ui::resultSelectionText(pane.table, true), QString("id\tdetails\n1\tright"));
+        QCOMPARE(quesail::ui::resultSelectionText(pane.table, true), QString("id\tdetails\n1\tright"));
         pane.model->setResult(result);
         QVERIFY(pane.table->isColumnHidden(1));
 
@@ -8169,26 +8169,26 @@ a
         QVERIFY(!jump->isEnabled());
     }
     void oracleUserDialogMasksPasswordAndValidatesConfirmationWithoutConnecting(){
-        navidog::QueryService service;navidog::ConnectionProfile p;p.driver=navidog::DatabaseKind::Oracle;p.database="owned_pdb";
-        NamespaceDialog dialog(p,navidog::NamespaceKind::Schema,service);auto password="N9_"+QUuid::createUuid().toString(QUuid::Id128).left(16);
+        quesail::QueryService service;quesail::ConnectionProfile p;p.driver=quesail::DatabaseKind::Oracle;p.database="owned_pdb";
+        NamespaceDialog dialog(p,quesail::NamespaceKind::Schema,service);auto password="N9_"+QUuid::createUuid().toString(QUuid::Id128).left(16);
         dialog.findChild<QLineEdit*>("namespaceName")->setText("OWNED_UI_USER");auto* input=dialog.findChild<QLineEdit*>("namespacePassword");input->setText(password);QCOMPARE(input->echoMode(),QLineEdit::Password);
         auto* preview=dialog.findChild<QPlainTextEdit*>("namespaceSqlPreview");QVERIFY(preview->toPlainText().contains("不一致"));auto* ok=dialog.findChild<QDialogButtonBox*>()->button(QDialogButtonBox::Ok);QVERIFY(!ok->isEnabled());
         dialog.findChild<QLineEdit*>("namespaceConfirmPassword")->setText(password);QVERIFY(ok->isEnabled());QVERIFY(preview->toPlainText().contains("<password>"));QVERIFY(!preview->toPlainText().contains(password));QVERIFY(!service.busy());
         // No event loop here: the deferred options request is cancelled with the dialog.
     }
     void sqlFileDocumentsSaveAndRestoreDraftsWithoutOverwritingExternalChanges(){
-        QTemporaryDir directory;const auto path=directory.filePath("owned.sql");navidog::ScriptDocument empty;auto script=navidog::writeScriptDocument(empty,path,"SELECT 71;\n");
+        QTemporaryDir directory;const auto path=directory.filePath("owned.sql");quesail::ScriptDocument empty;auto script=quesail::writeScriptDocument(empty,path,"SELECT 71;\n");
         {
-            MainWindow window(directory.path());window.show();auto* tabs=window.findChild<QTabWidget*>("queryTabs");auto* pane=dynamic_cast<QueryPane*>(tabs->currentWidget());QVERIFY(pane);pane->setScriptDocument(script);QVERIFY(!pane->dirty());pane->editor->setPlainText("SELECT 73;\n");QVERIFY(pane->dirty());QVERIFY(pane->saveSqlFile());QCOMPARE(navidog::readScriptDocument(path).text,QString("SELECT 73;\n"));
-            pane->editor->setPlainText("SELECT 79;\n");QFile external(path);QVERIFY(external.open(QIODevice::WriteOnly|QIODevice::Truncate));external.write("SELECT 83;\n");external.close();QTimer::singleShot(20,&window,[]{auto* dialog=qobject_cast<navidog::ui::MessageDialog*>(QApplication::activeModalWidget());if(dialog)dialog->button(QMessageBox::Cancel)->click();});QVERIFY(!pane->saveSqlFile());QCOMPARE(navidog::readScriptDocument(path).text,QString("SELECT 83;\n"));QVERIFY(pane->dirty());window.close();
+            MainWindow window(directory.path());window.show();auto* tabs=window.findChild<QTabWidget*>("queryTabs");auto* pane=dynamic_cast<QueryPane*>(tabs->currentWidget());QVERIFY(pane);pane->setScriptDocument(script);QVERIFY(!pane->dirty());pane->editor->setPlainText("SELECT 73;\n");QVERIFY(pane->dirty());QVERIFY(pane->saveSqlFile());QCOMPARE(quesail::readScriptDocument(path).text,QString("SELECT 73;\n"));
+            pane->editor->setPlainText("SELECT 79;\n");QFile external(path);QVERIFY(external.open(QIODevice::WriteOnly|QIODevice::Truncate));external.write("SELECT 83;\n");external.close();QTimer::singleShot(20,&window,[]{auto* dialog=qobject_cast<quesail::ui::MessageDialog*>(QApplication::activeModalWidget());if(dialog)dialog->button(QMessageBox::Cancel)->click();});QVERIFY(!pane->saveSqlFile());QCOMPARE(quesail::readScriptDocument(path).text,QString("SELECT 83;\n"));QVERIFY(pane->dirty());window.close();
         }
-        MainWindow restored(directory.path());auto* tabs=restored.findChild<QTabWidget*>("queryTabs");auto* pane=dynamic_cast<QueryPane*>(tabs->currentWidget());QVERIFY(pane);QCOMPARE(pane->script.path,QFileInfo(path).canonicalFilePath());QCOMPARE(pane->editor->toPlainText(),QString("SELECT 79;\n"));QVERIFY(pane->dirty());QCOMPARE(navidog::readScriptDocument(path).text,QString("SELECT 83;\n"));QCOMPARE(restored.findChild<QTreeWidget*>("connectionTree")->topLevelItem(0)->childCount(),0);
+        MainWindow restored(directory.path());auto* tabs=restored.findChild<QTabWidget*>("queryTabs");auto* pane=dynamic_cast<QueryPane*>(tabs->currentWidget());QVERIFY(pane);QCOMPARE(pane->script.path,QFileInfo(path).canonicalFilePath());QCOMPARE(pane->editor->toPlainText(),QString("SELECT 79;\n"));QVERIFY(pane->dirty());QCOMPARE(quesail::readScriptDocument(path).text,QString("SELECT 83;\n"));QCOMPARE(restored.findChild<QTreeWidget*>("connectionTree")->topLevelItem(0)->childCount(),0);
     }
     void largeSqlFilesLoadHighlightEditAndRestore() {
         QTemporaryDir directory;
         const auto path = directory.filePath("large.sql");
         const QByteArray row = "INSERT INTO owned VALUES (123, '" + QByteArray(152, 'a') + "');\n";
-        const int sizeMiB = qBound(8, qEnvironmentVariableIntValue("NAVIDOG_TEST_LARGE_SQL_MIB"), 120);
+        const int sizeMiB = qBound(8, qEnvironmentVariableIntValue("QUESAIL_TEST_LARGE_SQL_MIB"), 120);
         const int rows = sizeMiB * 1024 * 1024 / row.size();
         const QByteArray longLine = "INSERT INTO owned VALUES ('" + QByteArray(550000, 'x') + "');\n";
         const QByteArray tail = "SELECT unique_marker;\n";
@@ -8233,8 +8233,8 @@ a
             QVERIFY(firstTextMs >= 0);
             QVERIFY(firstTextMs < openMs);
             qInfo() << "First text ms" << firstTextMs << "longest GUI heartbeat ms" << longestTickMs;
-            if (qEnvironmentVariableIsSet("NAVIDOG_TEST_LARGE_SQL_MIB"))
-                qInfo().noquote() << navidog::operationLogSnapshot().text;
+            if (qEnvironmentVariableIsSet("QUESAIL_TEST_LARGE_SQL_MIB"))
+                qInfo().noquote() << quesail::operationLogSnapshot().text;
             canonicalPath = pane->script.path;
             QCOMPARE(editor->document()->characterCount(), length + 1);
             QCOMPARE(editor->document()->documentMargin(), qreal(0));
@@ -8314,7 +8314,7 @@ a
         auto *tabs = window.findChild<QTabWidget *>("queryTabs");
         auto *query = dynamic_cast<QueryPane *>(tabs->currentWidget());
         QVERIFY(query);
-        query->editor->setDiagnosticContext(navidog::DatabaseKind::MySQL);
+        query->editor->setDiagnosticContext(quesail::DatabaseKind::MySQL);
         query->editor->setPlainText(QString::fromUtf8(
             "-- 中文 😀\nCREATE TABLE owned (id INT);\n"
             "DELIMITER $$\nCREATE PROCEDURE owned_p(IN p INT) BEGIN\n"
@@ -8357,15 +8357,15 @@ a
         QCOMPARE(tree->topLevelItem(0)->text(0), QString("DROP TABLE next_table"));
         QCOMPARE(query->sessionState()["outlineOpen"].toBool(), true);
 
-        navidog::ConnectionProfile profile;
-        profile.driver = navidog::DatabaseKind::PostgreSQL;
-        navidog::CatalogNode object;
+        quesail::ConnectionProfile profile;
+        profile.driver = quesail::DatabaseKind::PostgreSQL;
+        quesail::CatalogNode object;
         object.kind = "function";
         object.name = object.object = "owned_f";
         SourcePane source(profile, object, true);
         source.resize(900, 600);
         source.show();
-        navidog::SourceDefinition definition;
+        quesail::SourceDefinition definition;
         definition.node = object;
         definition.exists = true;
         definition.sql = "CREATE FUNCTION owned_f() RETURNS INT AS $$BEGIN RETURN 5; END;$$ LANGUAGE plpgsql;";
@@ -8388,9 +8388,9 @@ a
             QVERIFY(file.open(QIODevice::WriteOnly));
             const QByteArray prefix = QByteArray("SELECT 1;\n").repeated(4096);
             QCOMPARE(file.write(prefix), qint64(prefix.size()));
-            QVERIFY(file.resize(qint64(navidog::editableScriptBytes) + 1));
+            QVERIFY(file.resize(qint64(quesail::editableScriptBytes) + 1));
         }
-        QueryPane pane({}, navidog::WorkspaceTabKind::Query);
+        QueryPane pane({}, quesail::WorkspaceTabKind::Query);
         pane.show();
         pane.openScriptFile(path);
         auto *policy = pane.findChild<QLabel *>("sqlScriptPolicy");
@@ -8401,24 +8401,24 @@ a
         QVERIFY(!pane.scriptReady());
         QVERIFY(!pane.run->isEnabled());
         QVERIFY(!pane.saveSqlFile());
-        QCOMPARE(QFileInfo(path).size(), qint64(navidog::editableScriptBytes) + 1);
+        QCOMPARE(QFileInfo(path).size(), qint64(quesail::editableScriptBytes) + 1);
     }
 
     void graphResultsAppearOnlyForGraphColumns_data() {
-        QTest::addColumn<navidog::DatabaseKind>("driver");
-        QTest::newRow("Cypher") << navidog::DatabaseKind::Neo4j;
-        QTest::newRow("nGQL") << navidog::DatabaseKind::NebulaGraph;
+        QTest::addColumn<quesail::DatabaseKind>("driver");
+        QTest::newRow("Cypher") << quesail::DatabaseKind::Neo4j;
+        QTest::newRow("nGQL") << quesail::DatabaseKind::NebulaGraph;
     }
 
     void graphResultsAppearOnlyForGraphColumns() {
-        QFETCH(navidog::DatabaseKind,driver);
-        QueryPane pane({},navidog::WorkspaceTabKind::Query);
+        QFETCH(quesail::DatabaseKind,driver);
+        QueryPane pane({},quesail::WorkspaceTabKind::Query);
         pane.setConnectionCapabilities(driver,false);
-        navidog::QueryResult rows;
+        quesail::QueryResult rows;
         rows.columns={"path"};
         rows.columnTypes={"PATH"};
         rows.rows={{QString(R"({"kind":"path","nodes":[{"kind":"node","id":"a","labels":["House"]},{"kind":"node","id":"b","labels":["House"]}],"relationships":[{"kind":"relationship","id":"r","source":"a","target":"b","type":"NEXT"}]})")}};
-        navidog::QueryOutcome outcome;
+        quesail::QueryOutcome outcome;
         outcome.results << rows;
         pane.applyOutcome(outcome,{},nullptr);
         auto *view=pane.findChild<QGraphicsView*>("neo4jGraphView");
@@ -8433,7 +8433,7 @@ a
     }
 
     void informationalDiagnosticsUseDistinctHighContrastMarking() {
-      SqlEditor editor;editor.resize(900,400);editor.setDiagnosticContext(navidog::DatabaseKind::MySQL);editor.setPlainText("SHOW ENGINE INNODB STATUS");editor.show();
+      SqlEditor editor;editor.resize(900,400);editor.setDiagnosticContext(quesail::DatabaseKind::MySQL);editor.setPlainText("SHOW ENGINE INNODB STATUS");editor.show();
       QTRY_VERIFY_WITH_TIMEOUT(!editor.diagnostics().isEmpty(),4000);QVERIFY(!editor.diagnostics()[0].error);QVERIFY(!editor.diagnostics()[0].metadata);
       const auto hasVisibleNote = [&editor] {
         const auto selections = editor.extraSelections();
@@ -8448,13 +8448,13 @@ a
         QCOMPARE(mark.format.underlineColor(), QColor("#a56309"));
         QCOMPARE(mark.format.background().color(), QColor("#fff4d6"));
       }
-      const auto image = qEnvironmentVariable("NAVIDOG_TEST_NOTE_SCREENSHOT");
+      const auto image = qEnvironmentVariable("QUESAIL_TEST_NOTE_SCREENSHOT");
       if (!image.isEmpty())
         QVERIFY(editor.grab().save(image));
     }
     void estimatedPlanModesShowRealRequestAndFlatNumericRows() {
-      navidog::QueryResult raw;raw.columns={"plan"};raw.rows={{QString(R"P([{"Plan":{"Node Type":"Nested Loop","Plan Rows":20,"Total Cost":42,"Plans":[{"Node Type":"Seq Scan","Relation Name":"a","Plan Rows":100,"Filter":"customer_id > 1"},{"Node Type":"Index Scan","Relation Name":"b","Plan Rows":2,"Index Name":"b_idx"}]}}])P")}};
-      auto plan=navidog::decodeEstimatedPlan(navidog::DatabaseKind::PostgreSQL,raw);QVERIFY(plan.complete);
+      quesail::QueryResult raw;raw.columns={"plan"};raw.rows={{QString(R"P([{"Plan":{"Node Type":"Nested Loop","Plan Rows":20,"Total Cost":42,"Plans":[{"Node Type":"Seq Scan","Relation Name":"a","Plan Rows":100,"Filter":"customer_id > 1"},{"Node Type":"Index Scan","Relation Name":"b","Plan Rows":2,"Index Name":"b_idx"}]}}])P")}};
+      auto plan=quesail::decodeEstimatedPlan(quesail::DatabaseKind::PostgreSQL,raw);QVERIFY(plan.complete);
       plan.request.issued=plan.request.received=true;plan.request.connectionName="owned server";plan.request.database="owned";plan.request.serverVersion="PostgreSQL 15";plan.request.commands={"EXPLAIN (FORMAT JSON, ANALYZE FALSE) SELECT * FROM a"};
       EstimatedPlanView view;view.resize(1200,600);view.setPlan(plan);view.show();
       for (const auto* name : {"copyEstimatedPlan", "exportEstimatedPlan", "exportRawEstimatedPlan",
@@ -8464,7 +8464,7 @@ a
         QVERIFY2(button && !button->icon().isNull(), name);
       }
       auto *source=view.findChild<QLabel*>("estimatedPlanSource");QVERIFY(source->text().contains("已收到响应"));QVERIFY(source->text().contains("owned server"));QCOMPARE(source->textFormat(),Qt::PlainText);
-      view.findChild<QToolButton*>("planTableMode")->click();auto *table=view.findChild<QTableView*>("estimatedPlanTable");QVERIFY(table && table->isVisible());QCOMPARE(table->model()->rowCount(),3);const auto image=qEnvironmentVariable("NAVIDOG_TEST_PLAN_SCREENSHOT");if(!image.isEmpty())QVERIFY(view.grab().save(image));
+      view.findChild<QToolButton*>("planTableMode")->click();auto *table=view.findChild<QTableView*>("estimatedPlanTable");QVERIFY(table && table->isVisible());QCOMPARE(table->model()->rowCount(),3);const auto image=qEnvironmentVariable("QUESAIL_TEST_PLAN_SCREENSHOT");if(!image.isEmpty())QVERIFY(view.grab().save(image));
       QCOMPARE(table->model()->headerData(0,Qt::Horizontal).toString(),QString("算子"));
       QCOMPARE(table->model()->headerData(2,Qt::Horizontal).toString(),QString("估计行数"));
       auto *details=view.findChild<QPlainTextEdit*>("estimatedPlanDetails");auto *toggle=view.findChild<QToolButton*>("estimatedPlanToggleDetails");QVERIFY(details && details->isHidden());QVERIFY(toggle && !toggle->isChecked());
@@ -8477,8 +8477,8 @@ a
       view.setPlan({});QCOMPARE(table->model()->rowCount(),0);QVERIFY(request->toPlainText().contains("没有在线计划"));
     }
     void estimatedPlanSearchFindsConditionsPreservesAncestorsAndSortsNumbers(){
-        navidog::QueryResult raw;raw.columns={"plan"};raw.rows={{QString(R"PLAN([{"Plan":{"Node Type":"Nested Loop","Plans":[{"Node Type":"Seq Scan","Relation Name":"a","Plan Rows":100,"Filter":"customer_id > 1"},{"Node Type":"Index Scan","Relation Name":"b","Plan Rows":2,"Index Name":"b_idx"}]}}])PLAN")}};
-        auto plan=navidog::decodeEstimatedPlan(navidog::DatabaseKind::PostgreSQL,raw);QVERIFY(plan.complete);
+        quesail::QueryResult raw;raw.columns={"plan"};raw.rows={{QString(R"PLAN([{"Plan":{"Node Type":"Nested Loop","Plans":[{"Node Type":"Seq Scan","Relation Name":"a","Plan Rows":100,"Filter":"customer_id > 1"},{"Node Type":"Index Scan","Relation Name":"b","Plan Rows":2,"Index Name":"b_idx"}]}}])PLAN")}};
+        auto plan=quesail::decodeEstimatedPlan(quesail::DatabaseKind::PostgreSQL,raw);QVERIFY(plan.complete);
         EstimatedPlanView view;view.setPlan(plan);view.show();auto *search=view.findChild<QLineEdit*>("estimatedPlanSearch");auto *tree=view.findChild<QTreeView*>("estimatedPlanTree");QVERIFY(search && tree);
         auto root=tree->model()->index(0,0);QCOMPARE(tree->model()->rowCount(root),2);
         search->setText("CUSTOMER_ID");root=tree->model()->index(0,0);QCOMPARE(tree->model()->rowCount(root),1);
@@ -8550,7 +8550,7 @@ a
         MainWindow restored(directory.path());auto* tabs=restored.findChild<QTabWidget*>("queryTabs");auto* pane=dynamic_cast<ObjectsPane*>(tabs->currentWidget());QVERIFY(pane);QCOMPARE(pane->folder.kind,QString("tables"));QCOMPARE(pane->findChild<QTableView*>("objectList")->model()->rowCount(),0);QCOMPARE(restored.findChild<QTreeWidget*>("connectionTree")->topLevelItem(0)->childCount(),0);
     }
     void objectBrowserConnectionSwitchClearsSelectionAndLoadsTarget() {
-        using namespace navidog;
+        using namespace quesail;
         QTemporaryDir directory;
         QVERIFY(directory.isValid());
         QVector<ConnectionProfile> fixtures;
@@ -8608,7 +8608,7 @@ a
         QCOMPARE(browser->sessionState()["profileId"].toString(), fixtures.back().id);
     }
     void metadataControllerScopesSnapshotsAndClearsRemovedProfiles() {
-        using namespace navidog;
+        using namespace quesail;
         QTemporaryDir directory;
         QVERIFY(directory.isValid());
         const auto path = localStorePath(directory.path());
@@ -8658,7 +8658,7 @@ a
         auto* current=window.findChild<QToolButton*>("runStatement");editor->setPlainText("SELECT 3; SELECT 4;");auto cursor=editor->textCursor();cursor.setPosition(14);editor->setTextCursor(cursor);current->click();QTRY_COMPARE_WITH_TIMEOUT(done.count(),4,3000);auto* first=window.findChild<QTableView*>("resultTable");QCOMPARE(first->model()->index(0,0).data(Qt::UserRole).toInt(),4);
     }
     void objectListSourceEditorKeepsWorkspaceTabsInteractive() {
-        using namespace navidog;
+        using namespace quesail;
         QTemporaryDir directory;
         MainWindow window(directory.path());
         window.show();
@@ -8671,7 +8671,7 @@ a
         QVERIFY2(created.error.isEmpty(),qPrintable(created.error));
         auto* tree=window.findChild<QTreeWidget*>("connectionTree");
         auto* tabs=window.findChild<QTabWidget*>("queryTabs");
-        auto* service=window.findChild<navidog::QueryService*>();
+        auto* service=window.findChild<quesail::QueryService*>();
         auto* root=tree->topLevelItem(0);
         root->setExpanded(true);
         QTRY_VERIFY(root->childCount()>0);
@@ -8728,7 +8728,7 @@ a
 
         const auto dropped=db->execute("DROP VIEW owned_editor_view",{},token);
         QVERIFY2(dropped.error.isEmpty(),qPrintable(dropped.error));
-        QSignalSpy finished(service,&navidog::QueryService::sourceDesignCompleted);
+        QSignalSpy finished(service,&quesail::QueryService::sourceDesignCompleted);
         pane->reload->click();
         QVERIFY(pane->loading);
         QTRY_COMPARE(finished.count(),1);
@@ -8747,16 +8747,16 @@ a
         QCOMPARE(tabs->currentWidget(),browser);
     }
     void existingQuotedViewNamesRemainExact() {
-        navidog::ConnectionProfile p;p.driver=navidog::DatabaseKind::SQLite;
-        navidog::CatalogNode n;n.kind="view";n.schema="main";n.object=n.name=" view name ";
-        SourcePane pane(p,n,true);navidog::SourceDefinition d;d.node=n;d.exists=true;
+        quesail::ConnectionProfile p;p.driver=quesail::DatabaseKind::SQLite;
+        quesail::CatalogNode n;n.kind="view";n.schema="main";n.object=n.name=" view name ";
+        SourcePane pane(p,n,true);quesail::SourceDefinition d;d.node=n;d.exists=true;
         d.sql="CREATE VIEW \" view name \" AS SELECT 1 AS id";pane.acceptDefinition(d);
         QCOMPARE(pane.desiredNode().object,n.object);
         SourcePane restored(p,n,true);restored.restoreState(pane.sessionState());
         QCOMPARE(restored.desiredNode().object,n.object);
     }
     void viewEditorsAndBrowserRespectCapabilities() {
-        using namespace navidog;
+        using namespace quesail;
         for(auto kind:{DatabaseKind::SQLite,DatabaseKind::MySQL,DatabaseKind::PostgreSQL,
                        DatabaseKind::H2,DatabaseKind::Db2,DatabaseKind::Dameng,
                        DatabaseKind::DuckDb,DatabaseKind::OpenGauss,DatabaseKind::Kingbase,
@@ -8788,7 +8788,7 @@ a
         }
     }
     void viewNavigationCreatesSavesQueriesAndRefreshes() {
-        using namespace navidog;QTemporaryDir own;MainWindow window(own.path());window.resize(1200,800);window.show();
+        using namespace quesail;QTemporaryDir own;MainWindow window(own.path());window.resize(1200,800);window.show();
         auto* tree=window.findChild<QTreeWidget*>("connectionTree");auto* root=tree->topLevelItem(0);
         root->setExpanded(true);QTRY_COMPARE_WITH_TIMEOUT(root->childCount(),1,3000);
         auto* database=root->child(0);database->setExpanded(true);QTRY_COMPARE_WITH_TIMEOUT(database->childCount(),5,3000);
@@ -8806,7 +8806,7 @@ a
         pane->name->setText("queried_view_owned");pane->save->click();
         QTRY_VERIFY_WITH_TIMEOUT(pane->baseline.exists,5000);QVERIFY(!pane->dirty());
         QTRY_COMPARE_WITH_TIMEOUT(views->childCount(),1,5000);
-        if(!qEnvironmentVariableIsEmpty("NAVIDOG_VIEW_UI_SCREENSHOT"))QVERIFY(window.grab().save(qEnvironmentVariable("NAVIDOG_VIEW_UI_SCREENSHOT")));
+        if(!qEnvironmentVariableIsEmpty("QUESAIL_VIEW_UI_SCREENSHOT"))QVERIFY(window.grab().save(qEnvironmentVariable("QUESAIL_VIEW_UI_SCREENSHOT")));
         QTRY_VERIFY_WITH_TIMEOUT(pane->query->isEnabled(),5000);pane->query->click();
         auto* tabs=window.findChild<QTabWidget*>("queryTabs");auto* query=qobject_cast<QueryPane*>(tabs->currentWidget());
         QVERIFY(query);QVERIFY(query->editor->toPlainText().contains("\"main\".\"queried_view_owned\""));
@@ -8840,7 +8840,7 @@ a
         QTRY_COMPARE_WITH_TIMEOUT(views->childCount(),2,5000);
     }
     void viewDefinitionEditorSavesAndRestoresItsDraft(){
-        using namespace navidog;QTemporaryDir own;{MainWindow window(own.path());window.show();auto* tree=window.findChild<QTreeWidget*>("connectionTree");auto* root=tree->topLevelItem(0);root->setExpanded(true);QTRY_COMPARE_WITH_TIMEOUT(root->childCount(),1,3000);auto* database=root->child(0);database->setExpanded(true);QTRY_COMPARE_WITH_TIMEOUT(database->childCount(),5,3000);QTreeWidgetItem* views=nullptr;for(int i=0;i<database->childCount();++i)if(database->child(i)->data(0,Qt::UserRole+2).value<CatalogNode>().kind=="views")views=database->child(i);QVERIFY(views);tree->setCurrentItem(views);bool invoked=false;QTimer::singleShot(40,&window,[&]{auto* menu=qobject_cast<QMenu*>(QApplication::activePopupWidget());if(!menu)return;for(auto* action:menu->actions())if(action->text()=="新建视图"){action->trigger();invoked=true;break;}menu->close();});QMetaObject::invokeMethod(tree,"customContextMenuRequested",Qt::DirectConnection,Q_ARG(QPoint,tree->visualItemRect(views).center()));QVERIFY(invoked);auto* pane=window.findChild<SourcePane*>("sourceDesigner");QVERIFY(pane);pane->name->setText("view_ui_owned");QVERIFY(pane->editor->toPlainText().contains("view_ui_owned"));QSignalSpy done(&window,&MainWindow::queryFinished);pane->save->click();QTRY_VERIFY_WITH_TIMEOUT(pane->baseline.exists,3000);QVERIFY(pane->loaded);auto definition=pane->editor->toPlainText();definition.replace("SELECT 1 AS id","SELECT 3 AS id");pane->editor->setPlainText(definition);QVERIFY(pane->dirty());QTest::qWait(50);QTRY_VERIFY(pane->reload->isEnabled());window.close();QVERIFY(!window.isVisible());}
+        using namespace quesail;QTemporaryDir own;{MainWindow window(own.path());window.show();auto* tree=window.findChild<QTreeWidget*>("connectionTree");auto* root=tree->topLevelItem(0);root->setExpanded(true);QTRY_COMPARE_WITH_TIMEOUT(root->childCount(),1,3000);auto* database=root->child(0);database->setExpanded(true);QTRY_COMPARE_WITH_TIMEOUT(database->childCount(),5,3000);QTreeWidgetItem* views=nullptr;for(int i=0;i<database->childCount();++i)if(database->child(i)->data(0,Qt::UserRole+2).value<CatalogNode>().kind=="views")views=database->child(i);QVERIFY(views);tree->setCurrentItem(views);bool invoked=false;QTimer::singleShot(40,&window,[&]{auto* menu=qobject_cast<QMenu*>(QApplication::activePopupWidget());if(!menu)return;for(auto* action:menu->actions())if(action->text()=="新建视图"){action->trigger();invoked=true;break;}menu->close();});QMetaObject::invokeMethod(tree,"customContextMenuRequested",Qt::DirectConnection,Q_ARG(QPoint,tree->visualItemRect(views).center()));QVERIFY(invoked);auto* pane=window.findChild<SourcePane*>("sourceDesigner");QVERIFY(pane);pane->name->setText("view_ui_owned");QVERIFY(pane->editor->toPlainText().contains("view_ui_owned"));QSignalSpy done(&window,&MainWindow::queryFinished);pane->save->click();QTRY_VERIFY_WITH_TIMEOUT(pane->baseline.exists,3000);QVERIFY(pane->loaded);auto definition=pane->editor->toPlainText();definition.replace("SELECT 1 AS id","SELECT 3 AS id");pane->editor->setPlainText(definition);QVERIFY(pane->dirty());QTest::qWait(50);QTRY_VERIFY(pane->reload->isEnabled());window.close();QVERIFY(!window.isVisible());}
         MainWindow restored(own.path());auto* pane=restored.findChild<SourcePane*>("sourceDesigner");QVERIFY(pane);QVERIFY(pane->dirty());QVERIFY(pane->editor->toPlainText().contains("SELECT 3 AS id"));ConnectionProfile p;p.database=QDir(own.path()).filePath("harbor-demo.db");auto db=connectDatabase(p);QCOMPARE(db->execute("SELECT id FROM view_ui_owned",{},cancellation()).rows[0][0].toInt(),1);
     }
     void runRealQueryAndOpenTable() {
@@ -8865,11 +8865,11 @@ a
         // Column artwork is drawn in the branch gutter, with no item decoration.
         QVERIFY(columns->child(0)->icon(0).isNull());
         QVERIFY(columns->child(1)->icon(0).isNull());
-        const auto primary = columns->child(0)->data(0, Qt::UserRole+2).value<navidog::CatalogNode>();
-        const auto regular = columns->child(1)->data(0, Qt::UserRole+2).value<navidog::CatalogNode>();
+        const auto primary = columns->child(0)->data(0, Qt::UserRole+2).value<quesail::CatalogNode>();
+        const auto regular = columns->child(1)->data(0, Qt::UserRole+2).value<quesail::CatalogNode>();
         QVERIFY(primary.tableProperties.value("primaryKeyColumn").toBool());
         QVERIFY(!regular.tableProperties.value("primaryKeyColumn").toBool());
-        if(!qEnvironmentVariableIsEmpty("NAVIDOG_UI_SCREENSHOT")) QVERIFY(window.grab().save(qEnvironmentVariable("NAVIDOG_UI_SCREENSHOT")));
+        if(!qEnvironmentVariableIsEmpty("QUESAIL_UI_SCREENSHOT")) QVERIFY(window.grab().save(qEnvironmentVariable("QUESAIL_UI_SCREENSHOT")));
         auto* tabs = window.findChild<QTabWidget*>("queryTabs"); QVERIFY(tabs);
         QTest::mouseClick(window.findChild<QToolButton*>("newQuery"), Qt::LeftButton); QCOMPARE(tabs->count(), 2);
         run=tabs->currentWidget()->findChild<QToolButton*>("runQuery");
@@ -8893,7 +8893,7 @@ a
             if (auto* dialog=qobject_cast<QInputDialog*>(QApplication::activeModalWidget())) { dialog->setTextValue("Development"); dialog->accept(); }
         });
         create->trigger();
-        navidog::ProfileStore store(directory.filePath("navidog.sqlite"));
+        quesail::ProfileStore store(directory.filePath("quesail.sqlite"));
         auto saved=store.loadWorkspace(); QCOMPARE(saved.groups.size(),1); QCOMPARE(saved.groups[0].name,QString("Development"));
         auto* tree=window.findChild<QTreeWidget*>("connectionTree"); QCOMPARE(tree->topLevelItemCount(),2);
         auto* profile=tree->topLevelItem(1); tree->setCurrentItem(profile);
@@ -8949,7 +8949,7 @@ a
     }
 
     void navigationDragSortsGroupsAndMovesConnections() {
-        using namespace navidog;
+        using namespace quesail;
         QTemporaryDir directory;
         QVERIFY(directory.isValid());
         ProfileStore store(localStorePath(directory.path()));
@@ -8993,7 +8993,7 @@ a
             QVERIFY(a && b);
             const auto drag = [&](QTreeWidgetItem *source, QTreeWidgetItem *target, bool after) {
                 tree->setCurrentItem(source);
-                auto *view = static_cast<navidog::ui::ObjectTree *>(tree);
+                auto *view = static_cast<quesail::ui::ObjectTree *>(tree);
                 std::unique_ptr<QMimeData> data(tree->model()->mimeData({view->indexFromItem(source)}));
                 if (!data)
                     return false;
@@ -9024,7 +9024,7 @@ a
             demo->setExpanded(true);
             QTRY_VERIFY(demo->childCount() > 0);
             auto *database = demo->child(0);
-            auto *view = static_cast<navidog::ui::ObjectTree *>(tree);
+            auto *view = static_cast<quesail::ui::ObjectTree *>(tree);
             const QPersistentModelIndex databaseIndex(view->indexFromItem(database));
             QVERIFY(!drag(database, x, false));
             QVERIFY(drag(y, demo, false));
@@ -9073,7 +9073,7 @@ a
 
 
     void tableMenusRenameKeepDataContextAndRequireTypedDropConfirmation() {
-        QTemporaryDir directory;navidog::ConnectionProfile p;p.database=navidog::ensureDemoDatabase(directory.path());auto db=navidog::connectDatabase(p);db->execute("CREATE TABLE ui_actions(id INTEGER PRIMARY KEY,label TEXT)",{},navidog::cancellation());db->execute("INSERT INTO ui_actions VALUES(1,'owned')",{},navidog::cancellation());
+        QTemporaryDir directory;quesail::ConnectionProfile p;p.database=quesail::ensureDemoDatabase(directory.path());auto db=quesail::connectDatabase(p);db->execute("CREATE TABLE ui_actions(id INTEGER PRIMARY KEY,label TEXT)",{},quesail::cancellation());db->execute("INSERT INTO ui_actions VALUES(1,'owned')",{},quesail::cancellation());
         MainWindow window(directory.path());window.show();auto* tree=window.findChild<QTreeWidget*>("connectionTree");auto* root=tree->topLevelItem(0);root->setExpanded(true);QTRY_COMPARE_WITH_TIMEOUT(root->childCount(),1,3000);auto* database=root->child(0);database->setExpanded(true);QTRY_COMPARE_WITH_TIMEOUT(database->childCount(),5,3000);auto* folder=database->child(0);folder->setExpanded(true);QTRY_COMPARE_WITH_TIMEOUT(folder->childCount(),3,3000);auto* object=folder->child(2);QCOMPARE(object->text(0),QString("ui_actions"));tree->scrollToItem(object);QSignalSpy loaded(&window,&MainWindow::queryFinished);tree->itemDoubleClicked(object,0);QTRY_COMPARE_WITH_TIMEOUT(loaded.count(),1,3000);auto* tabs=window.findChild<QTabWidget*>("queryTabs");auto* data=dynamic_cast<DataPane*>(tabs->currentWidget());QVERIFY(data);QVERIFY(data->isLoaded());
         bool renamed=false;
         QTimer::singleShot(20,&window,[&]{auto* menu=qobject_cast<QMenu*>(QApplication::activePopupWidget());if(!menu)return;for(auto* a:menu->actions())if(a->text()=="重命名"){QTimer::singleShot(20,&window,[&]{auto* dialog=window.findChild<TableTaskDialog*>("tableTaskDialog");if(!dialog)return;dialog->findChild<QLineEdit*>("taskTargetName")->setText("ui_renamed");dialog->findChild<QDialogButtonBox*>()->button(QDialogButtonBox::Ok)->click();renamed=true;});a->trigger();break;}menu->close();});
@@ -9092,10 +9092,10 @@ a
         QCOMPARE(folder->data(0, Qt::AccessibleDescriptionRole).toString(), QString("2"));
         customers=group->child(0);QCOMPARE(customers->text(0),QString("customers"));group->setExpanded(true);tree->scrollToItem(customers);
         tree->itemDoubleClicked(customers,0);auto* tabs=window.findChild<QTabWidget*>("queryTabs");auto* data=dynamic_cast<DataPane*>(tabs->currentWidget());QVERIFY(data);QTRY_VERIFY_WITH_TIMEOUT(data->isLoaded(),3000);
-        auto *column = data->findChild<QComboBox *>("dataFilterColumn");auto *operation = data->findChild<QComboBox *>("dataFilterOperator");column->setCurrentIndex(column->findData(0));operation->setCurrentIndex(operation->findData(int(navidog::DataFilter::Equal)));data->findChild<QLineEdit *>("dataFilterValue")->setText("1");QTest::mouseClick(data->findChild<QToolButton *>("applyDataFilter"),Qt::LeftButton);QTRY_COMPARE_WITH_TIMEOUT(data->cachedRows().rows.size(),1,3000);
+        auto *column = data->findChild<QComboBox *>("dataFilterColumn");auto *operation = data->findChild<QComboBox *>("dataFilterOperator");column->setCurrentIndex(column->findData(0));operation->setCurrentIndex(operation->findData(int(quesail::DataFilter::Equal)));data->findChild<QLineEdit *>("dataFilterValue")->setText("1");QTest::mouseClick(data->findChild<QToolButton *>("applyDataFilter"),Qt::LeftButton);QTRY_COMPARE_WITH_TIMEOUT(data->cachedRows().rows.size(),1,3000);
         bool saved=false;QTimer::singleShot(20,&window,[&]{auto* menu=qobject_cast<QMenu*>(QApplication::activePopupWidget());if(!menu)return;for(auto* a:menu->actions())if(a->text()=="通过配置文件打开表"){for(auto* child:a->menu()->actions())if(child->text()=="保存当前筛选为配置"){QTimer::singleShot(20,&window,[]{if(auto* dialog=qobject_cast<QInputDialog*>(QApplication::activeModalWidget())){dialog->setTextValue("Only customer 1");dialog->accept();}});child->trigger();saved=true;break;}break;}menu->close();});QTest::mouseClick(tree->viewport(),Qt::RightButton,Qt::NoModifier,tree->visualItemRect(customers).center());QTRY_VERIFY(saved);
-        navidog::LocalStore settings(navidog::localStorePath(directory.path()));auto stored=settings.document("table-views");QVERIFY(stored);auto bytes=*stored;QVERIFY(bytes.contains("Owned group"));QVERIFY(bytes.contains("Only customer 1"));QVERIFY(!bytes.contains("password"));
-        bool opened=false;QTimer::singleShot(20,&window,[&]{auto* menu=qobject_cast<QMenu*>(QApplication::activePopupWidget());if(!menu)return;for(auto* a:menu->actions())if(a->text()=="通过配置文件打开表"){for(auto* child:a->menu()->actions())if(child->text()=="Only customer 1"){child->trigger();opened=true;break;}break;}menu->close();});QTest::mouseClick(tree->viewport(),Qt::RightButton,Qt::NoModifier,tree->visualItemRect(customers).center());QTRY_VERIFY(opened);auto* restored=dynamic_cast<DataPane*>(tabs->currentWidget());QVERIFY(restored!=data);QTRY_VERIFY_WITH_TIMEOUT(restored->isLoaded(),3000);QCOMPARE(restored->viewSettings()["filter"].toInt(), int(navidog::DataFilter::Equal));QCOMPARE(restored->cachedRows().rows.size(),1);
+        quesail::LocalStore settings(quesail::localStorePath(directory.path()));auto stored=settings.document("table-views");QVERIFY(stored);auto bytes=*stored;QVERIFY(bytes.contains("Owned group"));QVERIFY(bytes.contains("Only customer 1"));QVERIFY(!bytes.contains("password"));
+        bool opened=false;QTimer::singleShot(20,&window,[&]{auto* menu=qobject_cast<QMenu*>(QApplication::activePopupWidget());if(!menu)return;for(auto* a:menu->actions())if(a->text()=="通过配置文件打开表"){for(auto* child:a->menu()->actions())if(child->text()=="Only customer 1"){child->trigger();opened=true;break;}break;}menu->close();});QTest::mouseClick(tree->viewport(),Qt::RightButton,Qt::NoModifier,tree->visualItemRect(customers).center());QTRY_VERIFY(opened);auto* restored=dynamic_cast<DataPane*>(tabs->currentWidget());QVERIFY(restored!=data);QTRY_VERIFY_WITH_TIMEOUT(restored->isLoaded(),3000);QCOMPARE(restored->viewSettings()["filter"].toInt(), int(quesail::DataFilter::Equal));QCOMPARE(restored->cachedRows().rows.size(),1);
 
         bool deleted = false;
         QTimer::singleShot(20, &window, [&] {
@@ -9120,7 +9120,7 @@ a
         QCOMPARE(restored->cachedRows().rows.size(), 1);
     }
     void navigationMultiSelectStaysInsideOneDirectory() {
-        using namespace navidog;
+        using namespace quesail;
         QTemporaryDir directory;
         ConnectionProfile profile;
         profile.database=ensureDemoDatabase(directory.path());
@@ -9202,8 +9202,119 @@ a
         QVERIFY(draft.contains("choose_a") && draft.contains("choose_b"));
     }
 
+    void tableNavigationUsesFocusedPreviewAndStructure() {
+        using namespace quesail;
+        QTemporaryDir directory;
+        ConnectionProfile fixture;
+        fixture.database = ensureDemoDatabase(directory.path());
+        auto db = connectDatabase(fixture);
+        const auto cancel = cancellation();
+        QVERIFY(db->execute("CREATE TABLE preview_owned(id INTEGER PRIMARY KEY)", {}, cancel).error.isEmpty());
+        QVERIFY(db->execute("WITH RECURSIVE ids(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM ids WHERE n<103) "
+                            "INSERT INTO preview_owned SELECT n FROM ids", {}, cancel).error.isEmpty());
+        db.reset();
+
+        MainWindow window(directory.path());
+        window.resize(1100, 760);
+        window.show();
+        auto* tree = window.findChild<QTreeWidget*>("connectionTree");
+        auto* navigation = window.findChild<NavigationPane*>();
+        auto* tabs = window.findChild<QTabWidget*>("queryTabs");
+        QVERIFY(tree && navigation && tabs);
+        auto* query = qobject_cast<QueryPane*>(tabs->currentWidget());
+        QVERIFY(query && query->resultTabs->isTabVisible(query->resultTabs->indexOf(query->messages)));
+        auto* connection = navigation->connectionItem("harbor-demo");
+        QVERIFY(connection);
+        connection->setExpanded(true);
+        QTRY_COMPARE(connection->childCount(), 1);
+        auto* database = connection->child(0);
+        database->setExpanded(true);
+        const auto tablesFolder = [&] {
+            return navigation->findCatalogItem("harbor-demo", [](const CatalogNode& node) {
+                return node.kind == "tables";
+            });
+        };
+        QTRY_VERIFY(tablesFolder());
+        tablesFolder()->setExpanded(true);
+        const auto target = [&] {
+            return navigation->findCatalogItem("harbor-demo", [](const CatalogNode& node) {
+                return node.kind == "table" && node.object == "preview_owned";
+            });
+        };
+        QTRY_VERIFY(target());
+        const auto invokeMenu = [&](const QString& label) {
+            auto* table = target();
+            if (!table) return false;
+            tree->setCurrentItem(table);
+            bool invoked = false;
+            QTimer::singleShot(30, &window, [&] {
+                auto* menu = qobject_cast<QMenu*>(QApplication::activePopupWidget());
+                if (!menu) return;
+                for (auto* action : menu->actions())
+                    if (action->text() == label && action->isEnabled()) {
+                        invoked = true;
+                        action->trigger();
+                        break;
+                    }
+                menu->close();
+            });
+            tree->scrollToItem(table);
+            QMetaObject::invokeMethod(tree, "customContextMenuRequested", Qt::DirectConnection,
+                                      Q_ARG(QPoint, tree->visualItemRect(table).center()));
+            return invoked;
+        };
+        const auto visibleResultPages = [](const QueryPane& pane) {
+            int visible = 0;
+            for (int i = 0; i < pane.resultTabs->count(); ++i)
+                visible += pane.resultTabs->isTabVisible(i);
+            return visible;
+        };
+
+        QVERIFY(invokeMenu("打开表"));
+        auto* data = qobject_cast<DataPane*>(tabs->currentWidget());
+        QVERIFY(data);
+        QTRY_VERIFY(data->isLoaded());
+        QCOMPARE(data->tableNode().object, QString("preview_owned"));
+
+        QVERIFY(invokeMenu("打开表（快速）"));
+        auto* preview = qobject_cast<QueryPane*>(tabs->currentWidget());
+        QVERIFY(preview && preview->kind == WorkspaceTabKind::Preview);
+        QTRY_COMPARE(preview->model->rowCount(), 100);
+        QCOMPARE(visibleResultPages(*preview), 1);
+        QVERIFY(preview->resultTabs->tabBar()->isHidden());
+        QVERIFY(preview->editor->isReadOnly());
+        QVERIFY(preview->findChild<QWidget*>("queryViewToolbar")->isHidden());
+        QVERIFY(preview->findChild<QToolButton*>("queryResultFilter")->isVisible());
+        QVERIFY(preview->exportButton->isVisible());
+
+        QVERIFY(invokeMenu("查看定义 / 结构"));
+        auto* definition = qobject_cast<QueryPane*>(tabs->currentWidget());
+        QVERIFY(definition && definition->kind == WorkspaceTabKind::Definition);
+        const auto source = [&] {
+            return definition->resultTabs->currentWidget()->findChild<SqlReadOnlyView*>("returnedDefinitionSql");
+        };
+        QTRY_VERIFY(source());
+        QVERIFY(source()->toPlainText().contains("CREATE TABLE preview_owned"));
+        QCOMPARE(visibleResultPages(*definition), 1);
+        QVERIFY(definition->resultTabs->tabBar()->isHidden());
+        QVERIFY(definition->exportButton->isHidden());
+
+        QueryOutcome columns;
+        columns.result.columns = {"column_name", "data_type"};
+        columns.result.rows = {{"id", "INTEGER"}};
+        columns.results = {columns.result};
+        definition->applyOutcome(columns, "1 行", nullptr);
+        QCOMPARE(definition->resultTabs->currentWidget(), static_cast<QWidget *>(definition->table));
+        QCOMPARE(visibleResultPages(*definition), 1);
+        QueryOutcome failure;
+        failure.result.error = "目录权限不足";
+        definition->applyOutcome(failure, QueryPane::resultSummary(failure.result), nullptr);
+        QVERIFY(definition->summary->text().contains(failure.result.error));
+        QVERIFY(!definition->resultTabs->isTabVisible(definition->resultTabs->indexOf(definition->messages)));
+    }
+
     void navigationObjectPropertiesAndConfirmedDropUseTheSelectedView() {
-        using namespace navidog;
+        using namespace quesail;
         QTemporaryDir directory;
         auto token = cancellation();
         ConnectionProfile profile;
@@ -9282,7 +9393,7 @@ a
     }
 
     void queryParameterDialogValidatesExecutesAndCancels() {
-        using namespace navidog;
+        using namespace quesail;
         QTemporaryDir directory;
         MainWindow window(directory.path());
         window.show();
@@ -9335,7 +9446,7 @@ a
     }
 
     void taskCenterRestoresGenerationAndTracksExportFile() {
-        using namespace navidog;
+        using namespace quesail;
         QTemporaryDir directory;
         ConnectionProfile profile;
         profile.database = ensureDemoDatabase(directory.path());
@@ -9344,7 +9455,7 @@ a
         QVERIFY(db->execute("CREATE TABLE queued_generation(id INTEGER PRIMARY KEY, label TEXT)", {}, token).error.isEmpty());
         QMainWindow window;
         BackgroundTasks tasks(&window);
-        navidog::ui::TaskCenter center(tasks, *window.statusBar(), window);
+        quesail::ui::TaskCenter center(tasks, *window.statusBar(), window);
         window.show();
         QueryService service;
         const auto gate = cancellation();
@@ -9417,7 +9528,7 @@ a
     }
 
     void dataGenerationAndReportsHaveWorkingNativeControls() {
-        using namespace navidog;QTemporaryDir directory;ConnectionProfile p;p.database=ensureDemoDatabase(directory.path());auto db=connectDatabase(p);db->execute("CREATE TABLE ui_generated(id INTEGER PRIMARY KEY,title TEXT UNIQUE NOT NULL,n INTEGER NOT NULL)",{},cancellation());QueryService service;TableTask task;task.node.kind="table";task.node.schema="main";task.node.object="ui_generated";task.action=TableAction::GenerateData;task.maxRows=3;
+        using namespace quesail;QTemporaryDir directory;ConnectionProfile p;p.database=ensureDemoDatabase(directory.path());auto db=connectDatabase(p);db->execute("CREATE TABLE ui_generated(id INTEGER PRIMARY KEY,title TEXT UNIQUE NOT NULL,n INTEGER NOT NULL)",{},cancellation());QueryService service;TableTask task;task.node.kind="table";task.node.schema="main";task.node.object="ui_generated";task.action=TableAction::GenerateData;task.maxRows=3;
         TableTaskDialog dialog(p, task, service);
         dialog.show();
         auto* ok = dialog.findChild<QDialogButtonBox*>()->button(QDialogButtonBox::Ok);
@@ -9437,12 +9548,12 @@ a
         QTRY_VERIFY_WITH_TIMEOUT(dialog.succeeded(), 3000);
         QCOMPARE(db->execute("SELECT count(*) FROM ui_generated", {}, cancellation()).rows[0][0].toInt(), 3);
         dialog.reject();
-        task.action=TableAction::ReverseModel;auto model=runTableTask(p,task,cancellation());QVERIFY(model.applied);auto* report=new TableReportDialog(task,model);navidog::ui::applyTheme(report);report->show();auto* view=report->findChild<QGraphicsView*>("tableModelView");QVERIFY(view);QVERIFY(view->scene()->items().size()>=4);
-        if(!qEnvironmentVariableIsEmpty("NAVIDOG_TABLE_MODEL_SCREENSHOT"))QVERIFY(report->grab().save(qEnvironmentVariable("NAVIDOG_TABLE_MODEL_SCREENSHOT")));report->close();
-        task.action=TableAction::BuildBI;task.dimension="title";auto result=runTableTask(p,task,cancellation());QVERIFY(result.applied);auto* chart=new TableReportDialog(task,result);navidog::ui::applyTheme(chart);chart->show();QVERIFY(chart->findChild<QWidget*>("distributionChart"));if(!qEnvironmentVariableIsEmpty("NAVIDOG_TABLE_BI_SCREENSHOT"))QVERIFY(chart->grab().save(qEnvironmentVariable("NAVIDOG_TABLE_BI_SCREENSHOT")));chart->close();
+        task.action=TableAction::ReverseModel;auto model=runTableTask(p,task,cancellation());QVERIFY(model.applied);auto* report=new TableReportDialog(task,model);quesail::ui::applyTheme(report);report->show();auto* view=report->findChild<QGraphicsView*>("tableModelView");QVERIFY(view);QVERIFY(view->scene()->items().size()>=4);
+        if(!qEnvironmentVariableIsEmpty("QUESAIL_TABLE_MODEL_SCREENSHOT"))QVERIFY(report->grab().save(qEnvironmentVariable("QUESAIL_TABLE_MODEL_SCREENSHOT")));report->close();
+        task.action=TableAction::BuildBI;task.dimension="title";auto result=runTableTask(p,task,cancellation());QVERIFY(result.applied);auto* chart=new TableReportDialog(task,result);quesail::ui::applyTheme(chart);chart->show();QVERIFY(chart->findChild<QWidget*>("distributionChart"));if(!qEnvironmentVariableIsEmpty("QUESAIL_TABLE_BI_SCREENSHOT"))QVERIFY(chart->grab().save(qEnvironmentVariable("QUESAIL_TABLE_BI_SCREENSHOT")));chart->close();
     }
     void dataGenerationConfigurationsRoundTripWithoutWritingRows() {
-        using namespace navidog;
+        using namespace quesail;
         QTemporaryDir directory;
         QVERIFY(directory.isValid());
         ConnectionProfile profile;
@@ -9524,7 +9635,7 @@ a
             QFile exported(configPath);
             QVERIFY(exported.open(QIODevice::ReadOnly));
             const auto json = QJsonDocument::fromJson(exported.readAll()).object();
-            QCOMPARE(json.value("format").toString(), QString("navidog-data-generation"));
+            QCOMPARE(json.value("format").toString(), QString("quesail-data-generation"));
             QCOMPARE(json.value("seed").toString(), seed);
             QCOMPARE(json.value("rules").toObject(), expectedRules);
             QCOMPARE(json.size(), 6);
@@ -9555,25 +9666,25 @@ a
                 dialog->findChild<QLineEdit*>("namespaceName")->setText("Owned database");dialog->findChild<QLineEdit*>("namespaceFile")->setText(directory.filePath("created.db"));
                 auto* preview=dialog->findChild<QPlainTextEdit*>("namespaceSqlPreview");QVERIFY(preview->toPlainText().contains("created.db"));
                 QVERIFY(preview->isVisible());
-                if (!qEnvironmentVariableIsEmpty("NAVIDOG_NAMESPACE_SCREENSHOT"))
-                    QVERIFY(dialog->grab().save(qEnvironmentVariable("NAVIDOG_NAMESPACE_SCREENSHOT")));
+                if (!qEnvironmentVariableIsEmpty("QUESAIL_NAMESPACE_SCREENSHOT"))
+                    QVERIFY(dialog->grab().save(qEnvironmentVariable("QUESAIL_NAMESPACE_SCREENSHOT")));
                 auto* ok=dialog->findChild<QDialogButtonBox*>()->button(QDialogButtonBox::Ok);QVERIFY(ok->isEnabled());ok->click();created=true;
             });
             create->trigger();menu->close();
         });
         QTest::mouseClick(tree->viewport(),Qt::RightButton,Qt::NoModifier,tree->visualItemRect(root).center());QTRY_VERIFY(requested);QTRY_VERIFY(created);
-        navidog::ProfileStore store(directory.filePath("navidog.sqlite"));auto profiles=store.load();auto found=std::find_if(profiles.begin(),profiles.end(),[](const auto& p){return p.name=="Owned database";});QVERIFY(found!=profiles.end());QCOMPARE(found->database,directory.filePath("created.db"));auto db=navidog::connectDatabase(*found);QVERIFY(db->tables().isEmpty());QCOMPARE(tree->topLevelItemCount(),2);
-        navidog::QueryService service;navidog::ConnectionProfile p;NamespaceDialog failure(p,navidog::NamespaceKind::Database,service,&window);failure.findChild<QLineEdit*>("namespaceName")->setText("Existing");failure.findChild<QLineEdit*>("namespaceFile")->setText(found->database);failure.show();
-        QTimer dismiss;connect(&dismiss,&QTimer::timeout,&failure,[]{if(auto* box=qobject_cast<navidog::ui::MessageDialog*>(QApplication::activeModalWidget()))box->accept();});dismiss.start(20);
+        quesail::ProfileStore store(directory.filePath("quesail.sqlite"));auto profiles=store.load();auto found=std::find_if(profiles.begin(),profiles.end(),[](const auto& p){return p.name=="Owned database";});QVERIFY(found!=profiles.end());QCOMPARE(found->database,directory.filePath("created.db"));auto db=quesail::connectDatabase(*found);QVERIFY(db->tables().isEmpty());QCOMPARE(tree->topLevelItemCount(),2);
+        quesail::QueryService service;quesail::ConnectionProfile p;NamespaceDialog failure(p,quesail::NamespaceKind::Database,service,&window);failure.findChild<QLineEdit*>("namespaceName")->setText("Existing");failure.findChild<QLineEdit*>("namespaceFile")->setText(found->database);failure.show();
+        QTimer dismiss;connect(&dismiss,&QTimer::timeout,&failure,[]{if(auto* box=qobject_cast<quesail::ui::MessageDialog*>(QApplication::activeModalWidget()))box->accept();});dismiss.start(20);
         failure.accept();QTRY_VERIFY_WITH_TIMEOUT(!service.busy(),3000);QVERIFY(failure.isVisible());QCOMPARE(failure.findChild<QLineEdit*>("namespaceName")->text(),QString("Existing"));QVERIFY(failure.findChild<QLabel*>("namespaceMessage")->text().contains("已存在"));
     }
     void firebirdNamespaceDialogPreviewsTheServerPathAndCharset() {
-        navidog::QueryService service;
-        navidog::ConnectionProfile profile;
-        profile.driver = navidog::DatabaseKind::Firebird;
+        quesail::QueryService service;
+        quesail::ConnectionProfile profile;
+        profile.driver = quesail::DatabaseKind::Firebird;
         profile.name = "Firebird fixture";
         profile.database = "/var/lib/firebird/data/current.fdb";
-        NamespaceDialog dialog(profile,navidog::NamespaceKind::Database,service);
+        NamespaceDialog dialog(profile,quesail::NamespaceKind::Database,service);
         dialog.show();
         auto* name = dialog.findChild<QLineEdit*>("namespaceName");
         auto* charset = dialog.findChild<QComboBox*>("namespaceCharset");
@@ -9594,19 +9705,19 @@ a
     }
 
     void namespaceDialogFiltersMySqlOptionsAndPreviewsSqlBelowForm() {
-        const auto port = qEnvironmentVariableIntValue("NAVIDOG_TEST_MYSQL_UI_PORT");
+        const auto port = qEnvironmentVariableIntValue("QUESAIL_TEST_MYSQL_UI_PORT");
         if (port <= 0 || port > 65535)
-            QSKIP("Set NAVIDOG_TEST_MYSQL_UI_PORT to a disposable loopback MySQL instance");
-        navidog::ConnectionProfile profile;
+            QSKIP("Set QUESAIL_TEST_MYSQL_UI_PORT to a disposable loopback MySQL instance");
+        quesail::ConnectionProfile profile;
         profile.name = "本机 MySQL 测试";
-        profile.driver = navidog::DatabaseKind::MySQL;
+        profile.driver = quesail::DatabaseKind::MySQL;
         profile.host = "127.0.0.1";
         profile.port = port;
         profile.user = "root";
         profile.tls = false;
-        profile.credentialSource = navidog::CredentialSource::Passwordless;
-        navidog::QueryService service;
-        NamespaceDialog dialog(profile, navidog::NamespaceKind::Database, service);
+        profile.credentialSource = quesail::CredentialSource::Passwordless;
+        quesail::QueryService service;
+        NamespaceDialog dialog(profile, quesail::NamespaceKind::Database, service);
         auto* name = dialog.findChild<QLineEdit*>("namespaceName");
         auto* charset = dialog.findChild<QComboBox*>("namespaceCharset");
         auto* collation = dialog.findChild<QComboBox*>("namespaceCollation");
@@ -9639,8 +9750,8 @@ a
         QCOMPARE(preview->toPlainText(),
                  QString("CREATE DATABASE `workbench_dev` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;"));
         QVERIFY(create->isEnabled());
-        if (!qEnvironmentVariableIsEmpty("NAVIDOG_MYSQL_NAMESPACE_SCREENSHOT"))
-            QVERIFY(dialog.grab().save(qEnvironmentVariable("NAVIDOG_MYSQL_NAMESPACE_SCREENSHOT")));
+        if (!qEnvironmentVariableIsEmpty("QUESAIL_MYSQL_NAMESPACE_SCREENSHOT"))
+            QVERIFY(dialog.grab().save(qEnvironmentVariable("QUESAIL_MYSQL_NAMESPACE_SCREENSHOT")));
 
         charset->setEditText("LAT");
         QCOMPARE(collation->currentText(), QString("utf8mb4_unicode_ci"));
@@ -9659,14 +9770,14 @@ a
         QTemporaryDir directory;MainWindow window(directory.path());window.show();auto* tree=window.findChild<QTreeWidget*>("connectionTree");auto* root=tree->topLevelItem(0);
         auto inspect=[&](QTreeWidgetItem* item,const QStringList& expected,bool enabled){
             bool checked=false;tree->scrollToItem(item);
-            QTimer::singleShot(20,&window,[&]{auto* menu=qobject_cast<QMenu*>(QApplication::activePopupWidget());if(!menu)return;QStringList labels;for(auto* a:menu->actions())labels<< (a->isSeparator()?"---":a->text());const auto* create=menu->findChild<QAction*>("contextNewSchema");const auto* drop=menu->findChild<QAction*>("contextDropNamespace");const auto* cascade=menu->findChild<QAction*>("contextCascadeDrop");const auto screenshot=qEnvironmentVariable("NAVIDOG_MENU_SCREENSHOT");const bool captured=item!=root || screenshot.isEmpty() || menu->grab().save(screenshot);checked=true;menu->close();QCOMPARE(labels,expected);if(create)QCOMPARE(create->isEnabled(),enabled);if(drop)QCOMPARE(drop->isEnabled(),enabled);if(cascade)QCOMPARE(cascade->isEnabled(),enabled);QVERIFY(captured);});
+            QTimer::singleShot(20,&window,[&]{auto* menu=qobject_cast<QMenu*>(QApplication::activePopupWidget());if(!menu)return;QStringList labels;for(auto* a:menu->actions())labels<< (a->isSeparator()?"---":a->text());const auto* create=menu->findChild<QAction*>("contextNewSchema");const auto* drop=menu->findChild<QAction*>("contextDropNamespace");const auto* cascade=menu->findChild<QAction*>("contextCascadeDrop");const auto screenshot=qEnvironmentVariable("QUESAIL_MENU_SCREENSHOT");const bool captured=item!=root || screenshot.isEmpty() || menu->grab().save(screenshot);checked=true;menu->close();QCOMPARE(labels,expected);if(create)QCOMPARE(create->isEnabled(),enabled);if(drop)QCOMPARE(drop->isEnabled(),enabled);if(cascade)QCOMPARE(cascade->isEnabled(),enabled);QVERIFY(captured);});
             tree->setCurrentItem(item);QTest::keyClick(tree,Qt::Key_F10,Qt::ShiftModifier);QVERIFY(checked);
         };
         inspect(root,{"打开连接","---","编辑连接","新建连接","删除连接","复制连接","重命名","导出连接","---","新建数据库","新建查询","执行 SQL 文件","用户与权限","在连接中查找","---","管理组","---","刷新"},true);
         // Catalog fixtures only; never connect these profiles to any server.
-        navidog::ProfileStore store(directory.filePath("navidog.sqlite"));auto profiles=store.load();navidog::ConnectionProfile pg;pg.id="pg-menu-fixture";pg.name="PG fixture";pg.driver=navidog::DatabaseKind::PostgreSQL;pg.database="owned";pg.readOnly=true;profiles<<pg;store.save(profiles);
+        quesail::ProfileStore store(directory.filePath("quesail.sqlite"));auto profiles=store.load();quesail::ConnectionProfile pg;pg.id="pg-menu-fixture";pg.name="PG fixture";pg.driver=quesail::DatabaseKind::PostgreSQL;pg.database="owned";pg.readOnly=true;profiles<<pg;store.save(profiles);
         MainWindow pgWindow(directory.path());pgWindow.show();tree=pgWindow.findChild<QTreeWidget*>("connectionTree");auto* parent=tree->topLevelItem(1);
-        navidog::CatalogNode node;node.kind="database";node.name=node.database="owned";auto* database=new QTreeWidgetItem(parent,{node.name});database->setData(0,Qt::UserRole,pg.id);database->setData(0,Qt::UserRole+2,QVariant::fromValue(node));
+        quesail::CatalogNode node;node.kind="database";node.name=node.database="owned";auto* database=new QTreeWidgetItem(parent,{node.name});database->setData(0,Qt::UserRole,pg.id);database->setData(0,Qt::UserRole+2,QVariant::fromValue(node));
         // Mark the parent loaded before expanding to avoid fixture network access.
         parent->setData(0,Qt::UserRole+3,true);parent->setExpanded(true);
         inspect(database,{"打开数据库","---","编辑数据库","新建数据库","新建 Schema","级联删除数据库","属性","---","新建查询","---","命令列","执行 SQL 文件","转储 SQL 文件","数据库字典","逆向到 ER 图","在数据库中查找","---","清空所有表数据","删除所有表","---","刷新","复制名称"},false);
@@ -9713,21 +9824,21 @@ a
     }
     void databaseSearchControlsFollowConnectionKind() {
         QTemporaryDir directory;
-        navidog::ConnectionProfile demo;
+        quesail::ConnectionProfile demo;
         demo.id = "harbor-demo";
-        demo.name = "Navidog 示例库";
-        demo.database = navidog::ensureDemoDatabase(directory.path());
-        demo.driver = navidog::DatabaseKind::SQLite;
-        QVector<navidog::ConnectionProfile> profiles{demo};
-        for (auto kind : {navidog::DatabaseKind::MySQL, navidog::DatabaseKind::PostgreSQL,
-                          navidog::DatabaseKind::Oracle, navidog::DatabaseKind::Redis, navidog::DatabaseKind::MongoDb}) {
-            navidog::ConnectionProfile fixture;
-            fixture.id = fixture.name = navidog::databaseKindKey(kind);
+        demo.name = "Quesail 示例库";
+        demo.database = quesail::ensureDemoDatabase(directory.path());
+        demo.driver = quesail::DatabaseKind::SQLite;
+        QVector<quesail::ConnectionProfile> profiles{demo};
+        for (auto kind : {quesail::DatabaseKind::MySQL, quesail::DatabaseKind::PostgreSQL,
+                          quesail::DatabaseKind::Oracle, quesail::DatabaseKind::Redis, quesail::DatabaseKind::MongoDb}) {
+            quesail::ConnectionProfile fixture;
+            fixture.id = fixture.name = quesail::databaseKindKey(kind);
             fixture.driver = kind;
             fixture.database = "owned";
             profiles << fixture;
         }
-        navidog::ProfileStore(navidog::localStorePath(directory.path())).save(profiles);
+        quesail::ProfileStore(quesail::localStorePath(directory.path())).save(profiles);
         MainWindow window(directory.path());
         window.show();
         auto* navigation = window.findChild<NavigationPane*>("navigationPane");
@@ -9753,15 +9864,15 @@ a
             QVERIFY2(index >= 0, qPrintable(id));
             searchConnection->setCurrentIndex(index);
         };
-        selectConnection(navidog::databaseKindKey(navidog::DatabaseKind::MySQL));
+        selectConnection(quesail::databaseKindKey(quesail::DatabaseKind::MySQL));
         QVERIFY(databaseControl->isVisible() && schemaControl->isHidden());
         QVERIFY(kindChooser->findChild<QCheckBox*>("databaseSearchKinds_event"));
-        selectConnection(navidog::databaseKindKey(navidog::DatabaseKind::PostgreSQL));
+        selectConnection(quesail::databaseKindKey(quesail::DatabaseKind::PostgreSQL));
         QVERIFY(databaseControl->isVisible() && schemaControl->isVisible());
-        selectConnection(navidog::databaseKindKey(navidog::DatabaseKind::Oracle));
+        selectConnection(quesail::databaseKindKey(quesail::DatabaseKind::Oracle));
         QVERIFY(databaseControl->isHidden() && schemaControl->isVisible());
         QVERIFY(kindChooser->findChild<QCheckBox*>("databaseSearchKinds_package"));
-        selectConnection(navidog::databaseKindKey(navidog::DatabaseKind::Redis));
+        selectConnection(quesail::databaseKindKey(quesail::DatabaseKind::Redis));
         QVERIFY(databaseControl->isVisible() && schemaControl->isHidden());
         QVERIFY(!scope->findChild<QCheckBox*>("databaseSearchScope_definitions"));
         QVERIFY(!scope->findChild<QCheckBox*>("databaseSearchScope_comments"));
@@ -9774,7 +9885,7 @@ a
         QVERIFY(namespaceHint->text().isEmpty());
         QCOMPARE(namespaceHint->height(), hintHeight);
         QVERIFY(kindChooser->findChild<QCheckBox*>("databaseSearchKinds_redisKey"));
-        selectConnection(navidog::databaseKindKey(navidog::DatabaseKind::MongoDb));
+        selectConnection(quesail::databaseKindKey(quesail::DatabaseKind::MongoDb));
         QVERIFY(!scope->findChild<QCheckBox*>("databaseSearchScope_definitions"));
         selectConnection(demo.id);
         QVERIFY(databaseControl->isHidden() && schemaControl->isHidden());
@@ -9818,26 +9929,26 @@ a
     }
 
     void restoredDatabaseSearchReloadsNamespacesAndLayout() {
-        const int port = qEnvironmentVariableIntValue("NAVIDOG_TEST_SEARCH_POSTGRES_PORT");
-        if (port <= 0) QSKIP("Requires a temporary PostgreSQL cluster with database navidog_search_restore.");
+        const int port = qEnvironmentVariableIntValue("QUESAIL_TEST_SEARCH_POSTGRES_PORT");
+        if (port <= 0) QSKIP("Requires a temporary PostgreSQL cluster with database quesail_search_restore.");
         QTemporaryDir directory;
         QVERIFY(directory.isValid());
-        const auto path = navidog::localStorePath(directory.path());
-        navidog::ConnectionProfile profile;
+        const auto path = quesail::localStorePath(directory.path());
+        quesail::ConnectionProfile profile;
         profile.id = "owned-search-postgres";
         profile.name = "Search restore fixture";
-        profile.driver = navidog::DatabaseKind::PostgreSQL;
+        profile.driver = quesail::DatabaseKind::PostgreSQL;
         profile.host = "127.0.0.1";
         profile.port = port;
         profile.user = "postgres";
         profile.database = "postgres";
         profile.tls = false;
-        profile.credentialSource = navidog::CredentialSource::Passwordless;
-        navidog::ProfileStore(path).save({profile});
+        profile.credentialSource = quesail::CredentialSource::Passwordless;
+        quesail::ProfileStore(path).save({profile});
         const QJsonObject pane{{"kind", "databaseSearch"}, {"profileId", profile.id},
-            {"database", "navidog_search_restore"}, {"schema", "public"},
+            {"database", "quesail_search_restore"}, {"schema", "public"},
             {"criteriaWidth", 410}, {"criteriaCollapsed", true}};
-        navidog::LocalStore(path).putDocument("workspace-session",
+        quesail::LocalStore(path).putDocument("workspace-session",
             QJsonDocument(QJsonObject{{"active", 0}, {"queries", QJsonArray{pane}}}).toJson());
 
         MainWindow restored(directory.path());
@@ -9860,10 +9971,10 @@ a
         QVERIFY(tree);
         for (int row = 0; row < tree->topLevelItemCount(); ++row)
             QVERIFY(!tree->topLevelItem(row)->isExpanded());
-        QTRY_VERIFY2_WITH_TIMEOUT(database->findText("navidog_search_restore") >= 0,
+        QTRY_VERIFY2_WITH_TIMEOUT(database->findText("quesail_search_restore") >= 0,
                                  qPrintable(status->text() + " " + status->toolTip()), 8000);
         QTRY_VERIFY_WITH_TIMEOUT(schema->findText("owned_live_schema") >= 0, 8000);
-        QCOMPARE(database->currentText(), QString("navidog_search_restore"));
+        QCOMPARE(database->currentText(), QString("quesail_search_restore"));
         QCOMPARE(schema->currentText(), QString("public"));
         toggle->click();
         QTRY_COMPARE(split->sizes().front(), 410);
@@ -9889,17 +10000,17 @@ a
         QCOMPARE(schema->lineEdit()->selectedText(), QString("ubl"));
 
         auto fixture = profile;
-        fixture.database = "navidog_search_restore";
+        fixture.database = "quesail_search_restore";
         const auto newSchema = QString("refresh_%1").arg(QUuid::createUuid().toString(QUuid::Id128));
-        auto db = navidog::connectDatabase(fixture);
-        const auto created = db->execute("CREATE SCHEMA " + newSchema, {}, navidog::cancellation());
+        auto db = quesail::connectDatabase(fixture);
+        const auto created = db->execute("CREATE SCHEMA " + newSchema, {}, quesail::cancellation());
         QVERIFY2(created.error.isEmpty(), qPrintable(created.error));
         refresh->click();
         QTRY_VERIFY(refresh->isEnabled());
         QVERIFY(schema->findText(newSchema) >= 0);
         QCOMPARE(databaseReset.count(), 0);
         QCOMPARE(schemaReset.count(), 1);
-        QCOMPARE(database->currentText(), QString("navidog_search_restore"));
+        QCOMPARE(database->currentText(), QString("quesail_search_restore"));
         QCOMPARE(schema->currentText(), QString("public"));
         QCOMPARE(schema->lineEdit()->selectedText(), QString("ubl"));
         QCOMPARE(conditions->geometry(), conditionsGeometry);
@@ -9908,7 +10019,7 @@ a
 
         const auto table = newSchema + ".owned_fields";
         const auto exec = [&](const QString& sql) {
-            return db->execute(sql, {}, navidog::cancellation()).error;
+            return db->execute(sql, {}, quesail::cancellation()).error;
         };
         QCOMPARE(exec("CREATE TABLE " + table + " (sample_field integer)"), QString{});
         QCOMPARE(exec("COMMENT ON COLUMN " + table + ".sample_field IS 'column_comment_marker'"), QString{});
@@ -9952,13 +10063,13 @@ a
         QTemporaryDir directory;
         ApplicationSettings settings;
         settings.databaseConsole = {15, 17, 2, 2, 50};
-        saveApplicationSettings(navidog::localStorePath(directory.path()), settings);
-        navidog::ConnectionProfile fixture;
-        fixture.driver = navidog::DatabaseKind::SQLite;
-        fixture.database = navidog::ensureDemoDatabase(directory.path());
-        auto db = navidog::connectDatabase(fixture);
+        saveApplicationSettings(quesail::localStorePath(directory.path()), settings);
+        quesail::ConnectionProfile fixture;
+        fixture.driver = quesail::DatabaseKind::SQLite;
+        fixture.database = quesail::ensureDemoDatabase(directory.path());
+        auto db = quesail::connectDatabase(fixture);
         const auto view = db->execute("CREATE VIEW console_order_view AS SELECT customer_id FROM orders",
-                                      {}, navidog::cancellation());
+                                      {}, quesail::cancellation());
         QVERIFY2(view.error.isEmpty(), qPrintable(view.error));
         db.reset();
         MainWindow window(directory.path());
@@ -9982,10 +10093,10 @@ a
         QTRY_VERIFY(window.findChild<QPlainTextEdit *>("databaseConsoleInput"));
         auto *command = window.findChild<SqlEditor *>("databaseConsoleInput");
         QVERIFY(command);
-        auto* service = window.findChild<navidog::QueryService*>();
+        auto* service = window.findChild<quesail::QueryService*>();
         QVERIFY(service);
-        const auto profile = navidog::ProfileStore(navidog::localStorePath(directory.path())).load().front();
-        navidog::CatalogNode connectionNode;
+        const auto profile = quesail::ProfileStore(quesail::localStorePath(directory.path())).load().front();
+        quesail::CatalogNode connectionNode;
         connectionNode.kind = "connection";
         if (!service->isConnected(profile.id))
             QVERIFY(service->catalog(profile, connectionNode, "owned-console-metadata"));
@@ -10072,7 +10183,7 @@ a
         bool errorDialogShown = false;
         QTimer dismissErrorDialog;
         connect(&dismissErrorDialog, &QTimer::timeout, &window, [&] {
-            if (auto* dialog = qobject_cast<navidog::ui::MessageDialog*>(QApplication::activeModalWidget())) {
+            if (auto* dialog = qobject_cast<quesail::ui::MessageDialog*>(QApplication::activeModalWidget())) {
                 errorDialogShown = true;
                 dialog->reject();
             }
@@ -10142,7 +10253,7 @@ a
         QCOMPARE(output->font().pointSize(), 20);
         QCOMPARE(output->document()->blockCount(), 5);
         QVERIFY(!output->toPlainText().contains("session_marker"));
-        const auto consoleScreenshot = qEnvironmentVariable("NAVIDOG_CONSOLE_SCREENSHOT");
+        const auto consoleScreenshot = qEnvironmentVariable("QUESAIL_CONSOLE_SCREENSHOT");
         if (!consoleScreenshot.isEmpty())
             QVERIFY(window.findChild<QWidget *>("databaseConsole")->grab().save(consoleScreenshot));
         window.findChild<QToolButton *>("clearDatabaseConsoleOutput")->click();
@@ -10153,12 +10264,12 @@ a
 
     void databaseMenuRunsSearchAndDictionary() {
         QTemporaryDir directory;
-        navidog::ConnectionProfile demo;
-        demo.driver = navidog::DatabaseKind::SQLite;
-        demo.database = navidog::ensureDemoDatabase(directory.path());
-        const auto seeded = navidog::connectDatabase(demo)->executeDefinition(
+        quesail::ConnectionProfile demo;
+        demo.driver = quesail::DatabaseKind::SQLite;
+        demo.database = quesail::ensureDemoDatabase(directory.path());
+        const auto seeded = quesail::connectDatabase(demo)->executeDefinition(
             "CREATE TRIGGER fixture_script AFTER INSERT ON orders BEGIN SELECT NEW.customer_id; END",
-            {}, navidog::cancellation());
+            {}, quesail::cancellation());
         QVERIFY2(seeded.error.isEmpty(), qPrintable(seeded.error));
         MainWindow window(directory.path());
         window.show();
@@ -10337,7 +10448,7 @@ a
         QTRY_VERIFY(resultMenu.contains("打开表"));
         QVERIFY(resultMenu.contains("修改表") && resultMenu.contains("删除表"));
         QCOMPARE(QApplication::clipboard()->text(), hitIndex.data().toString().section('.', -1));
-        const auto searchScreenshot=qEnvironmentVariable("NAVIDOG_SEARCH_SCREENSHOT");
+        const auto searchScreenshot=qEnvironmentVariable("QUESAIL_SEARCH_SCREENSHOT");
         if(!searchScreenshot.isEmpty())QVERIFY(window.grab().save(searchScreenshot));
 
         QVERIFY(invoke("contextDatabaseDictionary"));
@@ -10401,7 +10512,7 @@ a
         selectConfigurationFile(presetAction("dictionarySaveConfiguration","另存为配置文件"));
         QFile configFile(configPath);
         QVERIFY(configFile.open(QIODevice::ReadOnly));
-        QCOMPARE(QJsonDocument::fromJson(configFile.readAll()).object()["format"].toString(),QString("navidog-dictionary"));
+        QCOMPARE(QJsonDocument::fromJson(configFile.readAll()).object()["format"].toString(),QString("quesail-dictionary"));
         configFile.close();
         selectConfigurationFile(presetAction("dictionaryLoadConfiguration","从配置文件加载"));
         QTRY_VERIFY(dictionaryDialog->findChild<QTreeWidget *>("dictionaryScopeTree")->isVisible());
@@ -10449,13 +10560,13 @@ a
         dictionaryDialog->close();
 
         {
-            using namespace navidog;
+            using namespace quesail;
             ConnectionProfile mysql;
             mysql.driver = DatabaseKind::MySQL;
             CatalogNode fixture;
             fixture.kind = "database";
             fixture.name = fixture.database = "workbench_dev";
-            navidog::ui::ObjectDetailsDialog properties(mysql, fixture, &window);
+            quesail::ui::ObjectDetailsDialog properties(mysql, fixture, &window);
             CatalogObjectDetails details;
             details.properties = {{"名称", fixture.name}, {"对象类型", "数据库"}, {"连接", "本地开发"},
                                   {"数据库", fixture.name}, {"Schema", fixture.name}, {"SCHEMA_NAME", fixture.name},
@@ -10467,7 +10578,7 @@ a
             QCOMPARE(grid->model()->rowCount(), 4);
             QCOMPARE(grid->model()->index(2, 0).data().toString(), QString("默认字符集"));
             QCOMPARE(grid->model()->index(3, 1).data().toString(), QString("utf8mb4_unicode_ci"));
-            if (const auto screenshots = qEnvironmentVariable("NAVIDOG_DATABASE_DIALOG_PREVIEW_DIR"); !screenshots.isEmpty()) {
+            if (const auto screenshots = qEnvironmentVariable("QUESAIL_DATABASE_DIALOG_PREVIEW_DIR"); !screenshots.isEmpty()) {
                 properties.show();
                 QApplication::processEvents();
                 QVERIFY(properties.grab().save(QDir(screenshots).filePath("database-properties.png")));
@@ -10500,20 +10611,20 @@ a
         QVERIFY(!save->isEnabled());
         QVERIFY(preview->toPlainText().isEmpty());
         version->setValue(17);
-        if (const auto screenshots = qEnvironmentVariable("NAVIDOG_DATABASE_DIALOG_PREVIEW_DIR"); !screenshots.isEmpty()) {
+        if (const auto screenshots = qEnvironmentVariable("QUESAIL_DATABASE_DIALOG_PREVIEW_DIR"); !screenshots.isEmpty()) {
             QApplication::processEvents();
             QVERIFY(edit->grab().save(QDir(screenshots).filePath("edit-database.png")));
         }
         save->click();
         QTRY_VERIFY(!window.findChild<QDialog *>("databasePropertiesEditor"));
-        navidog::ConnectionProfile sqlite;
+        quesail::ConnectionProfile sqlite;
         sqlite.database = directory.filePath("harbor-demo.db");
-        auto db = navidog::connectDatabase(sqlite);
-        QCOMPARE(db->execute("PRAGMA user_version", {}, navidog::cancellation()).rows.value(0).value(0).toInt(), 17);
+        auto db = quesail::connectDatabase(sqlite);
+        QCOMPARE(db->execute("PRAGMA user_version", {}, quesail::cancellation()).rows.value(0).value(0).toInt(), 17);
     }
 
     void dictionaryCombinesScopesInSelectedOrder() {
-        using namespace navidog;
+        using namespace quesail;
         QTemporaryDir dir;
         QVERIFY(dir.isValid());
         QVector<ConnectionProfile> profiles;
@@ -10557,10 +10668,10 @@ a
     }
 
     void databaseMenuRunsAndDumpsSqlFiles() {
-        using namespace navidog;
+        using namespace quesail;
         QTemporaryDir directory;
         QVERIFY(directory.isValid());
-        navidog::ConnectionProfile profile;
+        quesail::ConnectionProfile profile;
         profile.id = "owned-sql-files";
         profile.name = "SQL file fixture";
         profile.database = directory.filePath("fixture.sqlite");
@@ -10575,7 +10686,7 @@ a
         auto mysql = targetProfile(DatabaseKind::MySQL, "sql-file-mysql");
         auto postgres = targetProfile(DatabaseKind::PostgreSQL, "sql-file-postgres");
         auto oracle = targetProfile(DatabaseKind::Oracle, "sql-file-oracle");
-        navidog::ProfileStore(navidog::localStorePath(directory.path())).save({profile, mysql, postgres, oracle});
+        quesail::ProfileStore(quesail::localStorePath(directory.path())).save({profile, mysql, postgres, oracle});
         const auto script = directory.filePath("setup.sql");
         { QFile file(script); QVERIFY(file.open(QIODevice::WriteOnly));
           QVERIFY(file.write("CREATE TABLE menu_fixture (value TEXT);\n"
@@ -10607,7 +10718,7 @@ a
                     name->setText(selectedPath);
                     QMetaObject::invokeMethod(picker, "accept", Qt::DirectConnection);
                 }
-            } else if (auto *question = qobject_cast<navidog::ui::MessageDialog *>(modal)) {
+            } else if (auto *question = qobject_cast<quesail::ui::MessageDialog *>(modal)) {
                 if (confirmScript && question->button(QMessageBox::Yes)) {
                     confirmScript = false;
                     question->button(QMessageBox::Yes)->click();
@@ -10669,8 +10780,8 @@ a
         QCOMPARE(files->count(), 1);
         QVERIFY(start->isEnabled());
         respond.start(25);
-        if (!qEnvironmentVariableIsEmpty("NAVIDOG_SQL_FILE_SCREENSHOT"))
-            QVERIFY(runner->grab().save(qEnvironmentVariable("NAVIDOG_SQL_FILE_SCREENSHOT")));
+        if (!qEnvironmentVariableIsEmpty("QUESAIL_SQL_FILE_SCREENSHOT"))
+            QVERIFY(runner->grab().save(qEnvironmentVariable("QUESAIL_SQL_FILE_SCREENSHOT")));
         start->click();
         QVERIFY(!confirmScript);
         const auto taskId = tasks->history().value(0).id;
@@ -10695,11 +10806,11 @@ a
         QTRY_COMPARE(tasks->info(taskId)->state, TaskState::Succeeded);
         QVERIFY(!progress->isVisible());
         QVERIFY(restoreTask->isEnabled());
-        if (!qEnvironmentVariableIsEmpty("NAVIDOG_SQL_TASK_CENTER_SCREENSHOT"))
-            QVERIFY(taskList->window()->grab().save(qEnvironmentVariable("NAVIDOG_SQL_TASK_CENTER_SCREENSHOT")));
+        if (!qEnvironmentVariableIsEmpty("QUESAIL_SQL_TASK_CENTER_SCREENSHOT"))
+            QVERIFY(taskList->window()->grab().save(qEnvironmentVariable("QUESAIL_SQL_TASK_CENTER_SCREENSHOT")));
         taskList->window()->hide();
-        auto db = navidog::connectDatabase(profile);
-        const auto rows = db->execute("SELECT value FROM menu_fixture", {}, navidog::cancellation()).rows;
+        auto db = quesail::connectDatabase(profile);
+        const auto rows = db->execute("SELECT value FROM menu_fixture", {}, quesail::cancellation()).rows;
         QCOMPARE(rows.value(0).value(0).toString(), QString("owned-marker"));
 
         files->item(0)->setSelected(true);
@@ -10745,14 +10856,14 @@ a
             restore.start(client, {"-batch", "-bail", "-init", QProcess::nullDevice(), restored.database});
             QVERIFY(restore.waitForFinished(5000));
             QCOMPARE(restore.exitCode(), 0);
-            const auto restoredRows = navidog::connectDatabase(restored)->execute(
-                "SELECT value FROM menu_fixture", {}, navidog::cancellation()).rows;
+            const auto restoredRows = quesail::connectDatabase(restored)->execute(
+                "SELECT value FROM menu_fixture", {}, quesail::cancellation()).rows;
             QCOMPARE(restoredRows.size(), withData ? 1 : 0);
         }
     }
 
     void namespacePickersFollowSystemObjectVisibility() {
-        using namespace navidog;
+        using namespace quesail;
         QTemporaryDir directory;
         QVERIFY(directory.isValid());
         ConnectionProfile profile;
@@ -10829,7 +10940,7 @@ a
     }
 
     void connectionManagementRowsStayAtBottomAfterCatalogRefresh() {
-        using namespace navidog;
+        using namespace quesail;
         QTemporaryDir directory;
         QVERIFY(directory.isValid());
         ConnectionProfile profile;
@@ -10891,7 +11002,7 @@ a
         MainWindow window(directory.path());
         window.show();
         auto* tree=window.findChild<QTreeWidget*>("connectionTree");
-        auto* service=window.findChild<navidog::QueryService*>();
+        auto* service=window.findChild<quesail::QueryService*>();
         auto* navigation=window.findChild<NavigationPane*>("navigationPane");
         QVERIFY(tree && service && navigation);
         auto* root=tree->topLevelItem(0);
@@ -10904,23 +11015,23 @@ a
         folder->setExpanded(true);
         QTRY_VERIFY(folder->childCount()>0);
         auto* table=folder->child(folder->childCount()-1);
-        QCOMPARE(table->data(0,Qt::UserRole+2).value<navidog::CatalogNode>().kind,QString("table"));
+        QCOMPARE(table->data(0,Qt::UserRole+2).value<quesail::CatalogNode>().kind,QString("table"));
         QCOMPARE(table->text(0), QString("orders"));
         const auto request=folder->data(0,Qt::UserRole+4).toString();
         QVERIFY(!request.isEmpty());
         const QPersistentModelIndex selected=tree->indexFromItem(table);
         tree->scrollToItem(table);
         {
-            navidog::ConnectionProfile fixture;
+            quesail::ConnectionProfile fixture;
             fixture.database = directory.filePath("harbor-demo.db");
-            auto db = navidog::connectDatabase(fixture);
-            const auto dropped = db->execute("DROP TABLE orders", {}, navidog::cancellation());
+            auto db = quesail::connectDatabase(fixture);
+            const auto dropped = db->execute("DROP TABLE orders", {}, quesail::cancellation());
             QVERIFY2(dropped.error.isEmpty(), qPrintable(dropped.error));
         }
         bool menuPreservedNode=false;
         QPointer<QMenu> openMenu;
-        connect(service, &navidog::QueryService::catalogCompleted, &window,
-                [&](const QString &id, const navidog::CatalogResult &result) {
+        connect(service, &quesail::QueryService::catalogCompleted, &window,
+                [&](const QString &id, const quesail::CatalogResult &result) {
             if (id != request || !openMenu)
                 return;
             menuPreservedNode = result.error.isEmpty() && selected.isValid();
@@ -10999,7 +11110,7 @@ a
         auto* table=restored.findChild<QTableView*>("resultTable");QCOMPARE(table->model()->rowCount(),0);
     }
     void freshTableAndSourceDraftsHaveNoChanges() {
-        using namespace navidog;
+        using namespace quesail;
         QTemporaryDir directory;
         MainWindow window(directory.path());
         window.show();
@@ -11071,7 +11182,7 @@ a
     }
 
     void tableDesignerPrimaryKeyOrderIsIndependentOfColumnOrder() {
-        using namespace navidog;
+        using namespace quesail;
         TableColumnModel model(DatabaseKind::SQLite);
         model.resetColumns({{.name="a", .type="INTEGER"},
                             {.name="b", .type="INTEGER"},
@@ -11094,7 +11205,7 @@ a
         QVERIFY(createTableSql(profile, draft).contains("PRIMARY KEY (\"c\", \"b\")"));
     }
     void damengQueryAndTableDesignerUseSchema() {
-        using namespace navidog;
+        using namespace quesail;
         QTemporaryDir directory;
         ConnectionProfile profile;
         profile.id = "owned-dameng";
@@ -11150,10 +11261,10 @@ a
         QVERIFY(trigger && trigger->toPlainText().contains("CREATE OR REPLACE TRIGGER"));
     }
     void tableDesignerOptionsShowIconsAndDistinguishWarningsFromStatus() {
-        navidog::ConnectionProfile profile;
+        quesail::ConnectionProfile profile;
         profile.name = "本机 MySQL 测试";
-        profile.driver = navidog::DatabaseKind::MySQL;
-        navidog::CatalogNode node;
+        profile.driver = quesail::DatabaseKind::MySQL;
+        quesail::CatalogNode node;
         node.database = "workbench_dev";
         TablePane pane(profile, node, false);
         pane.resize(1000, 540);
@@ -11167,9 +11278,9 @@ a
         auto* charset = pane.findChild<QLineEdit*>("tableOption_charset");
         QVERIFY(engine && charset && engine->isVisible() && charset->isVisible());
         QVERIFY(engine->isReadOnly() && charset->isReadOnly());
-        auto* enginePicker=dynamic_cast<navidog::ui::ContextSelect*>(pane.findChild<QComboBox*>("tablePicker_engine"));
+        auto* enginePicker=dynamic_cast<quesail::ui::ContextSelect*>(pane.findChild<QComboBox*>("tablePicker_engine"));
         QVERIFY(enginePicker && enginePicker->opening);
-        pane.setReferenceLoader([](QObject*, const navidog::CatalogNode& node, TablePane::ReferenceChoices complete) {
+        pane.setReferenceLoader([](QObject*, const quesail::CatalogNode& node, TablePane::ReferenceChoices complete) {
             if (node.kind=="tableChoice_engine") complete({"InnoDB", "MEMORY"}, {});
         });
         enginePicker->opening();
@@ -11180,8 +11291,8 @@ a
         QCOMPARE(pane.message->text(), QString("请填写表名"));
         QCOMPARE(pane.message->property("level").toString(), QString("error"));
         QVERIFY(pane.findChild<QLabel*>("tableDesignFeedbackIcon")->isVisible());
-        if (!qEnvironmentVariableIsEmpty("NAVIDOG_TABLE_OPTIONS_SCREENSHOT"))
-            QVERIFY(pane.grab().save(qEnvironmentVariable("NAVIDOG_TABLE_OPTIONS_SCREENSHOT")));
+        if (!qEnvironmentVariableIsEmpty("QUESAIL_TABLE_OPTIONS_SCREENSHOT"))
+            QVERIFY(pane.grab().save(qEnvironmentVariable("QUESAIL_TABLE_OPTIONS_SCREENSHOT")));
 
         pane.name->setText("owned_table");
         engine->setText("InnoDB");
@@ -11195,7 +11306,7 @@ a
         QCOMPARE(pane.message->text(), QString("正在保存表结构…"));
         QCOMPARE(pane.message->property("level").toString(), QString("info"));
         pane.setDesignInProgress(false);
-        navidog::TableDesignResult result;
+        quesail::TableDesignResult result;
         result.error = "服务器拒绝了本次操作。";
         pane.applyDesignResult(result, true);
         QCOMPARE(pane.message->text(), result.error);
@@ -11213,12 +11324,12 @@ a
             pane->name->setText("ui_designed_table");QVERIFY(pane->sql->toPlainText().contains("CREATE TABLE"));QVERIFY(pane->save->isEnabled());
             QSignalSpy done(&window,&MainWindow::queryFinished);QTest::mouseClick(pane->save,Qt::LeftButton);QTRY_COMPARE_WITH_TIMEOUT(done.count(),1,3000);
             QVERIFY(pane->originalDefinition().exists);QCOMPARE(pane->originalDefinition().columns.size(),1);QVERIFY(!pane->dirty());
-            pane->model->addColumn(navidog::DatabaseKind::SQLite);pane->model->setData(pane->model->index(1,0),"note",Qt::EditRole);pane->model->setData(pane->model->index(1,1),"TEXT",Qt::EditRole);
+            pane->model->addColumn(quesail::DatabaseKind::SQLite);pane->model->setData(pane->model->index(1,0),"note",Qt::EditRole);pane->model->setData(pane->model->index(1,1),"TEXT",Qt::EditRole);
             QVERIFY(pane->sql->toPlainText().contains("ADD"));QTRY_VERIFY(pane->save->isEnabled());QTest::mouseClick(pane->save,Qt::LeftButton);QTRY_COMPARE_WITH_TIMEOUT(done.count(),2,3000);QCOMPARE(pane->originalDefinition().columns.size(),2);
-            navidog::ProfileStore store(directory.filePath("navidog.sqlite"));auto profile=store.load().first();auto db=navidog::connectDatabase(profile);auto result=db->execute("SELECT * FROM ui_designed_table",{},navidog::cancellation());QCOMPARE(result.columns,QStringList({"id","note"}));
+            quesail::ProfileStore store(directory.filePath("quesail.sqlite"));auto profile=store.load().first();auto db=quesail::connectDatabase(profile);auto result=db->execute("SELECT * FROM ui_designed_table",{},quesail::cancellation());QCOMPARE(result.columns,QStringList({"id","note"}));
             tabs->setCurrentIndex(0);auto* queryTools=tabs->currentWidget()->findChild<QWidget*>("queryToolbar");QVERIFY(queryTools->isVisible());QVERIFY(!pane->save->isVisible());tabs->setCurrentWidget(pane);
-            if(!qEnvironmentVariableIsEmpty("NAVIDOG_TABLE_SCREENSHOT"))QVERIFY(window.grab().save(qEnvironmentVariable("NAVIDOG_TABLE_SCREENSHOT")));
-            pane->model->addColumn(navidog::DatabaseKind::SQLite);pane->model->setData(pane->model->index(2,0),"pending_draft",Qt::EditRole);QVERIFY(pane->dirty());QVERIFY(window.close());
+            if(!qEnvironmentVariableIsEmpty("QUESAIL_TABLE_SCREENSHOT"))QVERIFY(window.grab().save(qEnvironmentVariable("QUESAIL_TABLE_SCREENSHOT")));
+            pane->model->addColumn(quesail::DatabaseKind::SQLite);pane->model->setData(pane->model->index(2,0),"pending_draft",Qt::EditRole);QVERIFY(pane->dirty());QVERIFY(window.close());
         }
         MainWindow restored(directory.path());QVERIFY(restored.restoredSession());auto* tabs=restored.findChild<QTabWidget*>("queryTabs");auto* pane=dynamic_cast<TablePane*>(tabs->currentWidget());QVERIFY(pane);QCOMPARE(pane->model->rowCount(),3);QCOMPARE(pane->originalDefinition().columns.size(),2);QVERIFY(pane->dirty());
     }
@@ -11256,11 +11367,11 @@ a
         QVERIFY(design);
         QTRY_VERIFY_WITH_TIMEOUT(design->isLoaded(), 3000);
         QVERIFY(data->matchesTable(design->profileId, design->tableNode()));
-        design->model->addColumn(navidog::DatabaseKind::SQLite);
+        design->model->addColumn(quesail::DatabaseKind::SQLite);
         const auto column = design->model->rowCount() - 1;
         QVERIFY(design->model->setData(design->model->index(column, 0), "design_owned_note", Qt::EditRole));
         QVERIFY(design->model->setData(design->model->index(column, 1), "TEXT", Qt::EditRole));
-        auto *service = window.findChild<navidog::QueryService *>();
+        auto *service = window.findChild<quesail::QueryService *>();
         QVERIFY(service);
         QTRY_VERIFY_WITH_TIMEOUT(!service->busy(), 3000);
         QVERIFY(design->canSave());
@@ -11270,7 +11381,7 @@ a
         QTimer closePrompt;
         closePrompt.setInterval(10);
         connect(&closePrompt, &QTimer::timeout, &window, [&] {
-            if (auto *box = qobject_cast<navidog::ui::MessageDialog *>(QApplication::activeModalWidget())) {
+            if (auto *box = qobject_cast<quesail::ui::MessageDialog *>(QApplication::activeModalWidget())) {
                 prompt = box->text();
                 box->accept();
             }
@@ -11293,7 +11404,7 @@ a
         QVERIFY(data->findChild<QLabel *>("dataSummary")->text().contains("表结构已更新"));
     }
     void tableDesignerChildPagesSaveAndRestoreObjectDrafts() {
-        using namespace navidog;QTemporaryDir dir;auto file=ensureDemoDatabase(dir.path());ConnectionProfile profile;profile.database=file;auto db=connectDatabase(profile);auto token=cancellation();db->execute("CREATE TABLE ui_children(id INTEGER PRIMARY KEY,note TEXT)",{},token);db->execute("CREATE TABLE ui_child_audit(note TEXT)",{},token);
+        using namespace quesail;QTemporaryDir dir;auto file=ensureDemoDatabase(dir.path());ConnectionProfile profile;profile.database=file;auto db=connectDatabase(profile);auto token=cancellation();db->execute("CREATE TABLE ui_children(id INTEGER PRIMARY KEY,note TEXT)",{},token);db->execute("CREATE TABLE ui_child_audit(note TEXT)",{},token);
         {
             MainWindow window(dir.path());window.show();auto* tree=window.findChild<QTreeWidget*>("connectionTree");auto* root=tree->topLevelItem(0);root->setExpanded(true);QTRY_COMPARE_WITH_TIMEOUT(root->childCount(),1,3000);auto* database=root->child(0);database->setExpanded(true);QTRY_COMPARE_WITH_TIMEOUT(database->childCount(),5,3000);auto* folder=database->child(0);folder->setExpanded(true);QTRY_VERIFY_WITH_TIMEOUT(folder->childCount()>=4,3000);QTreeWidgetItem* table=nullptr;for(int i=0;i<folder->childCount();++i)if(folder->child(i)->text(0)=="ui_children")table=folder->child(i);QVERIFY(table);tree->setCurrentItem(table);window.findChild<QAction*>("menuAlterTable")->trigger();auto* tabs=window.findChild<QTabWidget*>("queryTabs");auto* pane=dynamic_cast<TablePane*>(tabs->currentWidget());QVERIFY(pane);QTRY_VERIFY_WITH_TIMEOUT(pane->isLoaded(),3000);QVERIFY(!pane->dirty());QSignalSpy done(&window,&MainWindow::queryFinished);
             auto* context = pane->findChild<QLabel*>("tableDesignContext");
@@ -11397,12 +11508,12 @@ a
         MainWindow restored(dir.path());auto* pane=dynamic_cast<TablePane*>(restored.findChild<QTabWidget*>("queryTabs")->currentWidget());QVERIFY(pane);QVERIFY(pane->dirty());QCOMPARE(pane->originalDefinition().objects.size(),3);QCOMPARE(pane->definition().objects.size(),2);QCOMPARE(db->execute("SELECT count(*) FROM pragma_index_list('ui_children')",{},token).rows[0][0].toInt(),1);
     }
     void legacyDockerProfilesBecomeManualWithoutDockerCalls() {
-        QTemporaryDir dir;navidog::ConnectionProfile profile;profile.id="old-docker";profile.name="Stopped Docker";profile.driver=navidog::DatabaseKind::MySQL;profile.database="owned";profile.credentialSource=navidog::CredentialSource::LocalDocker;profile.credentialContainer="does-not-exist";profile.credentialVariable="PASSWORD";
-        navidog::ProfileStore store(dir.filePath("navidog.sqlite"));store.save({profile});MainWindow window(dir.path());auto saved=store.load();auto it=std::find_if(saved.begin(),saved.end(),[](auto p){return p.id=="old-docker";});QVERIFY(it!=saved.end());QCOMPARE(it->credentialSource,navidog::CredentialSource::Prompt);QVERIFY(it->credentialContainer.isEmpty());
+        QTemporaryDir dir;quesail::ConnectionProfile profile;profile.id="old-docker";profile.name="Stopped Docker";profile.driver=quesail::DatabaseKind::MySQL;profile.database="owned";profile.credentialSource=quesail::CredentialSource::LocalDocker;profile.credentialContainer="does-not-exist";profile.credentialVariable="PASSWORD";
+        quesail::ProfileStore store(dir.filePath("quesail.sqlite"));store.save({profile});MainWindow window(dir.path());auto saved=store.load();auto it=std::find_if(saved.begin(),saved.end(),[](auto p){return p.id=="old-docker";});QVERIFY(it!=saved.end());QCOMPARE(it->credentialSource,quesail::CredentialSource::Prompt);QVERIFY(it->credentialContainer.isEmpty());
         for(auto* label:window.findChildren<QLabel*>())QVERIFY(!label->text().contains("密码仅在本次会话"));
     }
     void nativeFileDataPaneOffersTablePropertiesAndCsvTools() {
-        using namespace navidog;
+        using namespace quesail;
         QueryService service;
         const auto resolver = [] { return std::optional<ConnectionProfile>{}; };
         for (const auto driver : {DatabaseKind::DuckDb, DatabaseKind::Firebird}) {
@@ -11430,7 +11541,7 @@ a
     }
 
     void cqlDataPaneShowsWriteControlsOnlyForWritableTables() {
-        using namespace navidog;
+        using namespace quesail;
         QueryService service;
         ConnectionProfile profile;
         profile.driver = DatabaseKind::ScyllaDb;
@@ -11474,7 +11585,7 @@ a
     }
 
     void cqlGridAllowsOneDraftAndKeepsExistingPrimaryKeysFixed() {
-        using namespace navidog;
+        using namespace quesail;
         DataPageResult page;
         page.canInsertSingleRow = page.canModifyCqlRow = true;
         TableColumn key;
@@ -11516,7 +11627,7 @@ a
     }
 
     void cqlGridGroupsOnlyDeletesFromTheSamePartition() {
-        using namespace navidog;
+        using namespace quesail;
         DataPageResult page;
         page.canInsertSingleRow = page.canModifyCqlRow = true;
         TableColumn tenant, region, item, label;
@@ -11549,7 +11660,7 @@ a
     }
 
     void dataGridCommitsPagesFiltersAndKeepsFailedDrafts() {
-        QTemporaryDir directory;navidog::ConnectionProfile profile;profile.database=navidog::ensureDemoDatabase(directory.path());auto db=navidog::connectDatabase(profile);auto token=navidog::cancellation();
+        QTemporaryDir directory;quesail::ConnectionProfile profile;profile.database=quesail::ensureDemoDatabase(directory.path());auto db=quesail::connectDatabase(profile);auto token=quesail::cancellation();
         db->execute("CREATE TABLE ui_data(id INTEGER PRIMARY KEY,label TEXT UNIQUE NOT NULL DEFAULT 'todo',note TEXT,payload BLOB)",{},token);
         db->execute("WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x<125) INSERT INTO ui_data SELECT x,'row-'||x,'note',X'00FF' FROM n",{},token);
         {
@@ -11570,41 +11681,41 @@ a
             QVERIFY(model->editable);QCOMPARE(model->rowCount(),100);QVERIFY(next->isEnabled());QVERIFY(model->headerData(0,Qt::Horizontal,Qt::DisplayRole).toString().contains("INTEGER"));
             auto index=model->index(0,1);grid->setCurrentIndex(index);grid->edit(index);auto* cellEditor=grid->findChild<QLineEdit*>();QVERIFY(cellEditor);cellEditor->selectAll();QTest::keyClicks(cellEditor,"edited-from-ui");QTest::keyClick(cellEditor,Qt::Key_Return);QTRY_COMPARE(model->rows[0].values[1].toString(),QString("edited-from-ui"));
             model->setData(model->index(0,2),QVariant{});QVERIFY(pane->dirty());QVERIFY(!next->isEnabled());QVERIFY(commit->isEnabled());
-            grid->setCurrentIndex(model->index(1,0));QTest::mouseClick(button("deleteDataRow"),Qt::LeftButton);QCOMPARE(model->rows[1].state,navidog::DataRowState::Deleted);
+            grid->setCurrentIndex(model->index(1,0));QTest::mouseClick(button("deleteDataRow"),Qt::LeftButton);QCOMPARE(model->rows[1].state,quesail::DataRowState::Deleted);
             QTest::mouseClick(button("insertDataRow"),Qt::LeftButton);QCOMPARE(model->rowCount(),101);model->setData(model->index(100,1),"inserted-from-ui");model->setData(model->index(100,2),QString(""));
-            if(!qEnvironmentVariableIsEmpty("NAVIDOG_DATA_SCREENSHOT"))QVERIFY(window.grab().save(qEnvironmentVariable("NAVIDOG_DATA_SCREENSHOT")));
+            if(!qEnvironmentVariableIsEmpty("QUESAIL_DATA_SCREENSHOT"))QVERIFY(window.grab().save(qEnvironmentVariable("QUESAIL_DATA_SCREENSHOT")));
             QTest::mouseClick(commit,Qt::LeftButton);QTRY_COMPARE_WITH_TIMEOUT(done.count(),2,3000);QVERIFY(!pane->dirty());
             auto actual=db->execute("SELECT label,note FROM ui_data WHERE id=1",{},token);QCOMPARE(actual.rows[0][0].toString(),QString("edited-from-ui"));QVERIFY(!actual.rows[0][1].isValid());actual=db->execute("SELECT count(*) FROM ui_data",{},token);QCOMPARE(actual.rows[0][0].toInt(),125);
-            auto *service = window.findChild<navidog::QueryService *>();
+            auto *service = window.findChild<quesail::QueryService *>();
             QVERIFY(service);
             bool keyset = false;
-            connect(service, &navidog::QueryService::dataPageCompleted, &window,
-                    [&keyset](const QString &, const navidog::DataPageResult &result) {
+            connect(service, &quesail::QueryService::dataPageCompleted, &window,
+                    [&keyset](const QString &, const quesail::DataPageResult &result) {
                         keyset = result.keyset;
                     });
             QTest::mouseClick(next,Qt::LeftButton);QTRY_COMPARE_WITH_TIMEOUT(done.count(),3,3000);QVERIFY(keyset);QCOMPARE(model->rowCount(),25);QCOMPARE(model->rows[0].values[0].toInt(),102);
             QTest::mouseClick(button("previousDataPage"),Qt::LeftButton);QTRY_COMPARE_WITH_TIMEOUT(done.count(),4,3000);QCOMPARE(model->rows[0].values[0].toInt(),1);
-            filterColumn->setCurrentIndex(filterColumn->findData(1));filterOp->setCurrentIndex(filterOp->findData(int(navidog::DataFilter::Contains)));pane->findChild<QLineEdit *>("dataFilterValue")->setText("edited");QTest::mouseClick(button("applyDataFilter"),Qt::LeftButton);QTRY_COMPARE_WITH_TIMEOUT(done.count(),5,3000);QCOMPARE(model->rowCount(),1);
-            filterOp->setCurrentIndex(filterOp->findData(int(navidog::DataFilter::None)));sortColumn->setCurrentIndex(sortColumn->findData(0));direction->setCurrentIndex(1);QTest::mouseClick(button("applyDataFilter"),Qt::LeftButton);QTRY_COMPARE_WITH_TIMEOUT(done.count(),6,3000);QCOMPARE(model->rows[0].values[0].toInt(),126);
+            filterColumn->setCurrentIndex(filterColumn->findData(1));filterOp->setCurrentIndex(filterOp->findData(int(quesail::DataFilter::Contains)));pane->findChild<QLineEdit *>("dataFilterValue")->setText("edited");QTest::mouseClick(button("applyDataFilter"),Qt::LeftButton);QTRY_COMPARE_WITH_TIMEOUT(done.count(),5,3000);QCOMPARE(model->rowCount(),1);
+            filterOp->setCurrentIndex(filterOp->findData(int(quesail::DataFilter::None)));sortColumn->setCurrentIndex(sortColumn->findData(0));direction->setCurrentIndex(1);QTest::mouseClick(button("applyDataFilter"),Qt::LeftButton);QTRY_COMPARE_WITH_TIMEOUT(done.count(),6,3000);QCOMPARE(model->rows[0].values[0].toInt(),126);
             model->addRow();model->setData(model->index(100,1),"inserted-from-ui");QTest::mouseClick(commit,Qt::LeftButton);QTRY_COMPARE_WITH_TIMEOUT(done.count(),7,3000);auto* error=window.findChild<QDialog*>("databaseErrorDialog");QVERIFY(error);QVERIFY(error->findChild<QPlainTextEdit*>("databaseErrorDetails")->toPlainText().contains("回滚"));QVERIFY(pane->dirty());error->accept();model->discard();QVERIFY(window.close());
         }
         MainWindow restored(directory.path());auto* tabs=restored.findChild<QTabWidget*>("queryTabs");auto* pane=dynamic_cast<DataPane*>(tabs->currentWidget());QVERIFY(pane);QVERIFY(!pane->isLoaded());QVERIFY(!pane->dirty());QVERIFY(pane->viewSettings()["descending"].toBool());
     }
     void dataPanesIgnoreClosedReadAndRouteNextResultToItsOwner() {
         QTemporaryDir directory;
-        navidog::ConnectionProfile profile;
+        quesail::ConnectionProfile profile;
         profile.id = "data-pane-owned";
-        profile.database = navidog::ensureDemoDatabase(directory.path());
-        navidog::CatalogNode customers;
+        profile.database = quesail::ensureDemoDatabase(directory.path());
+        quesail::CatalogNode customers;
         customers.kind = "table";
         customers.object = customers.name = "customers";
         auto orders = customers;
         orders.object = orders.name = "orders";
-        navidog::QueryService service;
+        quesail::QueryService service;
         const auto resolve = [&profile] { return std::optional{profile}; };
         DataPane first(profile, customers, service, resolve);
         DataPane second(profile, orders, service, resolve);
-        QSignalSpy completed(&service, &navidog::QueryService::dataPageCompleted);
+        QSignalSpy completed(&service, &quesail::QueryService::dataPageCompleted);
         QSignalSpy firstFinished(&first, &DataPane::operationFinished);
         QSignalSpy secondFinished(&second, &DataPane::operationFinished);
 
@@ -11626,19 +11737,19 @@ a
 
     void dataPaneEditsAndRestoresAdvancedCriteria() {
         QTemporaryDir directory;
-        navidog::ConnectionProfile profile;
+        quesail::ConnectionProfile profile;
         profile.id = "criteria-owned";
-        profile.database = navidog::ensureDemoDatabase(directory.path());
-        auto db = navidog::connectDatabase(profile);
-        const auto token = navidog::cancellation();
+        profile.database = quesail::ensureDemoDatabase(directory.path());
+        auto db = quesail::connectDatabase(profile);
+        const auto token = quesail::cancellation();
         QVERIFY(db->execute("CREATE TABLE owned_criteria(id INTEGER PRIMARY KEY, label TEXT, priority INTEGER)", {}, token).error.isEmpty());
         QVERIFY(db->execute("INSERT INTO owned_criteria VALUES "
             "(1,'alpha',1),(2,'beta',2),(3,'alpha',2),(4,'alpha',2)", {}, token).error.isEmpty());
-        navidog::CatalogNode node;
+        quesail::CatalogNode node;
         node.kind = "table";
         node.name = node.object = "owned_criteria";
         node.schema = "main";
-        navidog::QueryService service;
+        quesail::QueryService service;
         const auto resolver = [&profile] { return std::optional{profile}; };
         DataPane pane(profile, node, service, resolver);
         pane.resize(960, 580);
@@ -11666,7 +11777,7 @@ a
             conditions[0]->findChild<QLineEdit*>("dataCriteriaValue")->setText("alpha");
             field(conditions[1], "id");
             auto* op = conditions[1]->findChild<QComboBox*>("dataCriteriaOperation");
-            op->setCurrentIndex(op->findData(int(navidog::DataFilter::AtLeast)));
+            op->setCurrentIndex(op->findData(int(quesail::DataFilter::AtLeast)));
             conditions[1]->findChild<QLineEdit*>("dataCriteriaValue")->setText("3");
             add("addDataOrdering");
             add("addDataOrdering");
@@ -11727,10 +11838,10 @@ a
 
     void queryResultOpensFreshScopedTableDataWithItsFilter() {
         QTemporaryDir directory;
-        navidog::ConnectionProfile fixture;
-        fixture.database = navidog::ensureDemoDatabase(directory.path());
-        auto database = navidog::connectDatabase(fixture);
-        const auto cancel = navidog::cancellation();
+        quesail::ConnectionProfile fixture;
+        fixture.database = quesail::ensureDemoDatabase(directory.path());
+        auto database = quesail::connectDatabase(fixture);
+        const auto cancel = quesail::cancellation();
         QVERIFY(database->execute("CREATE TABLE orders_preview(id INTEGER)", {}, cancel).error.isEmpty());
         QVERIFY(database->execute("INSERT INTO orders_preview VALUES (1), (2)", {}, cancel).error.isEmpty());
         database.reset();
@@ -11738,13 +11849,13 @@ a
         window.resize(1100, 760);
         window.show();
         auto* tabs = window.findChild<QTabWidget*>("queryTabs");
-        auto* service = window.findChild<navidog::QueryService*>();
+        auto* service = window.findChild<quesail::QueryService*>();
         QVERIFY(tabs && service);
         auto* pane = qobject_cast<QueryPane*>(tabs->currentWidget());
         QVERIFY(pane);
         auto* source = pane->findChild<QToolButton*>("queryEditSourceTable");
         QVERIFY(source && source->isHidden());
-        QSignalSpy finished(service, &navidog::QueryService::completed);
+        QSignalSpy finished(service, &quesail::QueryService::completed);
         const auto run = [&](const QString& sql) {
             pane->editor->setPlainText(sql);
             pane->run->click();
@@ -11778,7 +11889,7 @@ a
         QVERIFY(source->isHidden());
         QTimer confirmTemporaryTable;
         connect(&confirmTemporaryTable, &QTimer::timeout, &window, [&] {
-            auto* dialog = window.findChild<navidog::ui::MessageDialog*>("confirmQuerySafety");
+            auto* dialog = window.findChild<quesail::ui::MessageDialog*>("confirmQuerySafety");
             if (dialog && dialog->isVisible()) {
                 confirmTemporaryTable.stop();
                 dialog->findChild<QPushButton*>("executeRiskySql")->click();
@@ -11839,7 +11950,7 @@ a
         auto* grid = details->findChild<QTableView*>("objectPropertiesGrid");
         QTRY_VERIFY(grid->model()->rowCount() > 2);
         details->close();
-        auto* service = window.findChild<navidog::QueryService*>();
+        auto* service = window.findChild<quesail::QueryService*>();
         QTRY_VERIFY(!service->busy());
 
         auto* tools = pane->findChild<QToolButton*>("dataTableTools");
@@ -11868,24 +11979,24 @@ a
 
     void tableDataBulkDeleteAndAutomaticRefreshKeepDraftsSafe() {
         QTemporaryDir directory;
-        navidog::ConnectionProfile profile;
+        quesail::ConnectionProfile profile;
         profile.id = "owned-grid";
-        profile.database = navidog::ensureDemoDatabase(directory.path());
-        auto db = navidog::connectDatabase(profile);
-        const auto token = navidog::cancellation();
+        profile.database = quesail::ensureDemoDatabase(directory.path());
+        auto db = quesail::connectDatabase(profile);
+        const auto token = quesail::cancellation();
         QVERIFY(db->execute("CREATE TABLE owned_grid(id INTEGER PRIMARY KEY, note TEXT)", {}, token).error.isEmpty());
         QVERIFY(db->execute("INSERT INTO owned_grid VALUES (1, 'a'), (2, 'b'), (3, 'c')", {}, token).error.isEmpty());
-        navidog::CatalogNode object;
+        quesail::CatalogNode object;
         object.kind = "table";
         object.name = object.object = "owned_grid";
-        navidog::QueryService service;
+        quesail::QueryService service;
         int credentialRequests = 0;
         DataPane pane(profile, object, service, [&] {
             ++credentialRequests;
             return std::optional{profile};
         });
         pane.show();
-        QSignalSpy loaded(&service, &navidog::QueryService::dataPageCompleted);
+        QSignalSpy loaded(&service, &quesail::QueryService::dataPageCompleted);
         pane.requestRefresh();
         QTRY_VERIFY_WITH_TIMEOUT(pane.isLoaded(), 3000);
         auto* grid = pane.findChild<QTableView*>("dataGrid");
@@ -11909,9 +12020,9 @@ a
         grid->selectionModel()->select(model->index(3, 0), QItemSelectionModel::Select);
         remove->click();
         QCOMPARE(model->rowCount(), 3);
-        QCOMPARE(model->rows[0].state, navidog::DataRowState::Deleted);
-        QCOMPARE(model->rows[1].state, navidog::DataRowState::Clean);
-        QCOMPARE(model->rows[2].state, navidog::DataRowState::Deleted);
+        QCOMPARE(model->rows[0].state, quesail::DataRowState::Deleted);
+        QCOMPARE(model->rows[1].state, quesail::DataRowState::Clean);
+        QCOMPARE(model->rows[2].state, quesail::DataRowState::Deleted);
         QCOMPARE(db->execute("SELECT count(*) FROM owned_grid", {}, token).rows[0][0].toInt(), 3);
 
         QVERIFY(db->execute("INSERT INTO owned_grid VALUES(4, 'new')", {}, token).error.isEmpty());
@@ -11926,9 +12037,9 @@ a
         QVERIFY(!timer->isActive());
     }
     void initialDatabaseListUsesCurrentDraftAndLeavesItEditable() {
-        using namespace navidog;
+        using namespace quesail;
         bool configured = false;
-        const auto port = qEnvironmentVariableIntValue("NAVIDOG_TEST_OCEANBASE_MYSQL_PORT", &configured);
+        const auto port = qEnvironmentVariableIntValue("QUESAIL_TEST_OCEANBASE_MYSQL_PORT", &configured);
         if (!configured) QSKIP("Requires a disposable OceanBase CE fixture");
         ConnectionProfile profile;
         profile.driver = DatabaseKind::OceanBase;
@@ -11966,13 +12077,13 @@ a
     }
 
     void connectionDraftCanBeTestedWithoutOpeningOrSavingIt() {
-        QTemporaryDir dir;navidog::ConnectionProfile profile;profile.id="test-only";profile.name="Test draft";profile.database=navidog::ensureDemoDatabase(dir.path());
-        navidog::QueryService service;
+        QTemporaryDir dir;quesail::ConnectionProfile profile;profile.id="test-only";profile.name="Test draft";profile.database=quesail::ensureDemoDatabase(dir.path());
+        quesail::QueryService service;
         bool injectLongError = false;
         const auto longError = QString("Connection refused\n") +
             QString("Driver diagnostic detail ").repeated(90) + "last diagnostic";
-        connect(&service, &navidog::QueryService::connectionTestCompleted, &service,
-                [&](const QString& id, navidog::QueryOutcome outcome) {
+        connect(&service, &quesail::QueryService::connectionTestCompleted, &service,
+                [&](const QString& id, quesail::QueryOutcome outcome) {
             if (!injectLongError) return;
             injectLongError = false;
             outcome.result.error = longError;
@@ -12005,7 +12116,7 @@ a
         QCOMPARE(tabs->geometry(), initialTabs);
         QCOMPARE(test->geometry(), initialButtons);
         QCOMPARE(status->geometry(), initialStatus);
-        const auto preview = qEnvironmentVariable("NAVIDOG_CONNECTION_FORM_PREVIEW_DIR");
+        const auto preview = qEnvironmentVariable("QUESAIL_CONNECTION_FORM_PREVIEW_DIR");
         if (!preview.isEmpty())
             QVERIFY(dialog.grab().save(QDir(preview).filePath("connection-status.png")));
 
@@ -12020,12 +12131,12 @@ a
         save->click();QCOMPARE(dialog.result(),int(QDialog::Accepted));QVERIFY(dialog.profile().database.isEmpty());
     }
     void connectionSettingsRoundTripAndTunnelExclusion(){
-        using namespace navidog;ConnectionProfile p;p.driver=DatabaseKind::PostgreSQL;p.name="Owned PG";p.database="postgres";p.host="db.example";p.advanced.readTimeout=0;p.advanced.connectTimeout=12;p.notes="连接备注";p.ssl.serverName="tls.example";QueryService service;ConnectionDialog dialog(p,true,{},service);dialog.show();auto* tabs=dialog.findChild<QTabWidget*>("connectionSettingsTabs");QStringList labels;for(int i=0;i<tabs->count();++i)labels<<tabs->tabText(i);QCOMPARE(labels,QStringList({"常规","高级","SSL","SSH","HTTP","备注"}));auto actual=dialog.profile();QCOMPARE(actual.notes,p.notes);QCOMPARE(actual.advanced,p.advanced);QCOMPARE(actual.ssl,p.ssl);
+        using namespace quesail;ConnectionProfile p;p.driver=DatabaseKind::PostgreSQL;p.name="Owned PG";p.database="postgres";p.host="db.example";p.advanced.readTimeout=0;p.advanced.connectTimeout=12;p.notes="连接备注";p.ssl.serverName="tls.example";QueryService service;ConnectionDialog dialog(p,true,{},service);dialog.show();auto* tabs=dialog.findChild<QTabWidget*>("connectionSettingsTabs");QStringList labels;for(int i=0;i<tabs->count();++i)labels<<tabs->tabText(i);QCOMPARE(labels,QStringList({"常规","高级","SSL","SSH","HTTP","备注"}));auto actual=dialog.profile();QCOMPARE(actual.notes,p.notes);QCOMPARE(actual.advanced,p.advanced);QCOMPARE(actual.ssl,p.ssl);
         auto* ssh=dialog.findChild<QCheckBox*>("connection_useSsh");auto* http=dialog.findChild<QCheckBox*>("connection_useHttp");ssh->setChecked(true);QVERIFY(!http->isEnabled());ssh->setChecked(false);http->setChecked(true);QVERIFY(!ssh->isEnabled());QVERIFY(dialog.profile().http.enabled);QCOMPARE(service.sessionCount(),0);
         ConnectionProfile oracle;oracle.driver=DatabaseKind::Oracle;oracle.oracle.addressKind=OracleAddressKind::TNS;oracle.database="owned_tns";oracle.oracle.role=OracleRole::SysDBA;ConnectionDialog oracleDialog(oracle,true,{},service);QVERIFY(!oracleDialog.findChild<QLineEdit*>("connectionHost")->isEnabled());QCOMPARE(oracleDialog.profile().oracle.addressKind,OracleAddressKind::TNS);QCOMPARE(oracleDialog.profile().oracle.role,OracleRole::SysDBA);
     }
     void oceanBaseTenantModeCanBeSelectedAndEdited() {
-        using namespace navidog;
+        using namespace quesail;
         using K=DatabaseKind;
         QueryService service;
         ConnectionProfile initial;
@@ -12043,13 +12154,13 @@ a
         QVERIFY(hint->toolTip().contains("Oracle"));
         const auto* badge = dialog.findChild<QLabel*>("connectionBadge");
         QVERIFY(badge);
-        const auto original = navidog::ui::databaseIcon(K::OceanBase).pixmap(QSize(31, 31)).toImage();
+        const auto original = quesail::ui::databaseIcon(K::OceanBase).pixmap(QSize(31, 31)).toImage();
 #if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
         QCOMPARE(badge->pixmap().toImage(), original);
 #else
         QCOMPARE(badge->pixmap(Qt::ReturnByValue).toImage(), original);
 #endif
-        const auto preview = qEnvironmentVariable("NAVIDOG_CONNECTION_FORM_PREVIEW_DIR");
+        const auto preview = qEnvironmentVariable("QUESAIL_CONNECTION_FORM_PREVIEW_DIR");
         if (!preview.isEmpty()) {
             QCoreApplication::processEvents();
             QVERIFY(dialog.grab().save(QDir(preview).filePath("connection-oceanbase.png")));
@@ -12086,10 +12197,10 @@ a
         QCOMPARE(service.sessionCount(),0);
     }
     void damengConnectionKeepsSslAndSshOptions() {
-        navidog::ConnectionProfile profile;
-        profile.driver = navidog::DatabaseKind::Dameng;
+        quesail::ConnectionProfile profile;
+        profile.driver = quesail::DatabaseKind::Dameng;
         profile.tls = false;
-        navidog::QueryService service;
+        quesail::QueryService service;
         ConnectionDialog dialog(profile, true, {}, service);
         dialog.show();
         auto* tabs = dialog.findChild<QTabWidget*>("connectionSettingsTabs");
@@ -12136,19 +12247,19 @@ a
             }
         } backButtonProbe;
         qApp->installEventFilter(&backButtonProbe);
-        QTemporaryDir dir;navidog::ConnectionProfile p;p.database=navidog::ensureDemoDatabase(dir.path());
-        navidog::QueryService service;ConnectionDialog dialog(p,false,{},service,nullptr,true);dialog.show();
+        QTemporaryDir dir;quesail::ConnectionProfile p;p.database=quesail::ensureDemoDatabase(dir.path());
+        quesail::QueryService service;ConnectionDialog dialog(p,false,{},service,nullptr,true);dialog.show();
         QVERIFY(!dialog.findChild<QTabWidget*>("connectionSettingsTabs"));
         auto* cardScroll = dialog.findChild<QScrollArea*>("connectionCardScroll");
         QVERIFY(cardScroll);
-        const auto drivers = navidog::driverRegistry();
+        const auto drivers = quesail::driverRegistry();
         const auto cards = cardScroll->widget()->findChildren<QToolButton *>();
         // OceanBase's two driver modes share one card.
         QCOMPARE(cards.size(), drivers.size() - 1);
         for (const auto &driver : drivers) {
-            if (driver.id == navidog::DatabaseKind::OceanBaseOracle)
+            if (driver.id == quesail::DatabaseKind::OceanBaseOracle)
                 continue;
-            const auto cardId = "choose_" + navidog::databaseKindKey(driver.id);
+            const auto cardId = "choose_" + quesail::databaseKindKey(driver.id);
             QVERIFY2(cardScroll->widget()->findChild<QToolButton *>(cardId),
                      qPrintable(cardId));
         }
@@ -12190,7 +12301,7 @@ a
         auto* selectionIcon = dialog.findChild<QLabel*>("connectionTypeSelectionIcon");
         QVERIFY(selectionIcon && !selectionIcon->isVisible());
         QVERIFY(!next->icon().pixmap(next->iconSize(), QIcon::Disabled).isNull());
-        if(!qEnvironmentVariableIsEmpty("NAVIDOG_WIZARD_SCREENSHOT")){QApplication::processEvents();QVERIFY(dialog.grab().save(qEnvironmentVariable("NAVIDOG_WIZARD_SCREENSHOT")));}
+        if(!qEnvironmentVariableIsEmpty("QUESAIL_WIZARD_SCREENSHOT")){QApplication::processEvents();QVERIFY(dialog.grab().save(qEnvironmentVariable("QUESAIL_WIZARD_SCREENSHOT")));}
         auto* search=dialog.findChild<QLineEdit*>("connectionTypeSearch");
         const auto domestic = categories->findItems("国产数据库", Qt::MatchExactly);
         QCOMPARE(domestic.size(), 1);
@@ -12207,7 +12318,7 @@ a
         QVERIFY(!selectionIcon->isVisible());
         QVERIFY(dialog.findChild<QToolButton *>("choose_snowflake")->isVisible());
         QCOMPARE(typeCount->text(), QString("显示 1 / %1 个连接类型").arg(cards.size()));
-        const auto longName = navidog::databaseKindName(navidog::DatabaseKind::SpannerPostgres);
+        const auto longName = quesail::databaseKindName(quesail::DatabaseKind::SpannerPostgres);
         search->setText(longName);
         auto* spanner = dialog.findChild<QToolButton *>("choose_spanner-postgresql");
         QVERIFY(spanner->isVisible());
@@ -12225,7 +12336,7 @@ a
         pg->setChecked(true);
         QVERIFY(next->isEnabled());
         QVERIFY(selectionIcon->isVisible());
-        const auto preview = qEnvironmentVariable("NAVIDOG_CONNECTION_FORM_PREVIEW_DIR");
+        const auto preview = qEnvironmentVariable("QUESAIL_CONNECTION_FORM_PREVIEW_DIR");
         if (!preview.isEmpty()) {
             QApplication::processEvents();
             QVERIFY(dialog.grab().save(QDir(preview).filePath("connection-picker-selected.png")));
@@ -12234,7 +12345,7 @@ a
         QTest::keyClick(&dialog, Qt::Key_Return);
         QVERIFY(dialog.findChild<QTabWidget*>("connectionSettingsTabs"));
         QVERIFY(!backButtonProbe.opened);
-        if(!qEnvironmentVariableIsEmpty("NAVIDOG_PG_FORM_SCREENSHOT")){QApplication::processEvents();QVERIFY(dialog.grab().save(qEnvironmentVariable("NAVIDOG_PG_FORM_SCREENSHOT")));}QCOMPARE(dialog.profile().driver,navidog::DatabaseKind::PostgreSQL);QCOMPARE(dialog.profile().port,5432);QCOMPARE(dialog.profile().database,QString("postgres"));
+        if(!qEnvironmentVariableIsEmpty("QUESAIL_PG_FORM_SCREENSHOT")){QApplication::processEvents();QVERIFY(dialog.grab().save(qEnvironmentVariable("QUESAIL_PG_FORM_SCREENSHOT")));}QCOMPARE(dialog.profile().driver,quesail::DatabaseKind::PostgreSQL);QCOMPARE(dialog.profile().port,5432);QCOMPARE(dialog.profile().database,QString("postgres"));
         auto* host=dialog.findChild<QLineEdit*>("connectionHost");host->setText("draft-host");
         dialog.findChild<QLineEdit*>("connectionPassword")->setText("draft-only");
         dialog.findChild<QPushButton*>("connectionBack")->click();search->clear();
@@ -12246,15 +12357,15 @@ a
         auto* tidb=dialog.findChild<QToolButton*>("choose_tidb");
         QVERIFY(tidb && tidb->isVisible());
         tidb->click();next->click();
-        QCOMPARE(dialog.profile().driver,navidog::DatabaseKind::TiDB);
+        QCOMPARE(dialog.profile().driver,quesail::DatabaseKind::TiDB);
         QCOMPARE(dialog.profile().port,4000);
         QVERIFY(dialog.profile().password.isEmpty());
         search->clear();
         dialog.findChild<QPushButton*>("connectionBack")->click();pg->click();next->click();QCOMPARE(host->text(),QString("draft-host"));QCOMPARE(dialog.profile().password,QString("draft-only"));
-        QCOMPARE(service.sessionCount(),0);dialog.reject();QVERIFY(!QFileInfo::exists(dir.filePath("navidog.sqlite")));
+        QCOMPARE(service.sessionCount(),0);dialog.reject();QVERIFY(!QFileInfo::exists(dir.filePath("quesail.sqlite")));
     }
     void connectionPickerDoubleClickKeepsUnsupportedDatabasePageHidden() {
-        using namespace navidog;
+        using namespace quesail;
         QueryService service;
         ConnectionDialog dialog(ConnectionProfile{}, false, {}, service, nullptr, true);
         dialog.show();
@@ -12275,7 +12386,7 @@ a
             QVERIFY(!initialDatabase->isVisible());
         }
         QCOMPARE(service.sessionCount(), 0);
-        const auto preview = qEnvironmentVariable("NAVIDOG_WORKSPACE_POLISH_PREVIEW_DIR");
+        const auto preview = qEnvironmentVariable("QUESAIL_WORKSPACE_POLISH_PREVIEW_DIR");
         if (!preview.isEmpty()) {
             tabs->setCurrentIndex(1);
             QCoreApplication::processEvents();
@@ -12283,24 +12394,24 @@ a
         }
     }
     void selectedConnectionLifecyclePreservesOtherConnectionsAndTabs() {
-        QTemporaryDir dir;auto path=navidog::ensureDemoDatabase(dir.path());navidog::ConnectionProfile a,b;a.id="owned-a";a.name="Owned A";a.database=path;b=a;b.id="owned-b";b.name="Owned B";
-        navidog::ProfileStore store(dir.filePath("navidog.sqlite"));store.save({a,b});MainWindow window(dir.path());window.show();
+        QTemporaryDir dir;auto path=quesail::ensureDemoDatabase(dir.path());quesail::ConnectionProfile a,b;a.id="owned-a";a.name="Owned A";a.database=path;b=a;b.id="owned-b";b.name="Owned B";
+        quesail::ProfileStore store(dir.filePath("quesail.sqlite"));store.save({a,b});MainWindow window(dir.path());window.show();
         auto* tree=window.findChild<QTreeWidget*>("connectionTree");auto* itemA=tree->topLevelItem(1);auto* itemB=tree->topLevelItem(2);
         auto* open=window.findChild<QAction*>("menuOpenConnection");auto* close=window.findChild<QAction*>("menuCloseConnection");
         tree->setCurrentItem(itemA);QVERIFY(open->isEnabled());QVERIFY(!close->isEnabled());open->trigger();QTRY_VERIFY_WITH_TIMEOUT(itemA->data(0,Qt::UserRole+6).toBool(),3000);QTRY_COMPARE_WITH_TIMEOUT(itemA->childCount(),1,3000);
         tree->setCurrentItem(itemB);open->trigger();QTRY_VERIFY_WITH_TIMEOUT(itemB->data(0,Qt::UserRole+6).toBool(),3000);QTRY_COMPARE_WITH_TIMEOUT(itemB->childCount(),1,3000);auto* cachedB=itemB->child(0);
         tree->setCurrentItem(itemA);QVERIFY(!open->isEnabled());QVERIFY(close->isEnabled());
-        QTimer::singleShot(30,&window,[]{if(auto* box=qobject_cast<navidog::ui::MessageDialog*>(QApplication::activeModalWidget()))box->button(QMessageBox::Yes)->click();});close->trigger();
+        QTimer::singleShot(30,&window,[]{if(auto* box=qobject_cast<quesail::ui::MessageDialog*>(QApplication::activeModalWidget()))box->button(QMessageBox::Yes)->click();});close->trigger();
         QTRY_VERIFY_WITH_TIMEOUT(!itemA->data(0,Qt::UserRole+6).toBool(),3000);QVERIFY(itemB->data(0,Qt::UserRole+6).toBool());QCOMPARE(itemB->child(0),cachedB);QCOMPARE(itemA->childCount(),0);
         QTimer::singleShot(30,&window,[]{if(auto* input=qobject_cast<QInputDialog*>(QApplication::activeModalWidget())){input->setTextValue("Owned A renamed");input->accept();}});
         window.findChild<QAction*>("menuRenameConnection")->trigger();QCOMPARE(itemA->text(0),QString("Owned A renamed"));QVERIFY(itemB->data(0,Qt::UserRole+6).toBool());QCOMPARE(itemB->child(0),cachedB);
         tree->setCurrentItem(itemB);QTimer::singleShot(30,&window,[]{if(auto* dialog=qobject_cast<QDialog*>(QApplication::activeModalWidget())){dialog->findChild<QLineEdit*>("connectionName")->setText("Owned B edited");dialog->findChild<QPushButton*>("saveConnection")->click();}});
         window.findChild<QAction*>("menuEditConnection")->trigger();QVERIFY(itemB->data(0,Qt::UserRole+6).toBool());QCOMPARE(itemB->child(0),cachedB);QCOMPARE(itemB->text(0),QString("Owned B edited"));
         tree->setCurrentItem(itemA);QTest::mouseClick(window.findChild<QToolButton*>("newQuery"),Qt::LeftButton);auto* tabs=window.findChild<QTabWidget*>("queryTabs");QCOMPARE(tabs->count(),2);
-        QTimer::singleShot(30,&window,[]{if(auto* box=qobject_cast<navidog::ui::MessageDialog*>(QApplication::activeModalWidget()))box->button(QMessageBox::Yes)->click();});window.findChild<QAction*>("menuDeleteConnection")->trigger();
+        QTimer::singleShot(30,&window,[]{if(auto* box=qobject_cast<quesail::ui::MessageDialog*>(QApplication::activeModalWidget()))box->button(QMessageBox::Yes)->click();});window.findChild<QAction*>("menuDeleteConnection")->trigger();
         QCOMPARE(tabs->count(),1);QCOMPARE(store.load().size(),2);QVERIFY(QFileInfo::exists(path));QVERIFY(itemB->data(0,Qt::UserRole+6).toBool());QCOMPARE(itemB->child(0),cachedB);
         tree->setCurrentItem(cachedB);QVERIFY(!open->isEnabled());QVERIFY(!close->isEnabled());QVERIFY(!window.findChild<QAction*>("menuEditConnection")->isEnabled());
-        if(!qEnvironmentVariableIsEmpty("NAVIDOG_CONNECTION_SCREENSHOT")){ConnectionDialog preview(b,true,{},*window.findChild<navidog::QueryService*>(),&window);preview.show();QApplication::processEvents();QVERIFY(preview.grab().save(qEnvironmentVariable("NAVIDOG_CONNECTION_SCREENSHOT")));}
+        if(!qEnvironmentVariableIsEmpty("QUESAIL_CONNECTION_SCREENSHOT")){ConnectionDialog preview(b,true,{},*window.findChild<quesail::QueryService*>(),&window);preview.show();QApplication::processEvents();QVERIFY(preview.grab().save(qEnvironmentVariable("QUESAIL_CONNECTION_SCREENSHOT")));}
     }
     void githubReleaseCheckUsesNumericVersionsAndIgnoresInvalidReleases_data() {
         QTest::addColumn<QByteArray>("response");
@@ -12346,7 +12457,7 @@ a
         QCOMPARE(!result->error.isEmpty(), hasError);
         QCOMPARE(!result->releasePage.isEmpty(), hasUpdate);
         if (hasUpdate)
-            QCOMPARE(result->releasePage, QUrl("https://github.com/duhbbx/Navidog/releases/tag/v0.53.100"));
+            QCOMPARE(result->releasePage, QUrl("https://github.com/duhbbx/Quesail/releases/tag/v0.53.100"));
     }
 
     void githubReleaseCheckHonorsCooldown_data() {
@@ -12372,7 +12483,7 @@ a
         QFETCH(int, waitSeconds);
         QTemporaryDir directory;
         QVERIFY(directory.isValid());
-        const auto storePath = navidog::localStorePath(directory.path());
+        const auto storePath = quesail::localStorePath(directory.path());
         const auto now = QDateTime::currentSecsSinceEpoch();
         headers.replace("%RESET%", QByteArray::number(now + 300));
         QTcpServer server;
@@ -12400,7 +12511,7 @@ a
         QTRY_VERIFY(!error.isEmpty());
         QCOMPARE(requests, 1);
 
-        navidog::LocalStore store(storePath);
+        quesail::LocalStore store(storePath);
         const auto readCooldown = [&] { return store.document("github-update-retry-after"); };
         if (!waitSeconds) {
             QVERIFY(error.contains("HTTP 403"));
@@ -12441,7 +12552,7 @@ a
         QTemporaryDir directory;
         MainWindow window(directory.path());
         window.show();
-        auto *about = window.findChild<QAction *>("menuAboutNavidog");
+        auto *about = window.findChild<QAction *>("menuAboutQuesail");
         auto *copy = window.findChild<QAction *>("menuCopySystemInfo");
         QVERIFY(about && copy);
         auto *help = qobject_cast<QMenu *>(about->parent());
@@ -12450,7 +12561,7 @@ a
         QCOMPARE(actions.indexOf(copy), actions.indexOf(about) + 1);
         copy->trigger();
         const auto copied = QApplication::clipboard()->text();
-        QVERIFY(copied.startsWith("Navidog Version: v"));
+        QVERIFY(copied.startsWith("Quesail Version: v"));
         QVERIFY(copied.contains("\nRuntime: Desktop\nOperating System: "));
         QVERIFY(copied.contains("\nArchitecture: "));
 
@@ -12460,11 +12571,11 @@ a
         QTimer::singleShot(0, &window, [&] {
             auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());
             if (!dialog) return;
-            if (dialog->objectName() == "aboutNavidogDialog") {
+            if (dialog->objectName() == "aboutQuesailDialog") {
                 for (const auto *name : {"aboutVersion", "aboutRuntime", "aboutOperatingSystem", "aboutArchitecture"})
                     if (auto *label = dialog->findChild<QLabel *>(name))
                         visible << label->text();
-                if (const auto path = qEnvironmentVariable("NAVIDOG_ABOUT_SCREENSHOT"); !path.isEmpty())
+                if (const auto path = qEnvironmentVariable("QUESAIL_ABOUT_SCREENSHOT"); !path.isEmpty())
                     savedScreenshot = dialog->grab().save(path);
                 if (auto *button = dialog->findChild<QToolButton *>("copyAboutSystemInfo")) button->click();
                 copiedFromDialog = QApplication::clipboard()->text();
@@ -12475,7 +12586,7 @@ a
         about->trigger();
         QCOMPARE(visible.size(), 4);
         for (const auto &value : visible) QVERIFY(!value.isEmpty());
-        QCOMPARE(copied, QString("Navidog Version: %1\nRuntime: %2\nOperating System: %3\nArchitecture: %4")
+        QCOMPARE(copied, QString("Quesail Version: %1\nRuntime: %2\nOperating System: %3\nArchitecture: %4")
             .arg(visible[0], visible[1], visible[2], visible[3]));
         QCOMPARE(copiedFromDialog, copied);
         QCOMPARE(feedback, QString("已复制"));
@@ -12535,20 +12646,20 @@ a
             monitor.start();
             MainWindow window(directory.path());
             window.show();
-            navidog::recordOperationTiming(navidog::TimedOperation::UiEventLoopDelay, 281);
+            quesail::recordOperationTiming(quesail::TimedOperation::UiEventLoopDelay, 281);
             std::unique_ptr<QThread> work(QThread::create([] {
-                navidog::recordOperationTiming(navidog::TimedOperation::QueryExecute, 314);
+                quesail::recordOperationTiming(quesail::TimedOperation::QueryExecute, 314);
             }));
             work->start();
             QVERIFY(work->wait(3000));
-            QTRY_VERIFY(navidog::operationLogSnapshot().text.contains("er_export\t7841"));
+            QTRY_VERIFY(quesail::operationLogSnapshot().text.contains("er_export\t7841"));
 
             window.findChild<QAction *>("menuOperationLog")->trigger();
             auto *log = window.findChild<QPlainTextEdit *>("operationLogText");
             QVERIFY(log && log->isVisible() && log->isReadOnly());
             QVERIFY(log->toPlainText().contains(QRegularExpression("ui +ui_event_loop_delay +281")));
             QVERIFY(log->toPlainText().contains(QRegularExpression("worker +query_execute +314")));
-            navidog::recordOperationTiming(navidog::TimedOperation::ApplyCatalog, 217);
+            quesail::recordOperationTiming(quesail::TimedOperation::ApplyCatalog, 217);
             window.findChild<QPushButton *>("refreshOperationLog")->click();
             QVERIFY(log->toPlainText().contains(QRegularExpression("ui +apply_catalog +217")));
         }
@@ -12634,10 +12745,10 @@ a
         QTest::mouseClick(window.findChild<QToolButton*>("addConnection"), Qt::LeftButton);
         QVERIFY(filled);
         auto* tree = window.findChild<QTreeWidget*>("connectionTree"); QCOMPARE(tree->topLevelItemCount(), 2);
-        navidog::ProfileStore store(directory.filePath("navidog.sqlite")); QCOMPARE(store.load().size(), 2);
+        quesail::ProfileStore store(directory.filePath("quesail.sqlite")); QCOMPARE(store.load().size(), 2);
     }
     void connectionArchiveMenuExportsAndImportsEncryptedProfiles() {
-        using namespace navidog;
+        using namespace quesail;
         QTemporaryDir sourceDirectory, destinationDirectory;
         QVERIFY(sourceDirectory.isValid() && destinationDirectory.isValid());
         const auto file = sourceDirectory.filePath("transfer.ndconn");
@@ -12682,7 +12793,7 @@ a
                 } else if (auto* input = qobject_cast<QInputDialog*>(dialog)) {
                     input->setTextValue(passphrase);
                     input->accept();
-                } else if (auto* error = qobject_cast<navidog::ui::MessageDialog*>(dialog)) {
+                } else if (auto* error = qobject_cast<quesail::ui::MessageDialog*>(dialog)) {
                     error->reject();
                 }
             });
@@ -12710,7 +12821,7 @@ a
         QCOMPARE(groups.front()->child(0)->text(0), original.name);
     }
     void connectionControllerDuplicatesWithoutReusingRuntimeCredentials() {
-        using namespace navidog;
+        using namespace quesail;
         QTemporaryDir directory;
         QVERIFY(directory.isValid());
         const auto path = localStorePath(directory.path());
@@ -12761,7 +12872,7 @@ a
     }
 
     void existingConnectionsCanBeEditedWithoutSavingPassword() {
-        QTemporaryDir dir;navidog::ConnectionProfile p;p.id="edit-owned";p.name="Before";p.database=navidog::ensureDemoDatabase(dir.path());navidog::ProfileStore store(dir.filePath("navidog.sqlite"));store.save({p});MainWindow window(dir.path());window.show();auto* tree=window.findChild<QTreeWidget*>("connectionTree");tree->setCurrentItem(tree->topLevelItem(1));auto* edit=window.findChild<QAction*>("menuEditConnection");QVERIFY(edit->isEnabled());bool filled=false;
+        QTemporaryDir dir;quesail::ConnectionProfile p;p.id="edit-owned";p.name="Before";p.database=quesail::ensureDemoDatabase(dir.path());quesail::ProfileStore store(dir.filePath("quesail.sqlite"));store.save({p});MainWindow window(dir.path());window.show();auto* tree=window.findChild<QTreeWidget*>("connectionTree");tree->setCurrentItem(tree->topLevelItem(1));auto* edit=window.findChild<QAction*>("menuEditConnection");QVERIFY(edit->isEnabled());bool filled=false;
         QTimer::singleShot(30,&window,[&]{auto* dialog=qobject_cast<QDialog*>(QApplication::activeModalWidget());if(!dialog)return;auto* name=dialog->findChild<QLineEdit*>("connectionName");auto* password=dialog->findChild<QLineEdit*>("connectionPassword");if(!name || !password){dialog->reject();return;}QCOMPARE(name->text(),QString("Before"));name->setText("After");password->setText("never-save-test-password");filled=true;dialog->findChild<QPushButton*>("saveConnection")->click();});edit->trigger();QVERIFY(filled);auto saved=store.load();QCOMPARE(saved.size(),2);auto it=std::find_if(saved.begin(),saved.end(),[](auto x){return x.id=="edit-owned";});QVERIFY(it!=saved.end());QCOMPARE(it->name,QString("After"));QVERIFY(it->password.isEmpty());
     }
 };

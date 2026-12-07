@@ -5,7 +5,7 @@
 #include <charconv>
 #include <limits>
 
-namespace navidog::sql::compiler {
+namespace quesail::sql::compiler {
 namespace {
 using Millis = std::int64_t;
 using Interval = DruidTimeInterval;
@@ -218,4 +218,4 @@ void validateDruidOverwrite(Compilation &c, ModelStatement &query) {
       }))
     load.overwriteIntervals = std::move(intervals);
 }
-} // namespace navidog::sql::compiler
+} // namespace quesail::sql::compiler

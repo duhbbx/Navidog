@@ -7,7 +7,7 @@
 #include "mariadb_sequences.hpp"
 #include "oracle_collection.hpp"
 #include "oracle_qualified_iterator.hpp"
-#include "navidog/sql/compiler/dialect_features.hpp"
+#include "quesail/sql/compiler/dialect_features.hpp"
 #include "postgres_temporal_constraints.hpp"
 #include "sql_literal.hpp"
 #include "spark_literals.hpp"
@@ -15,7 +15,7 @@
 #include "sqlserver_type_methods.hpp"
 #include "trino_types.hpp"
 #include "conversion_internal.hpp"
-#include "navidog/sql/compiler/operator_catalog.hpp"
+#include "quesail/sql/compiler/operator_catalog.hpp"
 #include <algorithm>
 #include <charconv>
 #include <cmath>
@@ -25,7 +25,7 @@
 #include <set>
 #include <tuple>
 
-namespace navidog::sql::compiler {
+namespace quesail::sql::compiler {
 ColumnDefinition declaredColumn(const BasicColumnSpec<std::string,std::vector<std::string>> &syntax,Dialect dialect) {
   return declaredColumn(syntax, DialectProfile{dialect});
 }
@@ -5554,4 +5554,4 @@ SqlType postgresCycleMarkType(Compilation &c, const ModelExpression &mark, const
   }
   return result;
 }
-} // namespace navidog::sql::compiler
+} // namespace quesail::sql::compiler

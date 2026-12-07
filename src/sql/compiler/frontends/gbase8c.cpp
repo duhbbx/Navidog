@@ -1,6 +1,6 @@
 #include "frontends.hpp"
 
-namespace navidog::sql::compiler {
+namespace quesail::sql::compiler {
 
 void GBase8cParser::distribution(BasicMppTableLayout<NamePart> &layout) {
   if (layout.placement) fail("duplicate GBase 8c distribution policy");
@@ -101,4 +101,4 @@ bool GBase8cParser::alterDialectDdl(Statement &, DdlSyntax &ddl) {
   while (at("TO") && customTableOption(ddl)) {}
   return true;
 }
-} // namespace navidog::sql::compiler
+} // namespace quesail::sql::compiler

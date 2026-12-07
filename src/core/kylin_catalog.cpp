@@ -1,5 +1,5 @@
-#include "navidog/kylin_catalog.hpp"
-#include "navidog/credentials.hpp"
+#include "quesail/kylin_catalog.hpp"
+#include "quesail/credentials.hpp"
 #include "jdbc_catalog.hpp"
 #include "../drivers/http_json.hpp"
 #include <QJsonArray>
@@ -11,7 +11,7 @@
 #include <algorithm>
 #include <stdexcept>
 
-namespace navidog {
+namespace quesail {
 namespace {
 [[noreturn]] void fail(const QString& message) { throw std::runtime_error(message.toStdString()); }
 

@@ -2,7 +2,7 @@
 #include <algorithm>
 #include <array>
 
-namespace navidog::sql::compiler {
+namespace quesail::sql::compiler {
 namespace {
 constexpr auto formats = std::array<std::string_view, 9>{
     "row", "brief", "traditional", "verbose", "cost_trace", "dot", "hint", "binary", "tidb_json"};
@@ -73,4 +73,4 @@ Statement Parser::tiDbExplain() {
   command.origin.end = previous().range.end;
   return result;
 }
-} // namespace navidog::sql::compiler
+} // namespace quesail::sql::compiler

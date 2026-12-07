@@ -1,6 +1,6 @@
-#include "navidog/tdengine.hpp"
-#include "navidog/result_export.hpp"
-#include "navidog/sql/compiler/compiler.hpp"
+#include "quesail/tdengine.hpp"
+#include "quesail/result_export.hpp"
+#include "quesail/sql/compiler/compiler.hpp"
 
 #include "table_design_internal.hpp"
 
@@ -11,7 +11,7 @@
 #include <QVersionNumber>
 #include <cmath>
 
-namespace navidog {
+namespace quesail {
 namespace {
 using design::fail;
 constexpr auto driver = DatabaseKind::Tdengine;
@@ -979,7 +979,7 @@ QString exportTdengineSql(const ConnectionProfile& profile, const CatalogNode& s
         auto db=connectDatabase(target);
         QSaveFile output(path);
         if (!output.open(QIODevice::WriteOnly)) fail(output.errorString());
-        writeExport(output,"-- Navidog TDengine SQL export\n\n",task);
+        writeExport(output,"-- Quesail TDengine SQL export\n\n",task);
         if (withData) writeExport(output,"-- This export reads pages from the active database.\n\n",task);
         QVector<CatalogNode> tables;
         QMap<QString,QString> views;

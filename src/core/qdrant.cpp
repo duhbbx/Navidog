@@ -6,7 +6,7 @@
 #include <algorithm>
 #include <cmath>
 
-namespace navidog::vector_service {
+namespace quesail::vector_service {
 namespace {
 using native::fail;
 
@@ -456,7 +456,7 @@ QVector<VectorServiceTemplate> qdrantTemplates(const CatalogNode& node) {
 }
 }
 
-namespace navidog {
+namespace quesail {
 
 QJsonObject qdrantRecordRead(const CatalogNode& node) {
     QJsonObject command{{"operation","recordGet"},{"collectionName",node.object},{"ids",QJsonArray{node.key}}};

@@ -4,7 +4,7 @@
 #include <map>
 #include <set>
 
-namespace navidog::sql::compiler {
+namespace quesail::sql::compiler {
 namespace {
 using Property = HologresPropertyKind;
 using Mode = HologresColumnMode;
@@ -273,4 +273,4 @@ void validateHologresDdl(Compilation &c, const ModelStatement &query, const Tabl
   }
 }
 
-} // namespace navidog::sql::compiler
+} // namespace quesail::sql::compiler

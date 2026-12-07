@@ -4,7 +4,7 @@
 #include <array>
 #include <limits>
 
-namespace navidog::sql::compiler {
+namespace quesail::sql::compiler {
 namespace {
 using Option = FabricCopyOptionKind;
 using Format = FabricCopyFormat;
@@ -296,4 +296,4 @@ std::optional<Statement> FabricWarehouseParser::dialectStatement() {
   statement.range = {begin, previous().range.end};
   return statement;
 }
-} // namespace navidog::sql::compiler
+} // namespace quesail::sql::compiler

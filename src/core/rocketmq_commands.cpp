@@ -1,11 +1,11 @@
-#include "navidog/rocketmq_commands.hpp"
+#include "quesail/rocketmq_commands.hpp"
 
 #include "../drivers/collector.hpp"
 
 #include <QRegularExpression>
 #include <limits>
 
-namespace navidog {
+namespace quesail {
 namespace {
 
 using native::fail;

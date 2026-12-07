@@ -1,44 +1,44 @@
-#include "navidog/intersystems.hpp"
-#include "navidog/materialize.hpp"
+#include "quesail/intersystems.hpp"
+#include "quesail/materialize.hpp"
 #include "h2_objects.hpp"
 #include "hsql_objects.hpp"
 #include "derby_objects.hpp"
 #include "ignite3_objects.hpp"
 #include "ignite2_objects.hpp"
 #include "dremio.hpp"
-#include "navidog/informix.hpp"
-#include "navidog/questdb.hpp"
-#include "navidog/risingwave.hpp"
-#include "navidog/tdengine.hpp"
-#include "navidog/iotdb.hpp"
-#include "navidog/cnosdb.hpp"
-#include "navidog/kwdb.hpp"
-#include "navidog/analytical_jdbc.hpp"
-#include "navidog/olap_workbench.hpp"
-#include "navidog/spanner.hpp"
+#include "quesail/informix.hpp"
+#include "quesail/questdb.hpp"
+#include "quesail/risingwave.hpp"
+#include "quesail/tdengine.hpp"
+#include "quesail/iotdb.hpp"
+#include "quesail/cnosdb.hpp"
+#include "quesail/kwdb.hpp"
+#include "quesail/analytical_jdbc.hpp"
+#include "quesail/olap_workbench.hpp"
+#include "quesail/spanner.hpp"
 #include "databend_table.hpp"
-#include "navidog/hana.hpp"
-#include "navidog/bigquery.hpp"
-#include "navidog/view_design.hpp"
-#include "navidog/data_edit.hpp"
-#include "navidog/cql_values.hpp"
-#include "navidog/cql_views.hpp"
-#include "navidog/transwarp_catalog.hpp"
-#include "navidog/database_sql.hpp"
-#include "navidog/database_tools.hpp"
-#include "navidog/namespace_design.hpp"
-#include "navidog/query_data_source.hpp"
-#include "navidog/snowflake_catalog.hpp"
-#include "navidog/databricks_catalog.hpp"
-#include "navidog/warehouse_data_edit.hpp"
-#include "navidog/spark_catalog.hpp"
-#include "navidog/impala_catalog.hpp"
-#include "navidog/manticore.hpp"
-#include "navidog/access.hpp"
+#include "quesail/hana.hpp"
+#include "quesail/bigquery.hpp"
+#include "quesail/view_design.hpp"
+#include "quesail/data_edit.hpp"
+#include "quesail/cql_values.hpp"
+#include "quesail/cql_views.hpp"
+#include "quesail/transwarp_catalog.hpp"
+#include "quesail/database_sql.hpp"
+#include "quesail/database_tools.hpp"
+#include "quesail/namespace_design.hpp"
+#include "quesail/query_data_source.hpp"
+#include "quesail/snowflake_catalog.hpp"
+#include "quesail/databricks_catalog.hpp"
+#include "quesail/warehouse_data_edit.hpp"
+#include "quesail/spark_catalog.hpp"
+#include "quesail/impala_catalog.hpp"
+#include "quesail/manticore.hpp"
+#include "quesail/access.hpp"
 #include "dolt_catalog.hpp"
 #include "jdbc_catalog.hpp"
-#include "navidog/tdsql_table.hpp"
-#include "navidog/sql.hpp"
+#include "quesail/tdsql_table.hpp"
+#include "quesail/sql.hpp"
 #include <algorithm>
 #include <QCryptographicHash>
 #include <QDataStream>
@@ -48,7 +48,7 @@
 #include <QScopeGuard>
 #include <QUuid>
 #include <stdexcept>
-namespace navidog {
+namespace quesail {
 namespace {
 using K=DatabaseKind;
 bool usesDriverEditTransaction(K kind) {
@@ -1401,7 +1401,7 @@ QString sqlServerPageSql(const QStringList& columns, const QString& from, const 
             (order.isEmpty() ? QString{} : QString(" ORDER BY ") + order.join(", "));
     }
     // ROW_NUMBER also supports SQL Server 2008, where OFFSET / FETCH is unavailable.
-    QString alias = "__navidog_page_row";
+    QString alias = "__quesail_page_row";
     while (std::any_of(columns.cbegin(), columns.cend(), [&](const auto& column) {
         return column.compare(quoteIdentifier(alias, K::SQLServer), Qt::CaseInsensitive) == 0;
     })) {
@@ -2020,7 +2020,7 @@ QString manticoreDataPageSql(const TableDefinition& schema,const DataPageRequest
         }
         if (operation==DataFilter::Contains || operation==DataFilter::StartsWith) {
             if (column.type!="STRING") fail("此筛选需要 Manticore 字符串属性。");
-            auto alias=QString("navidog_regex_%1").arg(selected.size());
+            auto alias=QString("quesail_regex_%1").arg(selected.size());
             while (std::any_of(schema.columns.cbegin(),schema.columns.cend(),[&](const auto& field){return field.name==alias;}))
                 alias+='_';
             QString escaped=operation==DataFilter::StartsWith ? "^" : "";
@@ -2833,7 +2833,7 @@ DataPageResult DataPageReader::read(const ConnectionProfile& p,const DataPageReq
         } else if(usesOracleSql(k) || k==K::Dameng){
             const auto offset=out.keyset?0:request.offset;auto upper=bind(args,offset+request.pageSize+1,k);
             if (offset) {
-                QString alias = "__NAVIDOG_PAGE_ROW";
+                QString alias = "__QUESAIL_PAGE_ROW";
                 while (columns.contains(quoteIdentifier(alias, k)))
                     alias += "_";
                 alias = quoteIdentifier(alias, k);
@@ -3276,7 +3276,7 @@ DataCommitResult commitDataChanges(const ConnectionProfile& p,const TableDefinit
             transaction = true;
             if (!schema.node.tableProperties.value("queryEditIdentity").toString().isEmpty())
                 check(*db,"SELECT TOP (1) 1 FROM " + table + " WITH (TABLOCKX,HOLDLOCK)",{},cancel,{1,4096,512});
-            check(*db, "CREATE TABLE #navidog_edit_rows (operation_no INT NOT NULL PRIMARY KEY)", {}, cancel);
+            check(*db, "CREATE TABLE #quesail_edit_rows (operation_no INT NOT NULL PRIMARY KEY)", {}, cancel);
         } else if (usesTranswarpWarehouse(p.driver)) {
             check(*db,"SET transaction.type="+transwarpTransactionType(p.driver,schema),{},cancel);
             check(*db,"BEGIN TRANSACTION",{},cancel);
@@ -3475,7 +3475,7 @@ DataCommitResult commitDataChanges(const ConnectionProfile& p,const TableDefinit
             }
             QVector<QVariant> args;QString sql;
             const auto output = sqlServer
-                ? QString(" OUTPUT %1 INTO #navidog_edit_rows").arg(writes + 1) : QString{};
+                ? QString(" OUTPUT %1 INTO #quesail_edit_rows").arg(writes + 1) : QString{};
             if (p.driver==K::Phoenix && (change.state==DataRowState::Inserted || change.state==DataRowState::Modified)) {
                 const auto keys=primaryKeyColumns(schema);
                 if (change.state==DataRowState::Inserted) {
@@ -3628,7 +3628,7 @@ DataCommitResult commitDataChanges(const ConnectionProfile& p,const TableDefinit
         if (sqlServer) {
             // Triggers and NOCOUNT can change the ODBC row count. The output
             // table's primary key ensures each write contributes at most one row.
-            const auto counted = check(*db, "SELECT COUNT_BIG(*) FROM #navidog_edit_rows", {}, cancel);
+            const auto counted = check(*db, "SELECT COUNT_BIG(*) FROM #quesail_edit_rows", {}, cancel);
             if (counted.rows.size() != 1 || counted.rows.first().value(0).toInt() != writes)
                 fail("SQL Server 未能确认每次写入恰好影响一行；本批修改已取消");
         }

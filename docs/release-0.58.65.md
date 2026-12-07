@@ -1,4 +1,4 @@
-# Navidog 0.58.65
+# Quesail 0.58.65
 
 - Caché functions, procedures, and triggers use the Atelier source API to edit the selected class member and compile its owning class.
 - Configure the Atelier Web Gateway port under the connection's advanced options. It uses the connection's host, namespace, and credentials. The editor verifies the class version against JDBC and uses the gateway's version token for saves.

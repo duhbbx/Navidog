@@ -1,15 +1,15 @@
-#include "navidog/server_accounts.hpp"
+#include "quesail/server_accounts.hpp"
 #include "../src/core/ignite3_accounts.hpp"
-#include "navidog/node_actions.hpp"
+#include "quesail/node_actions.hpp"
 #include <QJsonDocument>
-#include "navidog/etcd_commands.hpp"
-#include "navidog/native_wire_profiles.hpp"
+#include "quesail/etcd_commands.hpp"
+#include "quesail/native_wire_profiles.hpp"
 #include <QJsonArray>
 #include <QTest>
 #include <QUuid>
 #include <algorithm>
 
-using namespace navidog;
+using namespace quesail;
 using K = DatabaseKind;
 using E = AccountEngine;
 using P = PrincipalKind;
@@ -578,21 +578,21 @@ private slots:
     }
 
     void nativeLifecycle() {
-        const auto driver=databaseKindFromKey(qEnvironmentVariable("NAVIDOG_OWNED_ACCOUNT_FIXTURE"));
+        const auto driver=databaseKindFromKey(qEnvironmentVariable("QUESAIL_OWNED_ACCOUNT_FIXTURE"));
         if (driver==K::Unknown)
-            QSKIP("Set NAVIDOG_OWNED_ACCOUNT_FIXTURE for an isolated test server only");
+            QSKIP("Set QUESAIL_OWNED_ACCOUNT_FIXTURE for an isolated test server only");
         if (!availableDrivers().contains(driver))
             QSKIP("Native driver is unavailable");
         ConnectionProfile p;
         p.id="owned-account-test";
         p.driver=driver;
         p.host="127.0.0.1";
-        p.port=qEnvironmentVariableIntValue("NAVIDOG_OWNED_ACCOUNT_PORT");
-        p.database=qEnvironmentVariable("NAVIDOG_OWNED_ACCOUNT_DATABASE");
-        p.user=qEnvironmentVariable("NAVIDOG_OWNED_ACCOUNT_ADMIN");
-        p.password=qEnvironmentVariable("NAVIDOG_OWNED_ACCOUNT_SECRET");
-        p.jdbcDriverJar=qEnvironmentVariable("NAVIDOG_OWNED_ACCOUNT_JDBC_JAR");
-        p.oracle.clientDirectory=qEnvironmentVariable("NAVIDOG_TEST_ORACLE_CLIENT_DIR");
+        p.port=qEnvironmentVariableIntValue("QUESAIL_OWNED_ACCOUNT_PORT");
+        p.database=qEnvironmentVariable("QUESAIL_OWNED_ACCOUNT_DATABASE");
+        p.user=qEnvironmentVariable("QUESAIL_OWNED_ACCOUNT_ADMIN");
+        p.password=qEnvironmentVariable("QUESAIL_OWNED_ACCOUNT_SECRET");
+        p.jdbcDriverJar=qEnvironmentVariable("QUESAIL_OWNED_ACCOUNT_JDBC_JAR");
+        p.oracle.clientDirectory=qEnvironmentVariable("QUESAIL_TEST_ORACLE_CLIENT_DIR");
         p.tls=false;
         p.credentialSource=p.password.isEmpty() ? CredentialSource::Passwordless : CredentialSource::Prompt;
         p.secretsLoaded=true;
@@ -634,17 +634,17 @@ private slots:
                 operation.object="get";
                 apply(operation);
                 operation.scope=S::RedisKeys;
-                operation.object="navidog_fixture:*";
+                operation.object="quesail_fixture:*";
                 apply(operation);
                 operation.action=A::Enable;
                 apply(operation);
                 const auto info=details(operation.principal);
-                QVERIFY(info.permissions.join("\n").contains("navidog_fixture:"));
+                QVERIFY(info.permissions.join("\n").contains("quesail_fixture:"));
                 QVERIFY(info.permissions.join("\n").contains("+get"));
                 QVERIFY(!info.permissions.join("\n").contains(password));
                 operation.action=A::Revoke;
                 apply(operation);
-                QVERIFY(!details(operation.principal).permissions.join("\n").contains("navidog_fixture:"));
+                QVERIFY(!details(operation.principal).permissions.join("\n").contains("quesail_fixture:"));
                 operation.action=A::Drop;
                 apply(operation);
                 return;

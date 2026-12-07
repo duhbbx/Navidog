@@ -1,15 +1,15 @@
-#include "navidog/bigquery.hpp"
-#include "navidog/sql_file_task.hpp"
+#include "quesail/bigquery.hpp"
+#include "quesail/sql_file_task.hpp"
 
-#include "navidog/database.hpp"
-#include "navidog/database_sql.hpp"
-#include "navidog/query_context.hpp"
+#include "quesail/database.hpp"
+#include "quesail/database_sql.hpp"
+#include "quesail/query_context.hpp"
 
 #include <QFileInfo>
 
 #include <algorithm>
 
-namespace navidog {
+namespace quesail {
 namespace {
 constexpr sql::ScriptLimits fileLimits{maxSqlTaskFileBytes, 100000};
 constexpr QueryLimits resultLimits{1, 64 * 1024, 4096};

@@ -1,7 +1,7 @@
 """Disposable loopback-only SSH fixture. Runtime-generated keys; no user files."""
 import json, os, select, socket, sys, threading, time
 import paramiko
-root, port, password = sys.argv[1], int(sys.argv[2]), os.environ['NAVIDOG_TEST_SSH_PASSWORD']
+root, port, password = sys.argv[1], int(sys.argv[2]), os.environ['QUESAIL_TEST_SSH_PASSWORD']
 host_key = paramiko.RSAKey.generate(2048)
 client_key = paramiko.RSAKey.generate(2048)
 key_path = os.path.join(root, 'owned-client-key.pem')

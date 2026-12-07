@@ -158,7 +158,7 @@ def main():
     parser.add_argument('--postgres-container-image',help='already-cached PostgreSQL image; no image is pulled by this tool')
     parser.add_argument('--docker-context')
     parser.add_argument("--output", type=Path, required=True)
-    parser.add_argument('--compiler',type=Path,default=Path('build-grammar-audit/bin/navidog-sql'))
+    parser.add_argument('--compiler',type=Path,default=Path('build-grammar-audit/bin/quesail-sql'))
     args = parser.parse_args()
     ddl_suite=args.suite=='postgresql-ddl'
     if ddl_suite and args.engine!='postgresql':
@@ -241,7 +241,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix="nvg-native-probe-",dir="/tmp") as directory:
         root = Path(directory)
         if any(case.get('round_trip') for case in cases):
-            compiler=root/'navidog-sql'
+            compiler=root/'quesail-sql'
             shutil.copy2(args.compiler.resolve(),compiler)
             report['compiler_sha256']=hashlib.sha256(compiler.read_bytes()).hexdigest()
         if args.engine == "sqlite":

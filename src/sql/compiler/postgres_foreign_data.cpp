@@ -2,7 +2,7 @@
 
 #include <set>
 
-namespace navidog::sql::compiler {
+namespace quesail::sql::compiler {
 bool Parser::postgresForeignDataAhead() const {
   if (context_.dialect != Dialect::PostgreSQL || !usesCoreSqlGrammar(context_.options.extension))
     return false;
@@ -269,4 +269,4 @@ void Parser::postgresCreateForeignTable(DdlSyntax &ddl) {
   }
   table->options = postgresForeignOptions(false);
 }
-} // namespace navidog::sql::compiler
+} // namespace quesail::sql::compiler

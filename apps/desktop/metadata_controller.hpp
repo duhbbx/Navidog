@@ -1,6 +1,6 @@
 #pragma once
 
-#include "navidog/metadata_cache.hpp"
+#include "quesail/metadata_cache.hpp"
 #include <QHash>
 #include <QObject>
 #include <QTimer>
@@ -8,19 +8,19 @@
 class QTabWidget;
 class SqlEditor;
 class WorkspacePane;
-namespace navidog {
+namespace quesail {
 class QueryService;
 }
 
 class MetadataController final : public QObject {
 public:
-  MetadataController(navidog::QueryService &, QTabWidget &,
-                     const QVector<navidog::ConnectionProfile> &,
+  MetadataController(quesail::QueryService &, QTabWidget &,
+                     const QVector<quesail::ConnectionProfile> &,
                      const QString &cachePath, bool autoRefresh);
 
   void updateContext(WorkspacePane &);
   void setAutoRefreshEnabled(bool enabled);
-  navidog::MetadataSnapshotPtr snapshot(const navidog::ConnectionProfile &,
+  quesail::MetadataSnapshotPtr snapshot(const quesail::ConnectionProfile &,
                                         const QString &database,
                                         const QString &schema) const;
   void removeProfile(const QString &id);
@@ -29,7 +29,7 @@ public:
 private:
   struct Context {
     SqlEditor *editor = nullptr;
-    const navidog::ConnectionProfile *profile = nullptr;
+    const quesail::ConnectionProfile *profile = nullptr;
     QString key, database, schema;
     bool sessionLocal = false;
   };
@@ -39,14 +39,14 @@ private:
   };
   struct CacheEntry {
     QString profileId;
-    navidog::MetadataSnapshotPtr snapshot;
+    quesail::MetadataSnapshotPtr snapshot;
     qint64 retryAt = 0;
     int failures = 0;
   };
 
-  navidog::QueryService &service_;
+  quesail::QueryService &service_;
   QTabWidget &tabs_;
-  const QVector<navidog::ConnectionProfile> &profiles_;
+  const QVector<quesail::ConnectionProfile> &profiles_;
   bool autoRefresh_;
   QTimer refreshDelay_, refreshTimer_;
   QHash<QString, Request> requests_;
@@ -54,16 +54,16 @@ private:
   QStringList snapshotOrder_;
 
   Context contextFor(const WorkspacePane &) const;
-  navidog::MetadataSnapshotPtr snapshot(const QString &key) const;
+  quesail::MetadataSnapshotPtr snapshot(const QString &key) const;
   WorkspacePane *currentPane() const;
   bool transactionOpen(const QString &id, const QString &database) const;
   bool request(const Context &, bool refresh);
-  void complete(const QString &requestId, const navidog::MetadataResult &);
+  void complete(const QString &requestId, const quesail::MetadataResult &);
   void evictSnapshots();
   void publish(const QString &key, const QString &profileId,
-               const navidog::MetadataResult *refreshResult = nullptr);
+               const quesail::MetadataResult *refreshResult = nullptr);
   void updateEditorSnapshots(const Context &);
-  QVector<navidog::MetadataSnapshotPtr> relatedSnapshots(const Context &) const;
+  QVector<quesail::MetadataSnapshotPtr> relatedSnapshots(const Context &) const;
   void editorChanged();
   void scheduleRefresh();
   void refreshCurrent();

@@ -1,12 +1,12 @@
 #include "parser.hpp"
 #include "local_scope.hpp"
-#include "navidog/sql/compiler/script_context.hpp"
+#include "quesail/sql/compiler/script_context.hpp"
 #include <charconv>
 #include <algorithm>
 #include <array>
 #include <limits>
 
-namespace navidog::sql::compiler {
+namespace quesail::sql::compiler {
 const std::vector<ExternalSymbol> &NameResolutionContext::localSymbols() const {
   return localScope ? localScope->symbols() : locals;
 }
@@ -653,4 +653,4 @@ void checkStop(Compilation &c) {
     throw CompilationAborted{};
   }
 }
-} // namespace navidog::sql::compiler
+} // namespace quesail::sql::compiler

@@ -1,28 +1,28 @@
-#include "navidog/materialize.hpp"
+#include "quesail/materialize.hpp"
 #include "dremio.hpp"
-#include "navidog/analytical_jdbc.hpp"
-#include "navidog/spanner.hpp"
-#include "navidog/risingwave.hpp"
-#include "navidog/bigquery.hpp"
-#include "navidog/kylin_catalog.hpp"
-#include "navidog/access.hpp"
-#include "navidog/kyuubi_backend.hpp"
-#include "navidog/catalog.hpp"
-#include "navidog/package_design.hpp"
-#include "navidog/database_sql.hpp"
-#include "navidog/mysql_event_design.hpp"
-#include "navidog/sql/compiler/dialect_features.hpp"
-#include "navidog/metadata_cache.hpp"
-#include "navidog/snowflake_catalog.hpp"
-#include "navidog/databricks_catalog.hpp"
-#include "navidog/hive_catalog.hpp"
-#include "navidog/spark_catalog.hpp"
-#include "navidog/impala_catalog.hpp"
+#include "quesail/analytical_jdbc.hpp"
+#include "quesail/spanner.hpp"
+#include "quesail/risingwave.hpp"
+#include "quesail/bigquery.hpp"
+#include "quesail/kylin_catalog.hpp"
+#include "quesail/access.hpp"
+#include "quesail/kyuubi_backend.hpp"
+#include "quesail/catalog.hpp"
+#include "quesail/package_design.hpp"
+#include "quesail/database_sql.hpp"
+#include "quesail/mysql_event_design.hpp"
+#include "quesail/sql/compiler/dialect_features.hpp"
+#include "quesail/metadata_cache.hpp"
+#include "quesail/snowflake_catalog.hpp"
+#include "quesail/databricks_catalog.hpp"
+#include "quesail/hive_catalog.hpp"
+#include "quesail/spark_catalog.hpp"
+#include "quesail/impala_catalog.hpp"
 #include "jdbc_catalog.hpp"
 #include "extended_catalog.hpp"
-#include "navidog/sql/compiler/operator_catalog.hpp"
-#include "navidog/query_context.hpp"
-#include "navidog/view_design.hpp"
+#include "quesail/sql/compiler/operator_catalog.hpp"
+#include "quesail/query_context.hpp"
+#include "quesail/view_design.hpp"
 #include "metadata_relation_proofs.hpp"
 #include "database_search_internal.hpp"
 #include "postgres_type_metadata.hpp"
@@ -35,7 +35,7 @@
 #include <QMap>
 #include <algorithm>
 #include <stdexcept>
-namespace navidog {
+namespace quesail {
 namespace {
 QString literal(QString value, const ConnectionProfile &p) {
   if (isMySqlFamily(p.driver))
@@ -1335,4 +1335,4 @@ MetadataSnapshot collectMetadata(Database &db, const ConnectionProfile &p,
   }
   return out;
 }
-} // namespace navidog
+} // namespace quesail

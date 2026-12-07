@@ -1,4 +1,4 @@
-# Navidog 0.54.49
+# Quesail 0.54.49
 
 ## Oracle package completion
 

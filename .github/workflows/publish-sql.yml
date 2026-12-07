@@ -1,4 +1,4 @@
-name: Publish Navidog SQL container
+name: Publish Quesail SQL container
 
 on:
   workflow_dispatch:
@@ -27,8 +27,8 @@ jobs:
           ARCH: ${{ matrix.arch }}
           GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          image="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/navidog-sql"
-          version="$(sed -nE 's/^project\(Navidog VERSION ([0-9.]+) .*/\1/p' CMakeLists.txt)"
+          image="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/quesail-sql"
+          version="$(sed -nE 's/^project\(Quesail VERSION ([0-9.]+) .*/\1/p' CMakeLists.txt)"
           test -n "$version"
           tag="$image:$version-$ARCH"
           docker build --file packaging/container/Dockerfile --label "org.opencontainers.image.version=$version" --tag "$tag" .
@@ -47,8 +47,8 @@ jobs:
         env:
           GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          image="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/navidog-sql"
-          version="$(sed -nE 's/^project\(Navidog VERSION ([0-9.]+) .*/\1/p' CMakeLists.txt)"
+          image="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/quesail-sql"
+          version="$(sed -nE 's/^project\(Quesail VERSION ([0-9.]+) .*/\1/p' CMakeLists.txt)"
           test -n "$version"
           printf '%s\n' "$GHCR_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
           docker buildx imagetools create \

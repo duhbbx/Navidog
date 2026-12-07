@@ -78,9 +78,9 @@ SqlAstView::SqlAstView(QWidget *parent) : QWidget(parent) {
   bar->setContentsMargins(8, 3, 8, 3);
   status_ = new QLabel("点击“解析 AST”，无需执行 SQL。");
   bar->addWidget(status_, 1);
-  auto *copy = new navidog::ui::Button("复制 JSON", "copyUnifiedAst", navidog::ui::QuickActionIcon::Copy);
+  auto *copy = new quesail::ui::Button("复制 JSON", "copyUnifiedAst", quesail::ui::QuickActionIcon::Copy);
   bar->addWidget(copy);
-  auto *collapse = new navidog::ui::Button("收起", "collapseUnifiedAst", navidog::ui::QuickActionIcon::Fold);
+  auto *collapse = new quesail::ui::Button("收起", "collapseUnifiedAst", quesail::ui::QuickActionIcon::Fold);
   bar->addWidget(collapse);
   layout->addLayout(bar);
   tree_ = new QTreeView;
@@ -171,7 +171,7 @@ void SqlAstView::expandBranch(QStandardItem *item) {
     status_->setText("统一 AST · 树已达到 2500 节点，可复制 JSON 查看完整报告");
 }
 
-void SqlAstView::setReport(const navidog::SqlExecutionAnalysis &report) {
+void SqlAstView::setReport(const quesail::SqlExecutionAnalysis &report) {
   reset();
   sourceHash_ = report.sourceHash;
   for (const auto &statement : report.statements) {

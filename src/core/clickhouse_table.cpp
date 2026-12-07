@@ -1,12 +1,12 @@
 #include "clickhouse_table.hpp"
 #include "table_design_internal.hpp"
-#include "navidog/database_tools.hpp"
+#include "quesail/database_tools.hpp"
 #include <QSet>
 #include <QDateTime>
 #include <cmath>
 #include <set>
 
-namespace navidog {
+namespace quesail {
 namespace {
 constexpr auto kind = DatabaseKind::ClickHouse;
 using design::fail;

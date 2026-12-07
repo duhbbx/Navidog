@@ -1,13 +1,13 @@
 #include "frontends.hpp"
-#include "navidog/sql/compiler/dialect_features.hpp"
-#include "navidog/sql/compiler/operator_catalog.hpp"
+#include "quesail/sql/compiler/dialect_features.hpp"
+#include "quesail/sql/compiler/operator_catalog.hpp"
 #include "../postgresql_keywords.hpp"
 #include "../polardb_postgres.hpp"
 #include <algorithm>
 #include <array>
 #include <charconv>
 #include <set>
-namespace navidog::sql::compiler {
+namespace quesail::sql::compiler {
 namespace {
 
 std::optional<bool> partitionValidationSwitch(const PgSettingValue &value) {
@@ -1131,4 +1131,4 @@ int PostgreSQLParser::precedence(std::string_view op) const {
     return 60;
   return Parser::precedence(op);
 }
-} // namespace navidog::sql::compiler
+} // namespace quesail::sql::compiler

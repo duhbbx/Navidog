@@ -1,4 +1,4 @@
-# Navidog 0.54.24
+# Quesail 0.54.24
 
 - Fixed a Windows SDK macro conflict when building the independently downloadable Redis driver adapter.
 - Enabled C++ exception unwinding in modern Windows CI and prevented the macOS Universal build from linking single-architecture Homebrew database clients.

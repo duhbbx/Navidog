@@ -1,6 +1,6 @@
 #pragma once
 
-#include "navidog/types.hpp"
+#include "quesail/types.hpp"
 #include "workspace_pane.hpp"
 #include <functional>
 
@@ -11,8 +11,8 @@ class SshPane final : public WorkspacePane {
 public:
     using TrustHostKey = std::function<bool(const QString&, const QString&)>;
     using RequestSplit = std::function<void(SshPane*, Qt::Orientation)>;
-    using ResolveProfile = std::function<std::optional<navidog::ConnectionProfile>()>;
-    SshPane(navidog::ConnectionProfile, int sessionNumber, TrustHostKey, std::function<void()>,
+    using ResolveProfile = std::function<std::optional<quesail::ConnectionProfile>()>;
+    SshPane(quesail::ConnectionProfile, int sessionNumber, TrustHostKey, std::function<void()>,
             RequestSplit = {}, bool split = false,
             QWidget *parent = nullptr, bool connectNow = true, ResolveProfile = {});
     ~SshPane() override;

@@ -1,5 +1,5 @@
-#include "navidog/federated_query.hpp"
-#include "navidog/catalog.hpp"
+#include "quesail/federated_query.hpp"
+#include "quesail/catalog.hpp"
 #include <algorithm>
 #include <charconv>
 #include <condition_variable>
@@ -7,7 +7,7 @@
 #include <mutex>
 #include <thread>
 
-namespace navidog {
+namespace quesail {
 namespace {
 using namespace sql::compiler;
 using namespace sql::optimizer;
@@ -203,7 +203,7 @@ public:
             }
             columns << quote(QString::fromStdString(column.name));
         }
-        if (columns.empty()) columns << "1 AS navidog_federated_row";
+        if (columns.empty()) columns << "1 AS quesail_federated_row";
         QString sql = "SELECT " + columns.join(", ") + " FROM ";
         if (request.inheritance == TableInheritance::Only) sql += "ONLY ";
         sql += quote(source->nativeSchema) + "." + quote(source->nativeTable);
@@ -396,4 +396,4 @@ sql::optimizer::Interpretation executeFederatedQuery(
     NativeRelationProvider provider(bindings,cancel);
     return executeLocalQueryWithRelations(query,parameters,provider,sourceLimits(cancel,std::move(limits)));
 }
-} // namespace navidog
+} // namespace quesail

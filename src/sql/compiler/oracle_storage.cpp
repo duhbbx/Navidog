@@ -1,9 +1,9 @@
 #include "parser.hpp"
-#include "navidog/sql/compiler/dialect_features.hpp"
+#include "quesail/sql/compiler/dialect_features.hpp"
 #include <charconv>
 #include <limits>
 
-namespace navidog::sql::compiler {
+namespace quesail::sql::compiler {
 namespace {
 using Action = OracleStorageAction;
 using Space = OracleStorageKind;
@@ -348,4 +348,4 @@ Statement Parser::oracleStorageStatement() {
   value->origin = {begin, previous().range.end};
   return statement;
 }
-} // namespace navidog::sql::compiler
+} // namespace quesail::sql::compiler

@@ -1,11 +1,11 @@
 #include "oracle_grouping.hpp"
-#include "navidog/sql/compiler/operator_catalog.hpp"
+#include "quesail/sql/compiler/operator_catalog.hpp"
 #include "parser.hpp"
 #include <algorithm>
 #include <charconv>
 #include <limits>
 
-namespace navidog::sql::compiler {
+namespace quesail::sql::compiler {
 namespace {
 const ModelExpression *groupingLiteral(const ModelStatement &q, ExprId id) {
   const auto &root = q.expressions.at(id);
@@ -97,4 +97,4 @@ void resolveOracleGroupingAll(Compilation &c, ModelStatement &q) {
   q.groupBy = std::move(keys);
   q.oracleGroupingKeysResolved = true;
 }
-} // namespace navidog::sql::compiler
+} // namespace quesail::sql::compiler

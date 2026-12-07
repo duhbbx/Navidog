@@ -1,14 +1,14 @@
-#include "navidog/postgres_materialized_view.hpp"
+#include "quesail/postgres_materialized_view.hpp"
 #include "postgres_catalog_names.hpp"
-#include "navidog/database_tools.hpp"
-#include "navidog/sql.hpp"
+#include "quesail/database_tools.hpp"
+#include "quesail/sql.hpp"
 #include <QJsonArray>
 #include <QRegularExpression>
 #include <QSet>
 #include <QUuid>
 #include <algorithm>
 
-namespace navidog {
+namespace quesail {
 namespace {
 constexpr auto engine = DatabaseKind::PostgreSQL;
 [[noreturn]] void fail(const QString& message) { throw std::runtime_error(message.toStdString()); }
@@ -142,8 +142,8 @@ SourceDesignResult replaceYsqlMaterializedView(Database& db,const ConnectionProf
     const auto owner=before.creationContext.value("pgMatOwner").toString();
     const auto suffix=QUuid::createUuid().toString(QUuid::Id128).left(14);
     auto staged=old,backup=old;
-    staged.object=staged.name="navidog_yb_new_"+suffix;
-    backup.object=backup.name="navidog_yb_old_"+suffix;
+    staged.object=staged.name="quesail_yb_new_"+suffix;
+    backup.object=backup.name="quesail_yb_old_"+suffix;
     staged.key.clear();
     backup.key.clear();
     const auto rename=[&](const CatalogNode& from,const CatalogNode& to,const Cancellation& token) {
@@ -188,7 +188,7 @@ SourceDesignResult replaceYsqlMaterializedView(Database& db,const ConnectionProf
         for (const auto& ddl:attributes(stagedBefore)) read(db,ddl,cancel);
         for (const auto& item:before.creationContext.value("pgMatIndexes").toArray()) {
             const auto index=item.toObject();
-            const auto temporary="navidog_yb_ix_"+suffix+'_'+QString::number(indexNames.size()+1);
+            const auto temporary="quesail_yb_ix_"+suffix+'_'+QString::number(indexNames.size()+1);
             read(db,ysqlCloneIndex(index.value("definition").toString(),staged,temporary),cancel);
             const auto indexPath=ident(staged.schema)+'.'+ident(temporary);
             auto info=read(db,"SELECT s.spcname FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace "

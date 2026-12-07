@@ -1,4 +1,4 @@
-# Navidog 0.53.21
+# Quesail 0.53.21
 
 - MySQL 系 `CREATE TABLE` 新增 `INDEX`、`KEY`、`UNIQUE INDEX`、`UNIQUE KEY` 的解析、校验、补全和同方言生成。索引列补全使用本表列定义并跳过已经加入的列。
 - 临时 MySQL 与 MariaDB 核对了创建后的唯一性、前缀长度、降序键、自动索引名、`SHOW CREATE TABLE` 往返和 `CREATE TABLE AS SELECT` 的输出列索引。

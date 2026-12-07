@@ -5,7 +5,7 @@
 #include <limits>
 #include <set>
 
-namespace navidog::sql::compiler {
+namespace quesail::sql::compiler {
 namespace {
 std::string_view trimOption(std::string_view value) {
   constexpr std::string_view whitespace = " \t\r\n";
@@ -372,4 +372,4 @@ bool Ignite3Parser::customConstraintColumns(BasicConstraint<NamePart, QualifiedN
   index.origin.end = previous().range.end;
   return true;
 }
-} // namespace navidog::sql::compiler
+} // namespace quesail::sql::compiler

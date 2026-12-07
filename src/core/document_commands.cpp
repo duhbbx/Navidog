@@ -1,10 +1,10 @@
-#include "navidog/document_commands.hpp"
-#include "navidog/catalog.hpp"
+#include "quesail/document_commands.hpp"
+#include "quesail/catalog.hpp"
 #include <QJsonDocument>
 #include <QJsonArray>
 #include <QRegularExpression>
 
-namespace navidog {
+namespace quesail {
 namespace {
 QString jsonValue(const QJsonValue& value) {
     const auto encoded = QJsonDocument(QJsonArray{value}).toJson(QJsonDocument::Compact);

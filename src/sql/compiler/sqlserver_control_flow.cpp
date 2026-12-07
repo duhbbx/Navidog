@@ -3,7 +3,7 @@
 #include <algorithm>
 #include <map>
 
-namespace navidog::sql::compiler {
+namespace quesail::sql::compiler {
 namespace {
 enum class PathState { Active, Returned, Broken, Continued, Thrown, Unknown };
 struct ResultShape {

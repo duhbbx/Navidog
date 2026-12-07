@@ -1,4 +1,4 @@
-# Navidog 0.57.6
+# Quesail 0.57.6
 
 - Add sequence folders and object lists for databases with independent sequence objects, including native drivers, PostgreSQL/MySQL protocol presets, and vendor JDBC profiles.
 - Create sequences in the definition workspace. Read properties and generated CREATE DDL, edit supported engines with ALTER, and delete using the existing confirmation flow. Rename and cascade actions are limited to supporting engines.

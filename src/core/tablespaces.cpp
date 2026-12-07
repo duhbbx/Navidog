@@ -1,12 +1,12 @@
-#include "navidog/olap_workbench.hpp"
-#include "navidog/tablespaces.hpp"
-#include "navidog/manual_jdbc_profiles.hpp"
+#include "quesail/olap_workbench.hpp"
+#include "quesail/tablespaces.hpp"
+#include "quesail/manual_jdbc_profiles.hpp"
 #include "jdbc_catalog.hpp"
 #include "postgres_catalog_names.hpp"
-#include "navidog/database_sql.hpp"
-#include "navidog/namespace_design.hpp"
-#include "navidog/sql.hpp"
-#include "navidog/goldendb.hpp"
+#include "quesail/database_sql.hpp"
+#include "quesail/namespace_design.hpp"
+#include "quesail/sql.hpp"
+#include "quesail/goldendb.hpp"
 #include <algorithm>
 
 #include <QRegularExpression>
@@ -16,7 +16,7 @@
 #include <QScopeGuard>
 #include <QVersionNumber>
 
-namespace navidog {
+namespace quesail {
 namespace {
 using Family = TablespaceFamily;
 using Action = TablespaceAction;

@@ -4,14 +4,14 @@
 #include "local_scope.hpp"
 #include "oracle_collection.hpp"
 #include "oracle_qualified_iterator.hpp"
-#include "navidog/sql/compiler/dialect_features.hpp"
-#include "navidog/sql/compiler/operator_catalog.hpp"
+#include "quesail/sql/compiler/dialect_features.hpp"
+#include "quesail/sql/compiler/operator_catalog.hpp"
 #include "parser.hpp"
 #include "sql_literal.hpp"
 #include "sqlserver_local_scalar.hpp"
 #include "sqlserver_control_flow.hpp"
 #include "sqlserver_session.hpp"
-#include "navidog/sql/compiler/script_context.hpp"
+#include "quesail/sql/compiler/script_context.hpp"
 #include <algorithm>
 #include <charconv>
 #include <cmath>
@@ -26,7 +26,7 @@
 #include <unordered_set>
 #include <utility>
 
-namespace navidog::sql::compiler {
+namespace quesail::sql::compiler {
 const char *firebirdDatabaseEventName(FirebirdDatabaseEvent event) {
   switch (event) {
   case FirebirdDatabaseEvent::Connect: return "CONNECT";
@@ -68,7 +68,7 @@ std::optional<Diagnostic> unavailableRoutine(Dialect dialect, const LanguageOpti
   if (hasFeatureGrammar({dialect, options.extension}, SqlFeature::RoutineSqlBody)) return {};
   return Diagnostic{DiagnosticCode::UnsupportedSyntax, {0, sourceBytes},
       dialect == Dialect::TiDB ? "TiDB does not support stored procedures or stored functions" :
-      "Navidog has no SQL routine body compiler for this dialect profile"};
+      "Quesail has no SQL routine body compiler for this dialect profile"};
 }
 void recordDiagnostic(RoutineCompilation &out, std::size_t limit, Diagnostic diagnostic) {
   if (out.diagnostics.size() < std::max<std::size_t>(1, limit)) {
@@ -10250,4 +10250,4 @@ std::string dumpRoutineModel(const RoutineCompilation &c, std::size_t maxBytes,
   out << "]}";
   return std::move(buffer.value);
 }
-} // namespace navidog::sql::compiler
+} // namespace quesail::sql::compiler

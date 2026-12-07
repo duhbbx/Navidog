@@ -3,7 +3,7 @@
 #include "components.hpp"
 #include <QHash>
 
-namespace navidog::ui {
+namespace quesail::ui {
 
 class QuickEntryBar final : public OverflowStrip {
     Q_OBJECT
@@ -31,4 +31,4 @@ private:
     QHash<QString, QToolButton *> categoryButtons_;
 };
 
-} // namespace navidog::ui
+} // namespace quesail::ui

@@ -1,4 +1,4 @@
-# Navidog 0.54.22
+# Quesail 0.54.22
 
 - Added connection types for H2, KingbaseES (金仓), UXDB (优炫), Huawei GaussDB, IBM Db2 LUW, Redis, PolarDB for MySQL and PolarDB for PostgreSQL.
 - H2, KingbaseES, UXDB, GaussDB and Db2 use the shared JDBC helper and the vendor JAR selected in Advanced. H2 supports existing MVStore files and TCP. The JDBC runtime is available in single-architecture builds configured with JDK 25. JDBC connection settings support SSH for remote databases. These five new adapters currently omit dedicated TLS configuration.

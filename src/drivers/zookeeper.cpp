@@ -1,5 +1,5 @@
-#include "navidog/database.hpp"
-#include "navidog/zookeeper_commands.hpp"
+#include "quesail/database.hpp"
+#include "quesail/zookeeper_commands.hpp"
 #include "collector.hpp"
 #include <zookeeper/zookeeper.h>
 #include <QDeadlineTimer>
@@ -8,7 +8,7 @@
 #include <QSemaphore>
 #include <algorithm>
 
-namespace navidog {
+namespace quesail {
 namespace {
 using native::fail;
 using Session = std::unique_ptr<zhandle_t, decltype(&zookeeper_close)>;

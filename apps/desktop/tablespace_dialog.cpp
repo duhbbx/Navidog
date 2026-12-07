@@ -5,7 +5,7 @@
 #include "navigation_pane.hpp"
 #include "query_session_controller.hpp"
 #include "table_pane.hpp"
-#include "navidog/tablespaces.hpp"
+#include "quesail/tablespaces.hpp"
 
 #include <algorithm>
 #include <array>
@@ -16,9 +16,9 @@
 #include <QUuid>
 
 namespace {
-using Action = navidog::TablespaceAction;
-using Family = navidog::TablespaceFamily;
-namespace ui = navidog::ui;
+using Action = quesail::TablespaceAction;
+using Family = quesail::TablespaceFamily;
+namespace ui = quesail::ui;
 namespace appearance = ui::databaseActionForm;
 
 class TablespaceDialog final : public ui::Dialog {
@@ -32,7 +32,7 @@ private:
     bool running_ = false;
 };
 
-QString operationHint(Family family, navidog::DatabaseKind kind, Action action, bool temporary, bool relative) {
+QString operationHint(Family family, quesail::DatabaseKind kind, Action action, bool temporary, bool relative) {
     if (action == Action::DropWithContents)
         return "Db2 会永久删除该表空间及其中的数据，关联对象可能被删除或失效。";
     if (action == Action::Drop) {
@@ -48,7 +48,7 @@ QString operationHint(Family family, navidog::DatabaseKind kind, Action action, 
         return "只能删除空表空间。PostgreSQL 会移除目录中的表空间数据结构。";
     }
     if (action == Action::Create && family == Family::PostgreSql) {
-        if (navidog::usesGaussJdbc(kind) || kind==navidog::DatabaseKind::GBase8c) {
+        if (quesail::usesGaussJdbc(kind) || kind==quesail::DatabaseKind::GBase8c) {
             return relative
                 ? "相对目录位于各节点数据目录的 pg_location 下，最多两级。"
                 : "请填写数据库服务账户可读写的服务器目录。";
@@ -114,7 +114,7 @@ QString operationHint(Family family, navidog::DatabaseKind kind, Action action, 
 }
 }
 
-void MainWindow::tablespaceDialog(const QString& id, const navidog::CatalogNode& node, Action action) {
+void MainWindow::tablespaceDialog(const QString& id, const quesail::CatalogNode& node, Action action) {
     if (service_.busy())
         return;
     if (action == Action::DropWithContents && hasConnectionDrafts(id)) {
@@ -124,23 +124,23 @@ void MainWindow::tablespaceDialog(const QString& id, const navidog::CatalogNode&
     const auto current = std::find_if(profiles_.cbegin(), profiles_.cend(),
         [&](const auto& profile) { return profile.id == id; });
     if (action == Action::Create && current != profiles_.cend() &&
-        navidog::oceanBaseTablespaceDdlLimited(*current, node)) {
+        quesail::oceanBaseTablespaceDdlLimited(*current, node)) {
         ui::MessageDialog::information(this, "新建表空间",
             "当前租户使用 OceanBase 社区版，支持浏览表空间目录，创建表空间需要支持此功能的版本。"
             + (current->serverVersion.isEmpty() ? QString{} : "\n\n服务器版本 " + current->serverVersion));
         return;
     }
     const auto target = databaseToolProfile(id, node);
-    if (!target || !navidog::tablespaceActions(*target, node).contains(action))
+    if (!target || !quesail::tablespaceActions(*target, node).contains(action))
         return;
-    const auto family = navidog::tablespaceFamily(target->driver);
+    const auto family = quesail::tablespaceFamily(target->driver);
     const bool byName = family == Family::OceanBaseMySql && node.kind == "tablespaces";
     const bool moveDatabase = action == Action::SetDatabaseDefault && node.kind == "database";
     const bool oceanBaseDefault = moveDatabase && family == Family::OceanBaseMySql;
     const bool yugabyteDefault = moveDatabase && family==Family::Yugabyte;
     const bool moveIndex = action == Action::MoveIndex;
     const auto title = oceanBaseDefault || yugabyteDefault || (moveDatabase && family==Family::GBase8a) ? QString("设置数据库默认表空间") :
-        moveDatabase ? QString("迁移数据库表空间") : navidog::tablespaceActionName(action);
+        moveDatabase ? QString("迁移数据库表空间") : quesail::tablespaceActionName(action);
     const auto targetName = moveDatabase ? node.database : moveIndex ? node.name : node.object;
     const auto context = targetName.isEmpty() ? target->name : target->name + " / " + targetName;
     const bool create = action == Action::Create;
@@ -194,7 +194,7 @@ void MainWindow::tablespaceDialog(const QString& id, const navidog::CatalogNode&
         ? input((family == Family::PostgreSql || family==Family::GBase8a) ? "服务器目录" : "数据文件", "tablespaceLocation") : nullptr;
     auto* newFilePath = renameFile ? input("新服务器路径", "tablespaceNewFilePath") : nullptr;
     if (location && family == Family::Oracle) location->setPlaceholderText("可由 Oracle 管理");
-    auto* segmentLocations=create && target->driver==navidog::DatabaseKind::Cloudberry
+    auto* segmentLocations=create && target->driver==quesail::DatabaseKind::Cloudberry
         ? new ui::MultiLineInput(form) : nullptr;
     if (segmentLocations) {
         segmentLocations->setObjectName("tablespaceSegmentLocations");
@@ -213,7 +213,7 @@ void MainWindow::tablespaceDialog(const QString& id, const navidog::CatalogNode&
         for (const auto& algorithm : algorithms) encryption->addItem(algorithm,algorithm);
         fields->addRow("加密算法", encryption);
     }
-    auto* relative = create && (navidog::usesGaussJdbc(target->driver) || target->driver==navidog::DatabaseKind::GBase8c)
+    auto* relative = create && (quesail::usesGaussJdbc(target->driver) || target->driver==quesail::DatabaseKind::GBase8c)
         ? new ui::CheckBox("使用相对目录", form) : nullptr;
     if (relative) {
         relative->setObjectName("tablespaceRelativeLocation");
@@ -301,12 +301,12 @@ void MainWindow::tablespaceDialog(const QString& id, const navidog::CatalogNode&
         comment->setMaximumHeight(105);
         fields->addRow("注释", comment);
     }
-    auto* maxSize = (action == Action::ResizeMaxSize || (create && (family==Family::GBase8a || navidog::hasGaussDatabaseNode(target->driver) || navidog::usesGaussWireCatalog(target->driver))))
+    auto* maxSize = (action == Action::ResizeMaxSize || (create && (family==Family::GBase8a || quesail::hasGaussDatabaseNode(target->driver) || quesail::usesGaussWireCatalog(target->driver))))
         ? input("容量上限", "tablespaceMaxSize", node.tableProperties.value("maxSize").toString()) : nullptr;
     if (maxSize) maxSize->setPlaceholderText(family==Family::GBase8a?"例如 10G":"例如 10GB，留空表示不限");
-    if (target->driver==navidog::DatabaseKind::Kingbase && maxSize)
+    if (target->driver==quesail::DatabaseKind::Kingbase && maxSize)
         maxSize->setToolTip("使用 sys_spacequota。由数据库配置决定超限时警告或终止操作。");
-    if (target->driver==navidog::DatabaseKind::UxDb && maxSize)
+    if (target->driver==quesail::DatabaseKind::UxDb && maxSize)
         maxSize->setToolTip("由服务器的 enable_resource_limit 决定是否启用限额检查。");
     auto* db2GrowthEnabled = db2Growth ? new ui::Select(form) : nullptr;
     ui::TextInput* db2Increase = nullptr;
@@ -327,7 +327,7 @@ void MainWindow::tablespaceDialog(const QString& id, const navidog::CatalogNode&
     }
     if (planner) {
         planner->setObjectName("tablespacePlannerOption");
-        planner->addItems(navidog::tablespacePlannerOptions(target->driver));
+        planner->addItems(quesail::tablespacePlannerOptions(target->driver));
         fields->insertRow(fields->rowCount()-1,"规划参数",planner);
         plannerValue->setPlaceholderText("留空恢复服务器默认值");
         const auto populate=[planner,plannerValue,options=node.tableProperties.value("options").toString()] {
@@ -379,7 +379,7 @@ void MainWindow::tablespaceDialog(const QString& id, const navidog::CatalogNode&
     apply->setAutoDefault(false);
     layout->addWidget(buttons);
 
-    navidog::TablespaceRequest request;
+    quesail::TablespaceRequest request;
     request.action = action;
     const auto rebuild = [&] {
         feedback->hide();
@@ -413,7 +413,7 @@ void MainWindow::tablespaceDialog(const QString& id, const navidog::CatalogNode&
         request.enableSetting = logging && logging->isChecked();
         if (segment) {
             const auto selected = segment->currentData().toMap();
-            request.indexStorageKind = static_cast<navidog::IndexStorageKind>(selected.value("kind").toInt());
+            request.indexStorageKind = static_cast<quesail::IndexStorageKind>(selected.value("kind").toInt());
             request.indexIdentity = selected.value("identity").toString();
             request.indexSegment = selected.value("name").toString();
             request.expectedIndexTablespace = selected.value("space").toString();
@@ -422,7 +422,7 @@ void MainWindow::tablespaceDialog(const QString& id, const navidog::CatalogNode&
         request.sizeMiB = size ? size->value() : 64;
         request.temporary = type && (family == Family::Oracle || family == Family::YashanDb) && type->currentIndex() == 1;
         if (type && family == Family::Db2) {
-            using Type = navidog::Db2TablespaceType;
+            using Type = quesail::Db2TablespaceType;
             request.db2Type = type->currentIndex() == 1 ? Type::Large
                 : type->currentIndex() == 2 ? Type::UserTemporary : Type::Regular;
         }
@@ -455,7 +455,7 @@ void MainWindow::tablespaceDialog(const QString& id, const navidog::CatalogNode&
             operationHint(family, target->driver, action, request.temporary, request.relative));
         hint->setVisible(!hint->text().isEmpty());
         try {
-            preview->setPlainText(navidog::tablespaceSql(*target, node, request) + ";");
+            preview->setPlainText(quesail::tablespaceSql(*target, node, request) + ";");
             const bool changed = (action != Action::Rename || request.name != node.object) &&
                 (action != Action::SetOwner || request.owner != node.tableProperties["owner"].toString()) &&
                 (action != Action::SetComment || request.comment != node.comment) &&
@@ -504,8 +504,8 @@ void MainWindow::tablespaceDialog(const QString& id, const navidog::CatalogNode&
         refreshWorkspaceActivity();
     });
     bool refresh = false;
-    connect(&service_, &navidog::QueryService::objectChangeCompleted, &dialog,
-            [&](const QString& done, const navidog::CatalogObjectChangeResult& result) {
+    connect(&service_, &quesail::QueryService::objectChangeCompleted, &dialog,
+            [&](const QString& done, const quesail::CatalogObjectChangeResult& result) {
         if (done != requestId) return;
         dialog.setRunning(false);
         refreshWorkspaceActivity();
@@ -575,8 +575,8 @@ void MainWindow::tablespaceDialog(const QString& id, const navidog::CatalogNode&
             connect(limit, qOverload<int>(&QSpinBox::valueChanged), &dialog, rebuild);
         }
         const auto detailsId = QUuid::createUuid().toString(QUuid::Id128);
-        connect(&service_, &navidog::QueryService::objectDetailsCompleted, &dialog,
-                [&, detailsId, refreshFile, updateIndexDestinations](const QString& done, const navidog::CatalogObjectDetails& result) {
+        connect(&service_, &quesail::QueryService::objectDetailsCompleted, &dialog,
+                [&, detailsId, refreshFile, updateIndexDestinations](const QString& done, const quesail::CatalogObjectDetails& result) {
             if (done != detailsId) return;
             if (defaultSpace) {
                 request.expectedDefault = result.settings.value("databaseDefault").toString();
@@ -631,7 +631,7 @@ void MainWindow::tablespaceDialog(const QString& id, const navidog::CatalogNode&
                 feedback->show();
             }
         });
-        const auto detailsProfile = moveDatabase ? navidog::databaseTablespaceAdmin(*target, node) : *target;
+        const auto detailsProfile = moveDatabase ? quesail::databaseTablespaceAdmin(*target, node) : *target;
         if (!service_.objectDetails(detailsProfile, node, detailsId, moveIndex)) {
             if (destination) destination->setItemText(0, "未能读取表空间");
             if (file) file->setItemText(0, "未能读取数据文件");
@@ -654,10 +654,10 @@ void MainWindow::tablespaceDialog(const QString& id, const navidog::CatalogNode&
     }
 }
 
-void MainWindow::db2TableMoveDialog(const QString& id, const navidog::CatalogNode& node) {
+void MainWindow::db2TableMoveDialog(const QString& id, const quesail::CatalogNode& node) {
     if (service_.busy()) return;
     const auto target = databaseToolProfile(id, node);
-    if (!target || target->http.enabled || !navidog::supportsDb2TableMove(target->driver, node)) return;
+    if (!target || target->http.enabled || !quesail::supportsDb2TableMove(target->driver, node)) return;
 
     const auto activeDraft = [&] {
         if (querySessions_->hasActiveTransaction(id, &target->database)) return true;
@@ -670,8 +670,8 @@ void MainWindow::db2TableMoveDialog(const QString& id, const navidog::CatalogNod
         }
         return false;
     };
-    const auto qualified = navidog::quoteIdentifier(node.schema, target->driver) + '.' +
-        navidog::quoteIdentifier(node.object, target->driver);
+    const auto qualified = quesail::quoteIdentifier(node.schema, target->driver) + '.' +
+        quesail::quoteIdentifier(node.object, target->driver);
     TablespaceDialog dialog(this);
     dialog.setObjectName("db2TableMoveDialog");
     dialog.setProperty("databaseAction", true);
@@ -714,8 +714,8 @@ void MainWindow::db2TableMoveDialog(const QString& id, const navidog::CatalogNod
     apply->setAutoDefault(false);
     layout->addWidget(buttons);
 
-    navidog::Db2TableMoveState state;
-    navidog::Db2TableMoveRequest request;
+    quesail::Db2TableMoveState state;
+    quesail::Db2TableMoveRequest request;
     const auto readId = QUuid::createUuid().toString(QUuid::WithoutBraces);
     const auto moveId = QUuid::createUuid().toString(QUuid::WithoutBraces);
     bool working = false;
@@ -736,7 +736,7 @@ void MainWindow::db2TableMoveDialog(const QString& id, const navidog::CatalogNod
         request = {state.placement, selected(0), selected(1), selected(2), keep->isChecked()};
         QString sql;
         if (available) {
-            try { sql = navidog::db2TableMoveSql(*target, node, request); }
+            try { sql = quesail::db2TableMoveSql(*target, node, request); }
             catch (const std::exception&) {}
         }
         preview->setPlainText(sql);
@@ -759,8 +759,8 @@ void MainWindow::db2TableMoveDialog(const QString& id, const navidog::CatalogNod
     connect(keep, &QCheckBox::toggled, &dialog, rebuild);
     connect(close, &QPushButton::clicked, &dialog, &QDialog::reject);
     connect(refresh, &QPushButton::clicked, &dialog, load);
-    connect(&service_, &navidog::QueryService::db2TableMoveStateCompleted, &dialog,
-        [&](const QString& requestId, navidog::Db2TableMoveState current) {
+    connect(&service_, &quesail::QueryService::db2TableMoveStateCompleted, &dialog,
+        [&](const QString& requestId, quesail::Db2TableMoveState current) {
             if (requestId != readId) return;
             state = std::move(current);
             working = false;
@@ -803,8 +803,8 @@ void MainWindow::db2TableMoveDialog(const QString& id, const navidog::CatalogNod
         rebuild();
         report("Db2 正在迁移数据。迁移耗时取决于数据量和当前负载。");
     });
-    connect(&service_, &navidog::QueryService::db2TableMoveCompleted, &dialog,
-        [&](const QString& requestId, const navidog::Db2TableMoveResult& result) {
+    connect(&service_, &quesail::QueryService::db2TableMoveCompleted, &dialog,
+        [&](const QString& requestId, const quesail::Db2TableMoveResult& result) {
             if (requestId != moveId) return;
             dialog.setRunning(false);
             close->setEnabled(true);
@@ -830,15 +830,15 @@ void MainWindow::db2TableMoveDialog(const QString& id, const navidog::CatalogNod
     dialog.exec();
 }
 
-void MainWindow::innoDbTablespaceTransportDialog(const QString& id, const navidog::CatalogNode& node) {
-    using Transport = navidog::InnoDbTransportAction;
+void MainWindow::innoDbTablespaceTransportDialog(const QString& id, const quesail::CatalogNode& node) {
+    using Transport = quesail::InnoDbTransportAction;
     if (service_.busy()) return;
     const auto target = databaseToolProfile(id, node);
     if (!target || target->readOnly || target->http.enabled ||
-        !navidog::supportsInnoDbTablespaceTransport(target->driver, node))
+        !quesail::supportsInnoDbTablespaceTransport(target->driver, node))
         return;
 
-    const auto qualified = navidog::tableQualifiedName(*target, node);
+    const auto qualified = quesail::tableQualifiedName(*target, node);
     const auto activeDraft = [&] {
         return hasTableDataDraft(id, node) || querySessions_->hasActiveTransaction(id, &target->database);
     };
@@ -881,7 +881,7 @@ void MainWindow::innoDbTablespaceTransportDialog(const QString& id, const navido
 
     const auto readId = QUuid::createUuid().toString();
     const auto applyId = QUuid::createUuid().toString();
-    navidog::InnoDbTransportState state;
+    quesail::InnoDbTransportState state;
     bool working = false;
     auto action = Transport::Discard;
     const auto report = [&](const QString& message, bool error = false) {
@@ -905,7 +905,7 @@ void MainWindow::innoDbTablespaceTransportDialog(const QString& id, const navido
             ? "请先从结构、引擎版本和页大小兼容的源表导出表空间，在服务端放置对应的 .ibd 与 .cfg 文件。"
               "加密表空间须按服务端要求同时放置密钥传输文件。"
             : "丢弃会移除此表的数据文件，表定义会保留。请先备份原有数据。执行需要表级锁，可能等待其他会话结束。");
-        preview->setPlainText(available ? navidog::innoDbTransportSql(*target, node, action) + ";" : QString{});
+        preview->setPlainText(available ? quesail::innoDbTransportSql(*target, node, action) + ";" : QString{});
         apply->setText(state.discarded ? "导入表空间" : "丢弃表空间");
         apply->setIcon(ui::quickActionIcon(state.discarded ? ui::QuickActionIcon::Import : ui::QuickActionIcon::Remove, false));
         refresh->setEnabled(!working);
@@ -929,8 +929,8 @@ void MainWindow::innoDbTablespaceTransportDialog(const QString& id, const navido
     connect(refresh, &QPushButton::clicked, &dialog, load);
     connect(confirm, &QLineEdit::textChanged, &dialog, updateApply);
     connect(staged, &QCheckBox::toggled, &dialog, updateApply);
-    connect(&service_, &navidog::QueryService::innoDbTransportInspected, &dialog,
-        [&](const QString& requestId, navidog::InnoDbTransportState current) {
+    connect(&service_, &quesail::QueryService::innoDbTransportInspected, &dialog,
+        [&](const QString& requestId, quesail::InnoDbTransportState current) {
             if (requestId != readId) return;
             state = std::move(current);
             working = false;
@@ -953,8 +953,8 @@ void MainWindow::innoDbTablespaceTransportDialog(const QString& id, const navido
         render();
         report("正在等待 InnoDB 执行操作…");
     });
-    connect(&service_, &navidog::QueryService::innoDbTransportCompleted, &dialog,
-        [&](const QString& requestId, const navidog::InnoDbTransportResult& result) {
+    connect(&service_, &quesail::QueryService::innoDbTransportCompleted, &dialog,
+        [&](const QString& requestId, const quesail::InnoDbTransportResult& result) {
             if (requestId != applyId) return;
             const bool imported = action == Transport::Import;
             state = {};

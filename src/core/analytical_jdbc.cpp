@@ -1,7 +1,7 @@
-#include "navidog/analytical_jdbc.hpp"
-#include "navidog/database_tools.hpp"
-#include "navidog/data_edit.hpp"
-#include "navidog/olap_workbench.hpp"
+#include "quesail/analytical_jdbc.hpp"
+#include "quesail/database_tools.hpp"
+#include "quesail/data_edit.hpp"
+#include "quesail/olap_workbench.hpp"
 
 #include "jdbc_catalog.hpp"
 #include "table_design_internal.hpp"
@@ -10,7 +10,7 @@
 #include <QDataStream>
 #include <QIODevice>
 
-namespace navidog {
+namespace quesail {
 namespace {
 using K=DatabaseKind;
 using design::fail;

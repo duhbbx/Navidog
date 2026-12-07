@@ -42,13 +42,13 @@
 #include <QStyledItemDelegate>
 #include <QTabBar>
 #include <QTabWidget>
-#include "navidog/database_types.hpp"
+#include "quesail/database_types.hpp"
 #include "quick_action_icons.hpp"
 class QSortFilterProxyModel;
 class QStandardItemModel;
 
 // Native Qt controls, central theme and consistent defaults. No browser runtime.
-namespace navidog::ui {
+namespace quesail::ui {
 // Non-activating hint placement shared by editor completion and diagnostics.
 // Keep the entire caret line clear, including when Qt flips a popup upwards.
 inline bool placeEditorHint(QWidget *hint,const QRect &caret,int gap) {
@@ -112,10 +112,10 @@ protected:
         return QFrame::event(event);
     }
 };
-inline QIcon databaseIcon(navidog::DatabaseKind kind){
-    using K=navidog::DatabaseKind;
+inline QIcon databaseIcon(quesail::DatabaseKind kind){
+    using K=quesail::DatabaseKind;
     if (kind == K::Ssh) return quickActionIcon(QuickActionIcon::Terminal);
-    auto artwork = navidog::databaseKindKey(kind);
+    auto artwork = quesail::databaseKindKey(kind);
     switch (kind) {
     case K::CustomJdbc: artwork = "jdbcx"; break;
     case K::CustomMySql: artwork = "mysql"; break;
@@ -160,7 +160,7 @@ inline QIcon databaseIcon(navidog::DatabaseKind kind){
 }
 
 // Connection pickers retain the native combo box icon slot and menu layout.
-inline QIcon connectionListIcon(navidog::DatabaseKind kind) {
+inline QIcon connectionListIcon(quesail::DatabaseKind kind) {
     static QHash<int, QIcon> icons;
     const auto key = static_cast<int>(kind);
     const auto existing = icons.constFind(key);

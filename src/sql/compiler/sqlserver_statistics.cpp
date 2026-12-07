@@ -3,7 +3,7 @@
 #include <algorithm>
 #include <array>
 
-namespace navidog::sql::compiler {
+namespace quesail::sql::compiler {
 namespace {
 using Option = SqlServerStatisticsOptionKind;
 constexpr std::array<std::string_view, 11> statisticsOptions{
@@ -263,4 +263,4 @@ void validateSqlServerStatisticsOptions(Compilation &compilation,
     }
   }
 }
-} // namespace navidog::sql::compiler
+} // namespace quesail::sql::compiler

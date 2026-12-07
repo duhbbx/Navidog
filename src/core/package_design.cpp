@@ -1,15 +1,15 @@
-#include "navidog/informix.hpp"
+#include "quesail/informix.hpp"
 #include "jdbc_catalog.hpp"
-#include "navidog/package_design.hpp"
-#include "navidog/database_sql.hpp"
-#include "navidog/sql.hpp"
+#include "quesail/package_design.hpp"
+#include "quesail/database_sql.hpp"
+#include "quesail/sql.hpp"
 #include <QHash>
 #include <QRegularExpression>
 #include <QVersionNumber>
 #include <algorithm>
 #include <stdexcept>
 
-namespace navidog {
+namespace quesail {
 namespace {
 using K = DatabaseKind;
 bool transwarp(K k) { return usesTranswarpWarehouse(k); }
@@ -741,7 +741,7 @@ void openTenBasePackageSource(const QueryResult &r, const ConnectionProfile &p,
     }
     QString delimiter;
     for (const auto *candidate :
-         {"$navidog$", "$ndg_package$", "$ndg_package_source$"})
+         {"$quesail$", "$ndg_package$", "$ndg_package_source$"})
         if (!payload.contains(candidate)) {
             delimiter = candidate;
             break;
@@ -827,7 +827,7 @@ void ivoryPackageSource(const QueryResult &r, const ConnectionProfile &p,
         d.creationContext["readOnlyReason"] = "IvorySQL 系统程序包仅支持查看定义";
     }
     QString delimiter;
-    for (const auto *candidate : {"$navidog$", "$ndg_package$", "$ndg_package_source$"}) {
+    for (const auto *candidate : {"$quesail$", "$ndg_package$", "$ndg_package_source$"}) {
         if (source.contains(candidate))
             continue;
         delimiter = candidate;
@@ -957,14 +957,14 @@ void uxPackageContext(Database &db, const QueryResult &r,
     if (!whitelist.isEmpty() && whitelist != "{}" && !hasAccessors) {
         const auto entries = read(
             db,
-            "SELECT 0 AS navidog_position,accessors::text AS navidog_value "
+            "SELECT 0 AS quesail_position,accessors::text AS quesail_value "
             "FROM ux_catalog.ux_accessible WHERE unit_kind='k' AND unit_oid=" +
                 oid +
                 " UNION ALL SELECT u.ordinality,u.member FROM "
                 "ux_catalog.ux_accessible a,unnest(a.accessors) WITH "
                 "ORDINALITY AS u(member,ordinality) WHERE a.unit_kind='k' AND "
                 "a.unit_oid=" +
-                oid + " ORDER BY navidog_position",
+                oid + " ORDER BY quesail_position",
             cancel, {5001, 2 * 1024 * 1024, 1024 * 1024});
         if (entries.rows.size() < 2 || entries.rows[0].value(0).toInt() != 0 ||
             entries.rows[0].value(1).toString().trimmed() != whitelist)
@@ -1451,7 +1451,7 @@ CatalogResult loadPackageCatalog(Database &db, const ConnectionProfile &p,
                   " AND RDB$PACKAGE_BODY_SOURCE IS NOT NULL";
         else if (p.driver == K::XuguDb)
             sql = "SELECT CASE WHEN LENGTH(p.BODY)>0 THEN 1 ELSE 0 END AS "
-                  "navidog_body_exists" +
+                  "quesail_body_exists" +
                   xuguCatalog(n) +
                   " AND p.PACK_NAME=" + lit(n.object, p.driver);
         else if (postgresPackages(p.driver)) {
@@ -1471,7 +1471,7 @@ CatalogResult loadPackageCatalog(Database &db, const ConnectionProfile &p,
                                                     : "pkgbodyinitsrc") +
                     ",'')))>0";
             sql = "SELECT CASE WHEN " + predicate +
-                  " THEN 1 ELSE 0 END AS navidog_body_exists FROM " +
+                  " THEN 1 ELSE 0 END AS quesail_body_exists FROM " +
                   postgresPackageTable(p.driver) + " p JOIN " +
                   postgresNamespaceTable(p.driver) +
                   " n ON n.oid=p.pkgnamespace WHERE n.nspname=" +
@@ -1487,7 +1487,7 @@ CatalogResult loadPackageCatalog(Database &db, const ConnectionProfile &p,
             b.detail =
                 truth(r.rows[0].value(0).toString()) ? "VALID" : "INVALID";
         if (exists && (postgresPackages(p.driver) || p.driver == K::XuguDb))
-            exists = truth(value(r, r.rows[0], "navidog_body_exists"));
+            exists = truth(value(r, r.rows[0], "quesail_body_exists"));
         if (exists)
             out.nodes << b;
         else if (p.driver == K::MariaDB) {
@@ -1838,7 +1838,7 @@ QString packageScript(Database &db, const ConnectionProfile &p,
             << "SET ENVIRONMENT SQLMODE 'ORACLE';";
     if (p.driver == K::MariaDB) {
         QString delimiter;
-        for (const auto *candidate : {"$$", "//", "%%", "//NAVIDOG//"}) {
+        for (const auto *candidate : {"$$", "//", "%%", "//QUESAIL//"}) {
             if (std::none_of(
                     definitions.cbegin(), definitions.cend(),
                     [&](const auto &d) { return d.sql.contains(candidate); })) {
@@ -1848,8 +1848,8 @@ QString packageScript(Database &db, const ConnectionProfile &p,
         }
         if (delimiter.isEmpty())
             fail("无法为包定义选择脚本结束符");
-        sql << "SET @navidog_package_sql_mode = @@SESSION.sql_mode;"
-            << "SET @navidog_package_collation = "
+        sql << "SET @quesail_package_sql_mode = @@SESSION.sql_mode;"
+            << "SET @quesail_package_collation = "
                "@@SESSION.collation_connection;"
             << "DELIMITER " + delimiter;
         for (const auto &d : definitions) {
@@ -1861,9 +1861,9 @@ QString packageScript(Database &db, const ConnectionProfile &p,
                            lit(collation, p.driver) + delimiter;
             sql << d.sql + '\n' + delimiter;
         }
-        sql << "SET SESSION collation_connection=@navidog_package_collation" +
+        sql << "SET SESSION collation_connection=@quesail_package_collation" +
                    delimiter;
-        sql << "SET SESSION sql_mode=@navidog_package_sql_mode" + delimiter
+        sql << "SET SESSION sql_mode=@quesail_package_sql_mode" + delimiter
             << "DELIMITER ;";
     } else if (transwarp(p.driver)) {
         sql << "!set plsqlUseSlash true" << "SET plsql.use.slash=true;"
@@ -1873,7 +1873,7 @@ QString packageScript(Database &db, const ConnectionProfile &p,
         sql << "SET plsql.use.slash=false;" << "!set plsqlUseSlash false";
     } else if (p.driver == K::GoldenDb) {
         QString delimiter;
-        for (const auto *candidate : {"$$", "//", "%%", "//NAVIDOG//"})
+        for (const auto *candidate : {"$$", "//", "%%", "//QUESAIL//"})
             if (std::none_of(
                     definitions.cbegin(), definitions.cend(),
                     [&](const auto &d) { return d.sql.contains(candidate); })) {
@@ -2299,4 +2299,4 @@ SourceDesignResult applyPackageChanges(const ConnectionProfile &p,
         return r;
     }
 }
-} // namespace navidog
+} // namespace quesail

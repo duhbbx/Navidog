@@ -1,4 +1,4 @@
-# Navidog 0.58.62
+# Quesail 0.58.62
 
 - Edit or delete Weaviate records from collection, tenant and GraphQL result rows. Writes use the verified collection, tenant and UUID.
 - Saves patch the changed properties and vectors. The editor checks for changes immediately before sending a write.

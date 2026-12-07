@@ -2,7 +2,7 @@
 """JSON-line PostgreSQL raw-parser probe; no server or SQL execution.
 
 The optional GPL pglast adapter is verified against its pinned wheel and kept
-in the ignored audit cache. It is never imported by or linked into Navidog.
+in the ignored audit cache. It is never imported by or linked into Quesail.
 """
 import argparse
 import hashlib

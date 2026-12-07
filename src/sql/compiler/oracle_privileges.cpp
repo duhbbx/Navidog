@@ -3,7 +3,7 @@
 #include <algorithm>
 #include <set>
 
-namespace navidog::sql::compiler {
+namespace quesail::sql::compiler {
 namespace {
 using Syntax = BasicOraclePrivilegeChange<NamePart, QualifiedName>;
 using Model = BasicOraclePrivilegeChange<std::string, std::vector<std::string>>;
@@ -297,4 +297,4 @@ void validateOraclePrivilege(Compilation &compilation, const ModelStatement &sta
         compilation.report(DiagnosticCode::UnknownColumn, item.columnOrigins[i], "unknown column in privilege target: " + item.columns[i]);
     }
 }
-} // namespace navidog::sql::compiler
+} // namespace quesail::sql::compiler

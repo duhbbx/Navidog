@@ -1,6 +1,6 @@
-#include "navidog/sql/compiler/compiler.hpp"
-#include "navidog/sql/compiler/conversion.hpp"
-#include "navidog/sql/compiler/script_context.hpp"
+#include "quesail/sql/compiler/compiler.hpp"
+#include "quesail/sql/compiler/conversion.hpp"
+#include "quesail/sql/compiler/script_context.hpp"
 #include <algorithm>
 #include <cctype>
 #include <filesystem>
@@ -12,7 +12,7 @@
 #include <stdexcept>
 
 namespace fs = std::filesystem;
-namespace sql = navidog::sql::compiler;
+namespace sql = quesail::sql::compiler;
 
 namespace {
 constexpr std::pair<sql::DiagnosticCode, std::string_view> diagnosticNames[] = {
@@ -425,7 +425,7 @@ void runSuite(const fs::path &path, Counts &counts) {
 
 int main(int argc, char **argv) {
   if (argc != 2) {
-    std::cerr << "Usage: navidog-sql-syntax-tests <fixture-directory-or-sqltest-file>\n";
+    std::cerr << "Usage: quesail-sql-syntax-tests <fixture-directory-or-sqltest-file>\n";
     return 2;
   }
   try {

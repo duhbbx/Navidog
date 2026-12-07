@@ -1,8 +1,8 @@
 #include "frontends.hpp"
-#include "navidog/sql/compiler/dialect_features.hpp"
+#include "quesail/sql/compiler/dialect_features.hpp"
 #include <algorithm>
 #include <array>
-namespace navidog::sql::compiler {
+namespace quesail::sql::compiler {
 MariaDBParser::MariaDBParser(Compilation &c) : MySQLParser(c) {}
 Parser::DmlGrammar MariaDBParser::dmlGrammar() const {
   auto grammar = MySQLParser::dmlGrammar();
@@ -137,4 +137,4 @@ ExprId MariaDBParser::specializedValue() {
   return node({ExprKind::SequenceValue, {first.range.begin, previous().range.end},
                std::move(operation), std::move(sequence), std::move(arguments)});
 }
-} // namespace navidog::sql::compiler
+} // namespace quesail::sql::compiler

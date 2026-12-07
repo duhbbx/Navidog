@@ -1,9 +1,9 @@
-# Navidog 0.56.8
+# Quesail 0.56.8
 
 ## English
 
 - MySQL stored procedures can now run as debug copies in a user-selected test database. Set breakpoints, continue, step through executed statements, inspect parameters and local variables, and stop the run from the routine editor.
-- Debug copies use independent sessions and the test connection's permissions. Navidog rolls back uncommitted work and removes its temporary objects at the end of the run. See the [database debugger guide](design/database-debugger.md) for supported syntax and test database requirements.
+- Debug copies use independent sessions and the test connection's permissions. Quesail rolls back uncommitted work and removes its temporary objects at the end of the run. See the [database debugger guide](design/database-debugger.md) for supported syntax and test database requirements.
 
 ## 简体中文
 

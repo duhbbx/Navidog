@@ -1,26 +1,26 @@
-#include "navidog/intersystems.hpp"
-#include "navidog/materialize.hpp"
-#include "navidog/questdb.hpp"
-#include "navidog/risingwave.hpp"
-#include "navidog/tdengine.hpp"
-#include "navidog/iotdb.hpp"
-#include "navidog/cnosdb.hpp"
-#include "navidog/kwdb.hpp"
-#include "navidog/bigquery.hpp"
-#include "navidog/manticore.hpp"
-#include "navidog/access.hpp"
-#include "navidog/hive_catalog.hpp"
-#include "navidog/transwarp_catalog.hpp"
-#include "navidog/spark_catalog.hpp"
-#include "navidog/impala_catalog.hpp"
-#include "navidog/bulk_tables.hpp"
+#include "quesail/intersystems.hpp"
+#include "quesail/materialize.hpp"
+#include "quesail/questdb.hpp"
+#include "quesail/risingwave.hpp"
+#include "quesail/tdengine.hpp"
+#include "quesail/iotdb.hpp"
+#include "quesail/cnosdb.hpp"
+#include "quesail/kwdb.hpp"
+#include "quesail/bigquery.hpp"
+#include "quesail/manticore.hpp"
+#include "quesail/access.hpp"
+#include "quesail/hive_catalog.hpp"
+#include "quesail/transwarp_catalog.hpp"
+#include "quesail/spark_catalog.hpp"
+#include "quesail/impala_catalog.hpp"
+#include "quesail/bulk_tables.hpp"
 #include "ignite2_objects.hpp"
 #include "dolt_catalog.hpp"
-#include "navidog/tdsql_table.hpp"
-#include "navidog/database_tools.hpp"
-#include "navidog/document_commands.hpp"
-#include "navidog/snowflake_catalog.hpp"
-#include "navidog/databricks_catalog.hpp"
+#include "quesail/tdsql_table.hpp"
+#include "quesail/database_tools.hpp"
+#include "quesail/document_commands.hpp"
+#include "quesail/snowflake_catalog.hpp"
+#include "quesail/databricks_catalog.hpp"
 #include "table_design_internal.hpp"
 
 #include <QJsonArray>
@@ -28,7 +28,7 @@
 #include <QSet>
 #include <algorithm>
 
-namespace navidog {
+namespace quesail {
 namespace {
 using K = DatabaseKind;
 using A = BulkTableAction;

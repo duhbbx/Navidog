@@ -1,7 +1,7 @@
 #include "db2z_storage.hpp"
 #include <algorithm>
 
-namespace navidog::sql::compiler {
+namespace quesail::sql::compiler {
 namespace {
 
 Diagnostic invalid(SourceRange range, std::string message) {
@@ -290,4 +290,4 @@ std::optional<Diagnostic> Db2zScriptStorage::checkTable(const Db2zTableOptions &
   return {};
 }
 
-} // namespace navidog::sql::compiler
+} // namespace quesail::sql::compiler

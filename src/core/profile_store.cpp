@@ -1,7 +1,7 @@
-#include "navidog/profile_store.hpp"
-#include "navidog/credentials.hpp"
-#include "navidog/local_store.hpp"
-#include "navidog/secret_store.hpp"
+#include "quesail/profile_store.hpp"
+#include "quesail/credentials.hpp"
+#include "quesail/local_store.hpp"
+#include "quesail/secret_store.hpp"
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -11,7 +11,7 @@
 #include <QSaveFile>
 #include <stdexcept>
 
-namespace navidog {
+namespace quesail {
 ConnectionProfile connectionProfileFromJson(const QJsonObject& o) {
     ConnectionProfile p;
     p.groupId = o["groupId"].toString();
@@ -163,4 +163,4 @@ void ProfileStore::saveWorkspace(const WorkspaceProfiles &workspace) const {
     if (file.write(bytes) != bytes.size() || !file.commit())
         throw std::runtime_error("连接配置保存失败");
 }
-} // namespace navidog
+} // namespace quesail

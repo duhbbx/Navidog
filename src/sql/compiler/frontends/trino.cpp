@@ -1,10 +1,10 @@
 #include "frontends.hpp"
-#include "navidog/sql/compiler/dialect_features.hpp"
+#include "quesail/sql/compiler/dialect_features.hpp"
 #include "../sql_literal.hpp"
 #include "../trino_prepared.hpp"
 #include <algorithm>
 
-namespace navidog::sql::compiler {
+namespace quesail::sql::compiler {
 
 namespace {
 constexpr std::pair<std::string_view, TrinoExplainType> explainTypes[] = {
@@ -715,4 +715,4 @@ ExprId TrinoParser::postfix(ExprId base) {
   return base;
 }
 
-} // namespace navidog::sql::compiler
+} // namespace quesail::sql::compiler

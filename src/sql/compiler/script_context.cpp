@@ -1,12 +1,12 @@
-#include "navidog/sql/compiler/script_context.hpp"
-#include "navidog/sql/compiler/conversion.hpp"
+#include "quesail/sql/compiler/script_context.hpp"
+#include "quesail/sql/compiler/conversion.hpp"
 #include "parser.hpp"
 #include "oracle_partition.hpp"
 #include "postgres_extension.hpp"
 #include "postgres_subscription.hpp"
 #include "postgres_temporal_constraints.hpp"
-#include "navidog/sql/compiler/dialect_features.hpp"
-#include "navidog/sql/compiler/operator_catalog.hpp"
+#include "quesail/sql/compiler/dialect_features.hpp"
+#include "quesail/sql/compiler/operator_catalog.hpp"
 #include "db2_registers.hpp"
 #include "db2z_storage.hpp"
 #include "mysql_variables.hpp"
@@ -26,7 +26,7 @@
 #include <unordered_set>
 #include <utility>
 
-namespace navidog::sql::compiler {
+namespace quesail::sql::compiler {
 namespace {
 bool mysql(Dialect d) {
   return isMySqlDialect(d);
@@ -6733,4 +6733,4 @@ std::optional<Diagnostic> applyTableAlterations(
                       "a table must have a visible column"};
   return {};
 }
-} // namespace navidog::sql::compiler
+} // namespace quesail::sql::compiler

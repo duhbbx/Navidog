@@ -1,9 +1,9 @@
 #pragma once
 
-#include "navidog/sql/compiler/compiler.hpp"
+#include "quesail/sql/compiler/compiler.hpp"
 #include <array>
 
-namespace navidog::sql::compiler {
+namespace quesail::sql::compiler {
 
 inline constexpr std::array<std::string_view, 8> firebirdDecFloatRoundingNames{
     "CEILING", "UP", "HALF_UP", "HALF_EVEN", "HALF_DOWN", "DOWN", "FLOOR", "REROUND"};
@@ -19,4 +19,4 @@ inline constexpr std::uint8_t firebirdDecFloatTrapBit(std::size_t index) {
 }
 inline constexpr std::uint8_t allFirebirdDecFloatTraps = firebirdDecFloatTrapBit(firebirdDecFloatTrapNames.size()) - 1;
 
-} // namespace navidog::sql::compiler
+} // namespace quesail::sql::compiler

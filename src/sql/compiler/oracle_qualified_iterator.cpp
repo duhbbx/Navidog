@@ -7,7 +7,7 @@
 #include <algorithm>
 #include <charconv>
 
-namespace navidog::sql::compiler {
+namespace quesail::sql::compiler {
 std::shared_ptr<const TableDefinition> oracleIteratorDeclaredRecord(const NameResolutionContext &names,
     const BasicTypeSpec<std::vector<std::string>> &type) {
   if (type.name.empty() || type.name.size() > 2 ||

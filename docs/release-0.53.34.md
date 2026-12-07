@@ -1,4 +1,4 @@
-# Navidog 0.53.34
+# Quesail 0.53.34
 
 - PostgreSQL 查询支持 `FROM generate_series(…)`、LATERAL 和 `WITH ORDINALITY`。补全可在表引用中提示该函数，在调用后提示序号关键字，并识别输出值与序号的别名。
 - 已确认来自 `pg_catalog` 的整数或 bigint 重载支持本地关系规划与执行。常量参数提供准确行数和唯一性证明，动态参数使用保守估算。本地执行检查零步长、空值、方向、整数端点和输出预算。

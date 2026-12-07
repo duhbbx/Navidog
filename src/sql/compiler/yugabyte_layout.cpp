@@ -4,7 +4,7 @@
 #include <unordered_map>
 #include <unordered_set>
 
-namespace navidog::sql::compiler {
+namespace quesail::sql::compiler {
 namespace {
 using BoundKind = YugabyteSplitBoundKind;
 using Order = YugabyteIndexOrder;
@@ -148,4 +148,4 @@ void validateYugabyteTableLayout(Compilation &c, const ModelStatement &q) {
     previous = valid ? &point : nullptr;
   }
 }
-} // namespace navidog::sql::compiler
+} // namespace quesail::sql::compiler

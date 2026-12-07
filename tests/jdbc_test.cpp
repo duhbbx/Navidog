@@ -1,23 +1,23 @@
-#include "navidog/bulk_tables.hpp"
-#include "navidog/query_parameters.hpp"
+#include "quesail/bulk_tables.hpp"
+#include "quesail/query_parameters.hpp"
 #include "jdbc_bridge.hpp"
-#include "navidog/catalog.hpp"
-#include "navidog/credentials.hpp"
-#include "navidog/metadata_cache.hpp"
-#include "navidog/database.hpp"
-#include "navidog/database_sql.hpp"
-#include "navidog/driver_packages.hpp"
-#include "navidog/database_tools.hpp"
-#include "navidog/query_context.hpp"
-#include "navidog/query_service.hpp"
-#include "navidog/query_plan.hpp"
-#include "navidog/estimated_plan.hpp"
-#include "navidog/table_design.hpp"
-#include "navidog/trigger_design.hpp"
-#include "navidog/object_management.hpp"
-#include "navidog/profile_store.hpp"
-#include "navidog/ssh_tunnel.hpp"
-#include "navidog/scheduled_jobs.hpp"
+#include "quesail/catalog.hpp"
+#include "quesail/credentials.hpp"
+#include "quesail/metadata_cache.hpp"
+#include "quesail/database.hpp"
+#include "quesail/database_sql.hpp"
+#include "quesail/driver_packages.hpp"
+#include "quesail/database_tools.hpp"
+#include "quesail/query_context.hpp"
+#include "quesail/query_service.hpp"
+#include "quesail/query_plan.hpp"
+#include "quesail/estimated_plan.hpp"
+#include "quesail/table_design.hpp"
+#include "quesail/trigger_design.hpp"
+#include "quesail/object_management.hpp"
+#include "quesail/profile_store.hpp"
+#include "quesail/ssh_tunnel.hpp"
+#include "quesail/scheduled_jobs.hpp"
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QElapsedTimer>
@@ -35,7 +35,7 @@
 #include <future>
 #include <thread>
 
-using namespace navidog;
+using namespace quesail;
 
 class JdbcTest final : public QObject {
     Q_OBJECT
@@ -49,7 +49,7 @@ private slots:
             QCoreApplication::setOrganizationName(organization);
             QSettings::setDefaultFormat(format);
         });
-        QCoreApplication::setOrganizationName("Navidog-JavaLaunch-Contract-Test");
+        QCoreApplication::setOrganizationName("Quesail-JavaLaunch-Contract-Test");
         QSettings::setDefaultFormat(QSettings::IniFormat);
         QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, directory.path());
         QCOMPARE(javaLaunchSettings().maximumHeapMiB, 384);
@@ -58,7 +58,7 @@ private slots:
         settings.initialHeapMiB = 32;
         settings.maximumHeapMiB = 1024;
         settings.vmOptions = {"-Duser.timezone=Asia/Shanghai", "-Downed.value=space remains one argument"};
-        settings.environment = {{"NAVIDOG_OWNED_ENV", "value with spaces"}, {"EMPTY", ""}};
+        settings.environment = {{"QUESAIL_OWNED_ENV", "value with spaces"}, {"EMPTY", ""}};
         settings.removedEnvironment = {"REMOVE_OWNED_ENV"};
         QVERIFY(saveJavaLaunchSettings(settings));
         const auto loaded = javaLaunchSettings();
@@ -73,7 +73,7 @@ private slots:
         const auto environment = javaLaunchEnvironment(loaded, inherited);
         QVERIFY(!environment.contains("REMOVE_OWNED_ENV"));
         QCOMPARE(environment.value("KEEP_OWNED_ENV"), QString("inherited"));
-        QCOMPARE(environment.value("NAVIDOG_OWNED_ENV"), QString("value with spaces"));
+        QCOMPARE(environment.value("QUESAIL_OWNED_ENV"), QString("value with spaces"));
         QVERIFY(environment.contains("EMPTY"));
         const auto arguments = javaLaunchVmOptions(loaded);
         QCOMPARE(arguments.at(0), QString("-Xms32m"));
@@ -94,43 +94,43 @@ private slots:
         QVERIFY(!javaLaunchSettingsError(invalid).isEmpty());
         invalid = loaded; invalid.environment.insert("BAD=NAME", "x");
         QVERIFY(!javaLaunchSettingsError(invalid).isEmpty());
-        invalid = loaded; invalid.removedEnvironment << "NAVIDOG_OWNED_ENV";
+        invalid = loaded; invalid.removedEnvironment << "QUESAIL_OWNED_ENV";
         QVERIFY(!javaLaunchSettingsError(invalid).isEmpty());
         QVERIFY(saveJavaLaunchSettings({}));
         QCOMPARE(javaLaunchSettings().maximumHeapMiB, 384);
     }
 
     void javaLaunchSettingsApplyToNewHelpersWithoutInterruptingExistingSessions() {
-        const auto jar = qEnvironmentVariable("NAVIDOG_JDBC_TEST_H2_JAR");
+        const auto jar = qEnvironmentVariable("QUESAIL_JDBC_TEST_H2_JAR");
         if (jar.isEmpty()) QSKIP("Select an official H2 JAR for the owned temporary launch test");
         QTemporaryDir directory;
         QVERIFY(directory.isValid());
         const auto organization = QCoreApplication::organizationName();
         const auto format = QSettings::defaultFormat();
-        const auto original = qgetenv("NAVIDOG_OWNED_REMOVE");
+        const auto original = qgetenv("QUESAIL_OWNED_REMOVE");
         const auto restore = qScopeGuard([&] {
             QCoreApplication::setOrganizationName(organization);
             QSettings::setDefaultFormat(format);
-            if (original.isNull()) qunsetenv("NAVIDOG_OWNED_REMOVE");
-            else qputenv("NAVIDOG_OWNED_REMOVE", original);
+            if (original.isNull()) qunsetenv("QUESAIL_OWNED_REMOVE");
+            else qputenv("QUESAIL_OWNED_REMOVE", original);
         });
-        QCoreApplication::setOrganizationName("Navidog-JavaLaunch-Service-Test");
+        QCoreApplication::setOrganizationName("Quesail-JavaLaunch-Service-Test");
         QSettings::setDefaultFormat(QSettings::IniFormat);
         QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, directory.path());
-        qputenv("NAVIDOG_OWNED_REMOVE", "inherited test value");
+        qputenv("QUESAIL_OWNED_REMOVE", "inherited test value");
         JavaLaunchSettings settings;
         settings.initialHeapMiB = 32;
         settings.maximumHeapMiB = 128;
-        settings.vmOptions = {"-XX:+UseG1GC", "-Xlog:gc:stderr", "-Dnavidog.owned.marker=first marker"};
-        settings.environment = {{"NAVIDOG_OWNED_VALUE", "first env"}};
-        settings.removedEnvironment = {"NAVIDOG_OWNED_REMOVE"};
+        settings.vmOptions = {"-XX:+UseG1GC", "-Xlog:gc:stderr", "-Dquesail.owned.marker=first marker"};
+        settings.environment = {{"QUESAIL_OWNED_VALUE", "first env"}};
+        settings.removedEnvironment = {"QUESAIL_OWNED_REMOVE"};
         QVERIFY(saveJavaLaunchSettings(settings));
         const JdbcConnectionSpec spec{jar, "org.h2.Driver", "jdbc:h2:mem:owned_launch_settings",
             {{"user", "sa"}}, sql::Dialect::PostgreSQL, 5, 5};
         const auto token = cancellation();
         const QString create = R"(CREATE ALIAS OWNED_JAVA_STATE AS $$ String state() {
-            return Runtime.getRuntime().maxMemory() + "|" + System.getProperty("navidog.owned.marker")
-                + "|" + System.getenv("NAVIDOG_OWNED_VALUE") + "|" + System.getenv("NAVIDOG_OWNED_REMOVE");
+            return Runtime.getRuntime().maxMemory() + "|" + System.getProperty("quesail.owned.marker")
+                + "|" + System.getenv("QUESAIL_OWNED_VALUE") + "|" + System.getenv("QUESAIL_OWNED_REMOVE");
         } $$)";
         auto first = connectJdbc(spec);
         auto created = first->execute(create, {}, token);
@@ -150,8 +150,8 @@ private slots:
         auto shared = connectJdbc(spec);
         QCOMPARE(snapshot(*shared), before);
         settings.maximumHeapMiB = 192;
-        settings.vmOptions = {"-XX:+UseG1GC", "-Dnavidog.owned.marker=second marker"};
-        settings.environment["NAVIDOG_OWNED_VALUE"] = "second env";
+        settings.vmOptions = {"-XX:+UseG1GC", "-Dquesail.owned.marker=second marker"};
+        settings.environment["QUESAIL_OWNED_VALUE"] = "second env";
         QVERIFY(saveJavaLaunchSettings(settings));
         auto second = connectJdbc(spec);
         created = second->execute(create, {}, token);
@@ -186,8 +186,8 @@ private slots:
         QVERIFY2(process.exitCode()==0,process.readAllStandardError().constData());
     }
     void savedJavaRuntimeAppliesToNewJdbcSessions() {
-        const auto jar = qEnvironmentVariable("NAVIDOG_JDBC_TEST_H2_JAR");
-        if (jar.isEmpty()) QSKIP("Set NAVIDOG_JDBC_TEST_H2_JAR for the owned H2 test");
+        const auto jar = qEnvironmentVariable("QUESAIL_JDBC_TEST_H2_JAR");
+        if (jar.isEmpty()) QSKIP("Set QUESAIL_JDBC_TEST_H2_JAR for the owned H2 test");
         QTemporaryDir directory;
         QVERIFY(directory.isValid());
         const auto organization = QCoreApplication::organizationName();
@@ -199,7 +199,7 @@ private slots:
             if (originalJavaHome.isNull()) qunsetenv("JAVA_HOME");
             else qputenv("JAVA_HOME", originalJavaHome);
         });
-        QCoreApplication::setOrganizationName("Navidog-JdbcRuntime-Test");
+        QCoreApplication::setOrganizationName("Quesail-JdbcRuntime-Test");
         QSettings::setDefaultFormat(QSettings::IniFormat);
         QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, directory.path());
 
@@ -279,19 +279,19 @@ private slots:
     }
 
     void damengSsl() {
-        const auto directory = qEnvironmentVariable("NAVIDOG_DM_TEST_TLS_DIR");
+        const auto directory = qEnvironmentVariable("QUESAIL_DM_TEST_TLS_DIR");
         if (directory.isEmpty())
-            QSKIP("Set NAVIDOG_DM_TEST_TLS_DIR and TLS/localhost plain DM8 fixture ports");
+            QSKIP("Set QUESAIL_DM_TEST_TLS_DIR and TLS/localhost plain DM8 fixture ports");
         try {
             ConnectionProfile profile;
             profile.driver = DatabaseKind::Dameng;
             profile.host = "127.0.0.1";
-            profile.port = qEnvironmentVariableIntValue("NAVIDOG_DM_TEST_TLS_PORT");
-            profile.user = qEnvironmentVariable("NAVIDOG_DM_TEST_USER");
-            profile.password = qEnvironmentVariable("NAVIDOG_DM_TEST_PASSWORD");
-            profile.jdbcDriverJar = qEnvironmentVariable("NAVIDOG_DM_TEST_JAR");
+            profile.port = qEnvironmentVariableIntValue("QUESAIL_DM_TEST_TLS_PORT");
+            profile.user = qEnvironmentVariable("QUESAIL_DM_TEST_USER");
+            profile.password = qEnvironmentVariable("QUESAIL_DM_TEST_PASSWORD");
+            profile.jdbcDriverJar = qEnvironmentVariable("QUESAIL_DM_TEST_JAR");
             profile.ssl.damengKeystoreDirectory = directory;
-            profile.ssl.damengKeystorePassword = qEnvironmentVariable("NAVIDOG_DM_TEST_TLS_STORE_PASSWORD");
+            profile.ssl.damengKeystorePassword = qEnvironmentVariable("QUESAIL_DM_TEST_TLS_STORE_PASSWORD");
             QVERIFY(profile.port > 0);
             auto tls = connectDatabase(profile);
             QCOMPARE(tls->execute("SELECT 1 FROM DUAL", {}, cancellation()).rows.at(0).at(0).toInt(), 1);
@@ -301,12 +301,12 @@ private slots:
             QVERIFY_THROWS_EXCEPTION(std::runtime_error, connectDatabase(wrongPassword));
 
             auto untrusted = profile;
-            untrusted.ssl.damengKeystoreDirectory = qEnvironmentVariable("NAVIDOG_DM_TEST_TLS_UNTRUSTED_DIR");
+            untrusted.ssl.damengKeystoreDirectory = qEnvironmentVariable("QUESAIL_DM_TEST_TLS_UNTRUSTED_DIR");
             if (!untrusted.ssl.damengKeystoreDirectory.isEmpty())
                 QVERIFY_THROWS_EXCEPTION(std::runtime_error, connectDatabase(untrusted));
 
             auto noFallback = profile;
-            noFallback.port = qEnvironmentVariableIntValue("NAVIDOG_DM_TEST_PORT");
+            noFallback.port = qEnvironmentVariableIntValue("QUESAIL_DM_TEST_PORT");
             QVERIFY(noFallback.port > 0);
             try {
                 connectDatabase(noFallback);
@@ -315,18 +315,18 @@ private slots:
                 QVERIFY(QString::fromUtf8(error.what()).contains("ENABLE_ENCRYPT"));
             }
 
-            const int sshPort = qEnvironmentVariableIntValue("NAVIDOG_DM_TEST_SSH_PORT");
+            const int sshPort = qEnvironmentVariableIntValue("QUESAIL_DM_TEST_SSH_PORT");
             if (sshPort && sshAvailable()) {
                 profile.ssh.enabled = true;
                 profile.ssh.host = "127.0.0.1";
                 profile.ssh.port = sshPort;
                 profile.ssh.user = "bridge";
-                profile.ssh.password = qEnvironmentVariable("NAVIDOG_DM_TEST_SSH_PASSWORD");
+                profile.ssh.password = qEnvironmentVariable("QUESAIL_DM_TEST_SSH_PASSWORD");
                 try {
                     connectDatabase(profile);
                     QFAIL("Unknown SSH host key was accepted");
                 } catch (const SshHostKeyError& error) {
-                    QCOMPARE(error.publicKey, qEnvironmentVariable("NAVIDOG_DM_TEST_SSH_KEY"));
+                    QCOMPARE(error.publicKey, qEnvironmentVariable("QUESAIL_DM_TEST_SSH_KEY"));
                     profile.ssh.hostKey = error.publicKey;
                 }
                 auto tunnel = connectDatabase(profile);
@@ -338,18 +338,18 @@ private slots:
     }
 
     void damengScheduledJobRoundTrip() {
-        const auto jar = qEnvironmentVariable("NAVIDOG_DM_TEST_JAR");
-        const auto port = qEnvironmentVariableIntValue("NAVIDOG_DM_TEST_PORT");
-        if (jar.isEmpty() || port <= 0 || port > 65535 || !qEnvironmentVariableIsSet("NAVIDOG_DM_TEST_SCHEDULER"))
+        const auto jar = qEnvironmentVariable("QUESAIL_DM_TEST_JAR");
+        const auto port = qEnvironmentVariableIntValue("QUESAIL_DM_TEST_PORT");
+        if (jar.isEmpty() || port <= 0 || port > 65535 || !qEnvironmentVariableIsSet("QUESAIL_DM_TEST_SCHEDULER"))
             QSKIP("Use an isolated DM8 instance with the job environment initialized");
         try {
-            using namespace navidog;
+            using namespace quesail;
             ConnectionProfile profile;
             profile.driver = DatabaseKind::Dameng;
             profile.host = "127.0.0.1";
             profile.port = port;
-            profile.user = qEnvironmentVariable("NAVIDOG_DM_TEST_USER");
-            profile.password = qEnvironmentVariable("NAVIDOG_DM_TEST_PASSWORD");
+            profile.user = qEnvironmentVariable("QUESAIL_DM_TEST_USER");
+            profile.password = qEnvironmentVariable("QUESAIL_DM_TEST_PASSWORD");
             profile.jdbcDriverJar = jar;
             profile.tls = false;
             auto db = connectDatabase(profile);
@@ -358,7 +358,7 @@ private slots:
                 return runScheduledJobRequest(*db, profile, request, cancel);
             };
             ScheduledJob job;
-            job.name = "NAVIDOG_" + QUuid::createUuid().toString(QUuid::Id128).left(10).toUpper();
+            job.name = "QUESAIL_" + QUuid::createUuid().toString(QUuid::Id128).left(10).toUpper();
             job.body = "SELECT 1;";
             job.startAt = "2032-08-02 07:20:00";
             job.once = true;
@@ -395,11 +395,11 @@ private slots:
         ConnectionProfile profile;
         profile.driver = DatabaseKind::Dameng;
         profile.host = "127.0.0.1";
-        profile.port = qEnvironmentVariableIntValue("NAVIDOG_DM_TEST_PORT");
+        profile.port = qEnvironmentVariableIntValue("QUESAIL_DM_TEST_PORT");
         profile.tls = false;
-        profile.user = qEnvironmentVariable("NAVIDOG_DM_TEST_USER");
-        profile.password = qEnvironmentVariable("NAVIDOG_DM_TEST_PASSWORD");
-        profile.jdbcDriverJar = qEnvironmentVariable("NAVIDOG_DM_TEST_JAR");
+        profile.user = qEnvironmentVariable("QUESAIL_DM_TEST_USER");
+        profile.password = qEnvironmentVariable("QUESAIL_DM_TEST_PASSWORD");
+        profile.jdbcDriverJar = qEnvironmentVariable("QUESAIL_DM_TEST_JAR");
         if (profile.jdbcDriverJar.isEmpty())
             QSKIP("Set the credentials and driver for a disposable loopback DM8 server");
         QVERIFY(profile.port > 0 && !profile.user.isEmpty() && !profile.password.isEmpty());
@@ -527,19 +527,19 @@ private slots:
     }
     void damengIntegration() {
         try {
-            const auto jar = qEnvironmentVariable("NAVIDOG_DM_TEST_JAR");
+            const auto jar = qEnvironmentVariable("QUESAIL_DM_TEST_JAR");
             if (jar.isEmpty())
-                QSKIP("Set NAVIDOG_DM_TEST_JAR and the credentials for a disposable loopback DM8 server");
+                QSKIP("Set QUESAIL_DM_TEST_JAR and the credentials for a disposable loopback DM8 server");
             bool validPort = false;
-            const int port = qEnvironmentVariableIntValue("NAVIDOG_DM_TEST_PORT", &validPort);
+            const int port = qEnvironmentVariableIntValue("QUESAIL_DM_TEST_PORT", &validPort);
             QVERIFY(validPort && port > 0 && port <= 65535);
             ConnectionProfile profile;
             profile.driver = DatabaseKind::Dameng;
             profile.host = "127.0.0.1";
             profile.port = port;
             profile.tls = false;
-            profile.user = qEnvironmentVariable("NAVIDOG_DM_TEST_USER");
-            profile.password = qEnvironmentVariable("NAVIDOG_DM_TEST_PASSWORD");
+            profile.user = qEnvironmentVariable("QUESAIL_DM_TEST_USER");
+            profile.password = qEnvironmentVariable("QUESAIL_DM_TEST_PASSWORD");
             profile.jdbcDriverJar = jar;
             QVERIFY(!profile.user.isEmpty() && !profile.password.isEmpty());
             profile.secretsLoaded = true;
@@ -704,7 +704,7 @@ private slots:
             applyQuerySchema(*db, profile, schema, cancel);
             QVERIFY(db->tables().contains(name));
             const auto designedTable = name + "_DESIGN";
-            navidog::TableDefinition draft;
+            quesail::TableDefinition draft;
             draft.node.kind = "table";
             draft.node.schema = schema;
             draft.node.object = designedTable;
@@ -860,8 +860,8 @@ private slots:
     }
 
     void h2TableDesignerRoundTrip() {
-        const auto jar = qEnvironmentVariable("NAVIDOG_JDBC_TEST_H2_JAR");
-        if (jar.isEmpty()) QSKIP("Set NAVIDOG_JDBC_TEST_H2_JAR for an owned H2 fixture");
+        const auto jar = qEnvironmentVariable("QUESAIL_JDBC_TEST_H2_JAR");
+        if (jar.isEmpty()) QSKIP("Set QUESAIL_JDBC_TEST_H2_JAR for an owned H2 fixture");
         QTemporaryDir directory;
         const auto path = directory.filePath("table_fixture");
         const auto token = cancellation();
@@ -950,8 +950,8 @@ private slots:
     }
 
     void h2ViewDesignerCrudAliasesAndDependencies() {
-        const auto jar=qEnvironmentVariable("NAVIDOG_JDBC_TEST_H2_JAR");
-        if(jar.isEmpty())QSKIP("Set NAVIDOG_JDBC_TEST_H2_JAR for an owned H2 fixture");
+        const auto jar=qEnvironmentVariable("QUESAIL_JDBC_TEST_H2_JAR");
+        if(jar.isEmpty())QSKIP("Set QUESAIL_JDBC_TEST_H2_JAR for an owned H2 fixture");
         QTemporaryDir own;const auto path=own.filePath("views");const auto token=cancellation();
         const JdbcConnectionSpec setup{jar,"org.h2.Driver","jdbc:h2:file:"+path,{{"user","sa"}},sql::Dialect::PostgreSQL,5,5};
         auto init=connectJdbc(setup);init.reset();
@@ -976,8 +976,8 @@ private slots:
         result=applySourceChanges(p,latest,n,{},true,token);QVERIFY2(result.deleted,qPrintable(result.error));
     }
     void h2TriggerDesignerJavaSourceAndRecovery() {
-        const auto jar=qEnvironmentVariable("NAVIDOG_JDBC_TEST_H2_JAR");
-        if(jar.isEmpty())QSKIP("Set NAVIDOG_JDBC_TEST_H2_JAR for an owned H2 fixture");
+        const auto jar=qEnvironmentVariable("QUESAIL_JDBC_TEST_H2_JAR");
+        if(jar.isEmpty())QSKIP("Set QUESAIL_JDBC_TEST_H2_JAR for an owned H2 fixture");
         QTemporaryDir directory;const auto path=directory.filePath("trigger_fixture");auto token=cancellation();
         try{
             JdbcConnectionSpec setup{jar,"org.h2.Driver","jdbc:h2:file:"+path,{{"user","sa"}},sql::Dialect::PostgreSQL,5,5};
@@ -1007,8 +1007,8 @@ private slots:
         }catch(const std::exception& e){QFAIL(e.what());}
     }
     void h2SearchIncludesOtherSchemasAndComments() {
-        const auto jar=qEnvironmentVariable("NAVIDOG_JDBC_TEST_H2_JAR");
-        if(jar.isEmpty())QSKIP("Set NAVIDOG_JDBC_TEST_H2_JAR for an owned H2 fixture");
+        const auto jar=qEnvironmentVariable("QUESAIL_JDBC_TEST_H2_JAR");
+        if(jar.isEmpty())QSKIP("Set QUESAIL_JDBC_TEST_H2_JAR for an owned H2 fixture");
         QTemporaryDir temp;const auto token=cancellation();const auto path=temp.filePath("search");
         const JdbcConnectionSpec setup{jar,"org.h2.Driver","jdbc:h2:file:"+path,{{"user","sa"}},sql::Dialect::PostgreSQL,5,5};
         auto create=connectJdbc(setup);
@@ -1028,8 +1028,8 @@ private slots:
         QCOMPARE(result.hits.size(),1);QCOMPARE(result.hits.front().node.schema,QString("OTHER"));
     }
     void h2BulkClearRestoresCircularConstraints() {
-        const auto jar=qEnvironmentVariable("NAVIDOG_JDBC_TEST_H2_JAR");
-        if(jar.isEmpty()) QSKIP("Set NAVIDOG_JDBC_TEST_H2_JAR for an owned H2 fixture");
+        const auto jar=qEnvironmentVariable("QUESAIL_JDBC_TEST_H2_JAR");
+        if(jar.isEmpty()) QSKIP("Set QUESAIL_JDBC_TEST_H2_JAR for an owned H2 fixture");
         QTemporaryDir temp;
         const auto path=temp.filePath("bulk");
         const auto token=cancellation();
@@ -1060,8 +1060,8 @@ private slots:
         QVERIFY(constraintEnforced);
     }
     void hsqldbTemporalCatalogCachesTableAndPeriodFacts() {
-        using namespace navidog::sql::compiler;
-        const auto jar = qEnvironmentVariable("NAVIDOG_JDBC_TEST_HSQLDB_JAR");
+        using namespace quesail::sql::compiler;
+        const auto jar = qEnvironmentVariable("QUESAIL_JDBC_TEST_HSQLDB_JAR");
         if (jar.isEmpty()) QSKIP("Select the official HyperSQL JAR for an owned memory database");
         QTemporaryDir directory;
         QVERIFY(directory.isValid());
@@ -1072,7 +1072,7 @@ private slots:
         profile.database = "PUBLIC";
         profile.jdbcDriverJar = jar;
         profile.jdbcDriverClass = "org.hsqldb.jdbc.JDBCDriver";
-        profile.jdbcConnectionUrl = "jdbc:hsqldb:mem:navidog_temporal_" + QUuid::createUuid().toString(QUuid::Id128);
+        profile.jdbcConnectionUrl = "jdbc:hsqldb:mem:quesail_temporal_" + QUuid::createUuid().toString(QUuid::Id128);
         profile.user = "SA";
         profile.credentialSource = CredentialSource::Passwordless;
         const auto cancel = cancellation();
@@ -1141,8 +1141,8 @@ private slots:
     }
 
     void derbyCatalogPersistsGeneratedColumnModes() {
-        using namespace navidog::sql::compiler;
-        const auto jar = qEnvironmentVariable("NAVIDOG_JDBC_TEST_DERBY_EMBEDDED_JAR");
+        using namespace quesail::sql::compiler;
+        const auto jar = qEnvironmentVariable("QUESAIL_JDBC_TEST_DERBY_EMBEDDED_JAR");
         if (jar.isEmpty()) QSKIP("Select the official Derby engine JAR for an owned memory database");
         QTemporaryDir directory;
         QVERIFY(directory.isValid());
@@ -1153,7 +1153,7 @@ private slots:
         profile.database = "owned";
         profile.jdbcDriverJar = jar;
         profile.jdbcDriverClass = "org.apache.derby.iapi.jdbc.AutoloadedDriver";
-        profile.jdbcConnectionUrl = "jdbc:derby:memory:navidog_derby_generation_" +
+        profile.jdbcConnectionUrl = "jdbc:derby:memory:quesail_derby_generation_" +
             QUuid::createUuid().toString(QUuid::Id128) + ";create=true";
         profile.user = "APP";
         profile.credentialSource = CredentialSource::Passwordless;
@@ -1230,11 +1230,11 @@ private slots:
     }
 
     void h2ConnectionCatalogAndAlter() {
-        const auto jar = qEnvironmentVariable("NAVIDOG_JDBC_TEST_H2_JAR");
-        if (jar.isEmpty()) QSKIP("Set NAVIDOG_JDBC_TEST_H2_JAR");
+        const auto jar = qEnvironmentVariable("QUESAIL_JDBC_TEST_H2_JAR");
+        if (jar.isEmpty()) QSKIP("Set QUESAIL_JDBC_TEST_H2_JAR");
         QTemporaryDir directory;
         QVERIFY(directory.isValid());
-        const auto path = directory.filePath("navidog_fixture");
+        const auto path = directory.filePath("quesail_fixture");
         const auto token = cancellation();
         try {
             const JdbcConnectionSpec setup{jar, "org.h2.Driver", "jdbc:h2:file:" + path,
@@ -1328,8 +1328,8 @@ private slots:
     }
 
     void h2TcpConnection() {
-        const auto jar = qEnvironmentVariable("NAVIDOG_JDBC_TEST_H2_JAR");
-        if (jar.isEmpty()) QSKIP("Set NAVIDOG_JDBC_TEST_H2_JAR for an owned H2 fixture");
+        const auto jar = qEnvironmentVariable("QUESAIL_JDBC_TEST_H2_JAR");
+        if (jar.isEmpty()) QSKIP("Set QUESAIL_JDBC_TEST_H2_JAR for an owned H2 fixture");
         QTemporaryDir directory;
         QVERIFY(directory.isValid());
         const auto password = QUuid::createUuid().toString(QUuid::Id128);
@@ -1341,7 +1341,7 @@ private slots:
 
         QProcess server;
         server.setProcessChannelMode(QProcess::MergedChannels);
-        server.start(qEnvironmentVariable("NAVIDOG_JAVA", "java"),
+        server.start(qEnvironmentVariable("QUESAIL_JAVA", "java"),
             {"-Dh2.bindAddress=127.0.0.1", "-cp", jar, "org.h2.tools.Server",
              "-tcp", "-tcpPort", "0", "-ifExists", "-baseDir", directory.path()});
         QVERIFY2(server.waitForStarted(5000), qPrintable(server.errorString()));
@@ -1385,8 +1385,8 @@ private slots:
     }
 
     void ignite2OwnedFixture() {
-        const auto jar=qEnvironmentVariable("NAVIDOG_TEST_IGNITE2_JAR");
-        const auto port=qEnvironmentVariableIntValue("NAVIDOG_TEST_IGNITE2_PORT");
+        const auto jar=qEnvironmentVariable("QUESAIL_TEST_IGNITE2_JAR");
+        const auto port=qEnvironmentVariableIntValue("QUESAIL_TEST_IGNITE2_PORT");
         if (!port || jar.isEmpty()) QSKIP("需要独立 Ignite 2 服务和 JDBC Thin");
         ConnectionProfile profile;
         profile.driver=DatabaseKind::Ignite2;
@@ -1404,8 +1404,8 @@ private slots:
                 if (!result.error.isEmpty()) throw std::runtime_error(result.error.toStdString());
                 return result;
             };
-            check("CREATE TABLE IF NOT EXISTS NAVIDOG_OWNED (ID INT PRIMARY KEY, PAYLOAD BINARY, AMOUNT DECIMAL(20,2), DESCRIPTION VARCHAR)");
-            const auto inserted=db->executeBound("MERGE INTO NAVIDOG_OWNED (ID, PAYLOAD, AMOUNT, DESCRIPTION) VALUES (?,?,12.34,?)",
+            check("CREATE TABLE IF NOT EXISTS QUESAIL_OWNED (ID INT PRIMARY KEY, PAYLOAD BINARY, AMOUNT DECIMAL(20,2), DESCRIPTION VARCHAR)");
+            const auto inserted=db->executeBound("MERGE INTO QUESAIL_OWNED (ID, PAYLOAD, AMOUNT, DESCRIPTION) VALUES (?,?,12.34,?)",
                 {42,QByteArray::fromHex("00ff"),QString("自建数据")},{},token);
             QVERIFY2(inserted.error.isEmpty(),qPrintable(inserted.error));
             const auto catalog=loadCatalog(*db,profile,{},token);
@@ -1416,7 +1416,7 @@ private slots:
             folder.kind="tables";
             const auto tables=loadCatalog(*db,profile,folder,token);
             const auto table=std::find_if(tables.nodes.cbegin(),tables.nodes.cend(),
-                [](const auto &node){return node.name=="NAVIDOG_OWNED";});
+                [](const auto &node){return node.name=="QUESAIL_OWNED";});
             QVERIFY(table!=tables.nodes.cend());
             const auto data=check(previewSql(profile,*table));
             QCOMPARE(data.rows.value(0).value(0).toInt(),42);
@@ -1427,7 +1427,7 @@ private slots:
             columns.kind="columns";
             const auto fields=loadCatalog(*db,profile,columns,token);
             QCOMPARE(fields.nodes.size(),4);
-            const auto keys=db->jdbcMetadata(JdbcMetadata::PrimaryKeys,"PUBLIC","NAVIDOG_OWNED",{},token);
+            const auto keys=db->jdbcMetadata(JdbcMetadata::PrimaryKeys,"PUBLIC","QUESAIL_OWNED",{},token);
             QVERIFY2(keys.error.isEmpty(),qPrintable(keys.error));
             QCOMPARE(keys.rows.value(0).value(keys.columns.indexOf("COLUMN_NAME")).toString(),QString("ID"));
         } catch (const std::exception &error) {
@@ -1443,8 +1443,8 @@ private slots:
 
     void accessOwnedFiles() {
         QFETCH(QString,format);
-        const auto jar = qEnvironmentVariable("NAVIDOG_TEST_ACCESS_JAR");
-        const auto file = qEnvironmentVariable(QString("NAVIDOG_TEST_ACCESS_%1").arg(format).toLatin1());
+        const auto jar = qEnvironmentVariable("QUESAIL_TEST_ACCESS_JAR");
+        const auto file = qEnvironmentVariable(QString("QUESAIL_TEST_ACCESS_%1").arg(format).toLatin1());
         if (jar.isEmpty() || file.isEmpty()) QSKIP("需要 UCanAccess 和自建 Access 文件");
         ConnectionProfile profile;
         profile.driver=DatabaseKind::Access;
@@ -1500,15 +1500,15 @@ private slots:
 
     void spannerOwnedDialects() {
         QFETCH(bool,postgres);
-        const auto port = qEnvironmentVariableIntValue(postgres ? "NAVIDOG_TEST_SPANNER_PG_PORT" : "NAVIDOG_TEST_SPANNER_PORT");
-        const auto jar = qEnvironmentVariable("NAVIDOG_TEST_SPANNER_JAR");
+        const auto port = qEnvironmentVariableIntValue(postgres ? "QUESAIL_TEST_SPANNER_PG_PORT" : "QUESAIL_TEST_SPANNER_PORT");
+        const auto jar = qEnvironmentVariable("QUESAIL_TEST_SPANNER_JAR");
         if (!port || jar.isEmpty()) QSKIP("需要对应方言的自建 Spanner 模拟器和官方 JDBC JAR");
         ConnectionProfile p;
         p.id = postgres ? "spanner-pg-owned" : "spanner-google-owned";
         p.driver = postgres ? DatabaseKind::SpannerPostgres : DatabaseKind::Spanner;
         p.host = "127.0.0.1";
         p.port = port;
-        p.database = QString("projects/navidog-owned/instances/owned-instance/databases/owned-%1").arg(postgres ? "postgres" : "google");
+        p.database = QString("projects/quesail-owned/instances/owned-instance/databases/owned-%1").arg(postgres ? "postgres" : "google");
         p.tls = false;
         p.jdbcDriverJar = jar;
         p.credentialSource = CredentialSource::Passwordless;
@@ -1569,9 +1569,9 @@ private slots:
     }
 
     void irisOwnedNamespace() {
-        const auto port = qEnvironmentVariableIntValue("NAVIDOG_TEST_IRIS_PORT");
-        const auto jar = qEnvironmentVariable("NAVIDOG_TEST_IRIS_JAR");
-        QFile secret(qEnvironmentVariable("NAVIDOG_TEST_IRIS_PASSWORD_FILE"));
+        const auto port = qEnvironmentVariableIntValue("QUESAIL_TEST_IRIS_PORT");
+        const auto jar = qEnvironmentVariable("QUESAIL_TEST_IRIS_JAR");
+        QFile secret(qEnvironmentVariable("QUESAIL_TEST_IRIS_PASSWORD_FILE"));
         if (!port || jar.isEmpty() || !secret.open(QIODevice::ReadOnly))
             QSKIP("需要自建 IRIS 服务、官方 JDBC JAR 和临时凭据文件");
         ConnectionProfile p;
@@ -1607,7 +1607,7 @@ private slots:
                     " (itemId INTEGER PRIMARY KEY, amount DECIMAL(20,4), rawBits LONGVARBINARY, note VARCHAR(100))");
             const auto insert = "INSERT INTO " + table + " (itemId,amount,rawBits,note) VALUES (?,CAST(? AS DECIMAL(20,4)),?,?)";
             const auto bytes = QByteArray::fromHex("0000ff8011");
-            checked(insert,{1,"123456789012345.1234",bytes,"Navidog 中文"});
+            checked(insert,{1,"123456789012345.1234",bytes,"Quesail 中文"});
             const CatalogNode ns{"connection","IRIS",p.database};
             const auto list = loadCatalog(*db,p,ns,token);
             const auto schema = std::find_if(list.nodes.cbegin(),list.nodes.cend(),[](const auto &n) {
@@ -1625,7 +1625,7 @@ private slots:
             QCOMPARE(preview.rows.size(),1);
             QCOMPARE(preview.rows[0][1].toString(),QString("123456789012345.1234"));
             QCOMPARE(preview.rows[0][2].toByteArray(),bytes);
-            QCOMPARE(preview.rows[0][3].toString(),QString("Navidog 中文"));
+            QCOMPARE(preview.rows[0][3].toString(),QString("Quesail 中文"));
             const auto fields = readTableDefinition(*db,p,*match,token);
             QVERIFY(fields.detailsLoaded);
             QCOMPARE(fields.columns.size(),4);
@@ -1664,9 +1664,9 @@ private slots:
     }
 
     void neo4jOwnedFixture() {
-        const auto port = qEnvironmentVariableIntValue("NAVIDOG_TEST_NEO4J_PORT");
-        const auto jar = qEnvironmentVariable("NAVIDOG_TEST_NEO4J_JAR");
-        const auto password = qEnvironmentVariable("NAVIDOG_TEST_NEO4J_PASSWORD");
+        const auto port = qEnvironmentVariableIntValue("QUESAIL_TEST_NEO4J_PORT");
+        const auto jar = qEnvironmentVariable("QUESAIL_TEST_NEO4J_JAR");
+        const auto password = qEnvironmentVariable("QUESAIL_TEST_NEO4J_PASSWORD");
         if (!port || jar.isEmpty() || password.isEmpty()) QSKIP("需要项目自建 Neo4j Bolt 服务和官方 JDBC Bundle");
         ConnectionProfile p;
         p.driver = DatabaseKind::Neo4j;
@@ -1682,18 +1682,18 @@ private slots:
         try {
             const auto db = connectDatabase(p);
             QCOMPARE(detectVersion(p.driver,db->serverVersion()),DatabaseVersion::Neo4j5);
-            const auto label = "NavidogOwned_" + QUuid::createUuid().toString(QUuid::Id128).left(12);
+            const auto label = "QuesailOwned_" + QUuid::createUuid().toString(QUuid::Id128).left(12);
             const auto checked = [&](const QString &cypher, QueryLimits limits={}) {
                 const auto result = db->execute(cypher,limits,token);
                 if (!result.error.isEmpty()) throw std::runtime_error(result.error.toStdString());
                 return result;
             };
-            checked("CREATE (a:" + label + " {name:'自建节点', precise:9007199254740993})-[:NAVIDOG_LINK {score:3}]->(:" + label + ")");
+            checked("CREATE (a:" + label + " {name:'自建节点', precise:9007199254740993})-[:QUESAIL_LINK {score:3}]->(:" + label + ")");
             QScopeGuard cleanup([&] {
                 try { db->execute("MATCH (n:" + label + ") DETACH DELETE n",{},cancellation()); }
                 catch (...) {}
             });
-            auto rows = checked("MATCH p=(a:" + label + ")-[r:NAVIDOG_LINK]->(b) RETURN a, r, p, a.precise, [1, 2] AS items");
+            auto rows = checked("MATCH p=(a:" + label + ")-[r:QUESAIL_LINK]->(b) RETURN a, r, p, a.precise, [1, 2] AS items");
             QCOMPARE(rows.rows.size(),1);
             QCOMPARE(rows.columnTypes.mid(0,3),QStringList({"NODE","RELATIONSHIP","PATH"}));
             const auto node = QJsonDocument::fromJson(rows.rows[0][0].toString().toUtf8()).object();
@@ -1702,7 +1702,7 @@ private slots:
             QVERIFY(!node["id"].toString().isEmpty());
             QCOMPARE(node["properties"].toObject()["name"].toString(),QString("自建节点"));
             QCOMPARE(relationship["source"].toString(),node["id"].toString());
-            QCOMPARE(relationship["type"].toString(),QString("NAVIDOG_LINK"));
+            QCOMPARE(relationship["type"].toString(),QString("QUESAIL_LINK"));
             QCOMPARE(path["nodes"].toArray().size(),2);
             QCOMPARE(path["relationships"].toArray().size(),1);
             QCOMPARE(rows.rows[0][3].toString(),QString("9007199254740993"));
@@ -1723,7 +1723,7 @@ private slots:
             QVERIFY(object!=labels.nodes.cend());
             QCOMPARE(checked(previewSql(p,*object)).rows.size(),2);
             const auto types = loadCatalog(*db,p,folders.nodes.last(),token);
-            QVERIFY(std::any_of(types.nodes.cbegin(),types.nodes.cend(),[](const auto &n) { return n.object=="NAVIDOG_LINK"; }));
+            QVERIFY(std::any_of(types.nodes.cbegin(),types.nodes.cend(),[](const auto &n) { return n.object=="QUESAIL_LINK"; }));
             QueryService service;
             QSignalSpy completed(&service,&QueryService::completed);
             QVERIFY(service.run(p,"MATCH (n:" + label + ") RETURN n LIMIT 1"));
@@ -1740,10 +1740,10 @@ private slots:
     }
 
     void hiveKerberosOwnedFixture() {
-        const auto port = qEnvironmentVariableIntValue("NAVIDOG_TEST_HIVE_KRB_PORT");
-        const auto java = qEnvironmentVariable("NAVIDOG_TEST_HIVE_KRB_JAVA");
-        const auto config = qEnvironmentVariable("NAVIDOG_TEST_HIVE_KRB_CONFIG");
-        const auto jar = qEnvironmentVariable("NAVIDOG_TEST_HIVE_JAR");
+        const auto port = qEnvironmentVariableIntValue("QUESAIL_TEST_HIVE_KRB_PORT");
+        const auto java = qEnvironmentVariable("QUESAIL_TEST_HIVE_KRB_JAVA");
+        const auto config = qEnvironmentVariable("QUESAIL_TEST_HIVE_KRB_CONFIG");
+        const auto jar = qEnvironmentVariable("QUESAIL_TEST_HIVE_JAR");
         if (!port || java.isEmpty() || config.isEmpty() || jar.isEmpty() || !qEnvironmentVariableIsSet("KRB5CCNAME"))
             QSKIP("需要项目自建 Hive Kerberos 服务、Java 17 和临时票据缓存");
         ConnectionProfile p;
@@ -1753,19 +1753,19 @@ private slots:
         p.database = "default";
         p.tls = false;
         p.jdbcDriverJar = jar;
-        p.hivePrincipal = "hive/localhost@NAVIDOG.TEST";
+        p.hivePrincipal = "hive/localhost@QUESAIL.TEST";
         p.hiveJava = java;
         p.hiveKrb5Config = config;
         try {
             const auto db = connectDatabase(p);
             const auto result = db->execute("SELECT logged_in_user()",{},cancellation());
             QVERIFY2(result.error.isEmpty(),qPrintable(result.error));
-            QCOMPARE(result.rows.value(0).value(0).toString(),QString("navidog_fixture"));
+            QCOMPARE(result.rows.value(0).value(0).toString(),QString("quesail_fixture"));
             auto noJava = p;
             noJava.hiveJava.clear();
             QVERIFY_EXCEPTION_THROWN(connectDatabase(noJava),std::runtime_error);
             auto wrongPrincipal = p;
-            wrongPrincipal.hivePrincipal = "hive/wrong.example@NAVIDOG.TEST";
+            wrongPrincipal.hivePrincipal = "hive/wrong.example@QUESAIL.TEST";
             QVERIFY_EXCEPTION_THROWN(connectDatabase(wrongPrincipal),std::runtime_error);
         } catch (const std::exception &error) { QFAIL(error.what()); }
     }
@@ -1774,9 +1774,9 @@ private slots:
         QTest::addColumn<QByteArray>("portVariable");
         QTest::addColumn<bool>("spark");
         QTest::addColumn<QString>("httpPath");
-        QTest::newRow("hive-binary") << QByteArray("NAVIDOG_TEST_HIVE_PORT") << false << QString{};
-        QTest::newRow("hive-http") << QByteArray("NAVIDOG_TEST_HIVE_HTTP_PORT") << false << QString("navidog/hive");
-        QTest::newRow("spark-binary") << QByteArray("NAVIDOG_TEST_SPARK_THRIFT_PORT") << true << QString{};
+        QTest::newRow("hive-binary") << QByteArray("QUESAIL_TEST_HIVE_PORT") << false << QString{};
+        QTest::newRow("hive-http") << QByteArray("QUESAIL_TEST_HIVE_HTTP_PORT") << false << QString("quesail/hive");
+        QTest::newRow("spark-binary") << QByteArray("QUESAIL_TEST_SPARK_THRIFT_PORT") << true << QString{};
     }
 
     void hiveThriftOwnedFixture() {
@@ -1784,13 +1784,13 @@ private slots:
         QFETCH(bool, spark);
         QFETCH(QString, httpPath);
         const auto port = qEnvironmentVariableIntValue(portVariable);
-        const auto jar = qEnvironmentVariable("NAVIDOG_TEST_HIVE_JAR");
+        const auto jar = qEnvironmentVariable("QUESAIL_TEST_HIVE_JAR");
         if (!port || jar.isEmpty()) QSKIP("需要项目自建 Thrift Server 和官方 Hive JDBC standalone JAR");
         ConnectionProfile p;
         p.driver = spark ? DatabaseKind::SparkSql : DatabaseKind::Hive;
         p.host = "127.0.0.1";
         p.port = port;
-        p.user = "navidog_fixture";
+        p.user = "quesail_fixture";
         p.database = "default";
         p.hiveHttpPath = httpPath;
         p.jdbcDriverJar = jar;
@@ -1811,7 +1811,7 @@ private slots:
             };
             auto current = checked("SELECT current_database()");
             QCOMPARE(current.rows.value(0).value(0).toString(),QString("default"));
-            const auto schema = "navidog_owned_" + QUuid::createUuid().toString(QUuid::Id128).left(12);
+            const auto schema = "quesail_owned_" + QUuid::createUuid().toString(QUuid::Id128).left(12);
             checked("CREATE DATABASE " + schema);
             QScopeGuard cleanup([&] {
                 try {
@@ -1890,9 +1890,9 @@ private slots:
     }
 
     void trinoParametricIntervals() {
-        const auto jar = qEnvironmentVariable("NAVIDOG_TEST_TRINO_484_JAR");
+        const auto jar = qEnvironmentVariable("QUESAIL_TEST_TRINO_484_JAR");
         bool configured = false;
-        const auto port = qEnvironmentVariableIntValue("NAVIDOG_TEST_TRINO_484_PORT", &configured);
+        const auto port = qEnvironmentVariableIntValue("QUESAIL_TEST_TRINO_484_PORT", &configured);
         if (jar.isEmpty() || !configured) QSKIP("Set an official Trino 484 JDBC jar and a disposable loopback server");
         QVERIFY(port > 0 && port <= 65535);
         try {
@@ -1900,7 +1900,7 @@ private slots:
             profile.driver = DatabaseKind::Trino;
             profile.host = "127.0.0.1";
             profile.port = port;
-            profile.user = "navidog";
+            profile.user = "quesail";
             profile.tls = false;
             profile.jdbcDriverJar = jar;
             profile.credentialSource = CredentialSource::Passwordless;
@@ -1937,7 +1937,7 @@ private slots:
 
     void trinoOwnedIntegration() {
         QFETCH(QString, product);
-        const auto prefix = QString("NAVIDOG_TEST_%1").arg(product).toLatin1();
+        const auto prefix = QString("QUESAIL_TEST_%1").arg(product).toLatin1();
         const auto port = qEnvironmentVariableIntValue(prefix + "_PORT");
         const auto jar = qEnvironmentVariable(prefix + "_JAR");
         if (!port || jar.isEmpty()) QSKIP("需要独立分析引擎和官方 JDBC JAR");
@@ -1946,7 +1946,7 @@ private slots:
         profile.driver = trino ? DatabaseKind::Trino : DatabaseKind::PrestoSql;
         profile.host = "127.0.0.1";
         profile.port = port;
-        profile.user = "navidog";
+        profile.user = "quesail";
         profile.database = "tpch";
         profile.jdbcDriverJar = jar;
         profile.tls = false;
@@ -2153,8 +2153,8 @@ private slots:
                 QCOMPARE(db->execute("SELECT amount FROM " + fixture + ".summary", {}, token)
                     .rows.value(0).value(0).toInt(), 42);
 
-                const auto iceberg = qEnvironmentVariable("NAVIDOG_TEST_TRINO_ICEBERG_CATALOG");
-                auto warehouse = qEnvironmentVariable("NAVIDOG_TEST_TRINO_ICEBERG_WAREHOUSE");
+                const auto iceberg = qEnvironmentVariable("QUESAIL_TEST_TRINO_ICEBERG_CATALOG");
+                auto warehouse = qEnvironmentVariable("QUESAIL_TEST_TRINO_ICEBERG_WAREHOUSE");
                 if (trino && !iceberg.isEmpty() && !warehouse.isEmpty()) {
                     const auto owner = QStringLiteral("ndg_mv_") + QUuid::createUuid().toString(QUuid::Id128).left(12);
                     const auto schema = quoteIdentifier(iceberg, profile.driver) + '.' + owner;
@@ -2246,8 +2246,8 @@ private slots:
     }
 
     void h2OwnedFileMigration() {
-        const auto oldJar = qEnvironmentVariable("NAVIDOG_JDBC_TEST_H2_1X_JAR");
-        const auto newJar = qEnvironmentVariable("NAVIDOG_JDBC_TEST_H2_JAR");
+        const auto oldJar = qEnvironmentVariable("QUESAIL_JDBC_TEST_H2_1X_JAR");
+        const auto newJar = qEnvironmentVariable("QUESAIL_JDBC_TEST_H2_JAR");
         if (oldJar.isEmpty() || newJar.isEmpty()) QSKIP("Set both H2 JARs for the owned 1.x to 2.x migration fixture");
         QTemporaryDir directory;
         QVERIFY(directory.isValid());
@@ -2283,9 +2283,9 @@ private slots:
     void manualJdbcConnections_data() {
         QTest::addColumn<DatabaseKind>("kind");
         QTest::addColumn<QByteArray>("jarEnv");
-        QTest::newRow("custom") << DatabaseKind::CustomJdbc << QByteArray("NAVIDOG_JDBC_TEST_H2_JAR");
-        QTest::newRow("jdbcx") << DatabaseKind::JdbcX << QByteArray("NAVIDOG_JDBC_TEST_H2_JAR");
-        QTest::newRow("legacy-2-1") << DatabaseKind::H2Legacy << QByteArray("NAVIDOG_JDBC_TEST_H2_21_JAR");
+        QTest::newRow("custom") << DatabaseKind::CustomJdbc << QByteArray("QUESAIL_JDBC_TEST_H2_JAR");
+        QTest::newRow("jdbcx") << DatabaseKind::JdbcX << QByteArray("QUESAIL_JDBC_TEST_H2_JAR");
+        QTest::newRow("legacy-2-1") << DatabaseKind::H2Legacy << QByteArray("QUESAIL_JDBC_TEST_H2_21_JAR");
     }
 
     void manualJdbcConnections() {
@@ -2341,10 +2341,10 @@ private slots:
 
     void genericH2Integration() {
         try {
-            const auto jar = qEnvironmentVariable("NAVIDOG_JDBC_TEST_H2_JAR");
+            const auto jar = qEnvironmentVariable("QUESAIL_JDBC_TEST_H2_JAR");
             if (jar.isEmpty())
-                QSKIP("Set NAVIDOG_JDBC_TEST_H2_JAR to check a second JDBC vendor using an in-memory database");
-            const JdbcConnectionSpec spec{jar, "org.h2.Driver", "jdbc:h2:mem:navidog_bridge_test",
+                QSKIP("Set QUESAIL_JDBC_TEST_H2_JAR to check a second JDBC vendor using an in-memory database");
+            const JdbcConnectionSpec spec{jar, "org.h2.Driver", "jdbc:h2:mem:quesail_bridge_test",
                 {{"user", "sa"}}, sql::Dialect::SQLite, 5, 5};
             auto db = connectJdbc(spec);
             auto token = cancellation();

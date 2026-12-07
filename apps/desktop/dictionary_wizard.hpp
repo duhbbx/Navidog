@@ -1,10 +1,10 @@
 #pragma once
-#include "navidog/catalog.hpp"
+#include "quesail/catalog.hpp"
 #include <functional>
 #include <optional>
 
 class QWidget;
-namespace navidog::ui {
+namespace quesail::ui {
 void showDictionaryWizard(QWidget* parent, const QVector<ConnectionProfile>& profiles, const QString& profile,
                           const CatalogNode&, const QString& storePath,
                           std::function<std::optional<ConnectionProfile>(const QString&, const CatalogNode&)>,

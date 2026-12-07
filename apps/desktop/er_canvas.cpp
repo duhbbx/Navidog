@@ -1,5 +1,5 @@
 #include "er_canvas.hpp"
-#include "navidog/er_routing.hpp"
+#include "quesail/er_routing.hpp"
 #include <QApplication>
 #include <QFontMetricsF>
 #include <QImage>
@@ -15,9 +15,9 @@
 #include <iterator>
 #include <map>
 
-namespace navidog::ui::er {
+namespace quesail::ui::er {
 namespace {
-namespace m = navidog::er;
+namespace m = quesail::er;
 const QColor canvasBackground("#f3f6f9");
 const QColor ink("#213249");
 const QColor muted("#52667d");
@@ -158,10 +158,10 @@ void drawCard(QPainter& p, const m::Entity& e, const QRectF& box, const QRectF& 
     const int last = std::clamp(int(std::ceil((region.bottom()-rowsTop)/columnHeight)),0,shown);
     QSet<QString> uniqueColumns;
     for (const auto& key:e.table.objects) {
-        if (!key.enabled || key.kind!=navidog::TableObjectKind::Index || !key.unique) continue;
+        if (!key.enabled || key.kind!=quesail::TableObjectKind::Index || !key.unique) continue;
         auto names=key.columns;
         if (names.isEmpty() && !key.expression.isEmpty()) {
-            try { names=navidog::parseIdentifierList(key.expression); } catch (const std::exception&) {}
+            try { names=quesail::parseIdentifierList(key.expression); } catch (const std::exception&) {}
         }
         for (const auto& name:names) uniqueColumns.insert(name);
     }

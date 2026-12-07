@@ -1,6 +1,6 @@
 #pragma once
 
-#include "navidog/mysql_accounts.hpp"
+#include "quesail/mysql_accounts.hpp"
 #include "workspace_pane.hpp"
 #include <QThread>
 #include <functional>
@@ -18,8 +18,8 @@ class MySqlAccountsPane final : public WorkspacePane {
     Q_OBJECT
   public:
     using Authenticate =
-        std::function<std::optional<navidog::ConnectionProfile>()>;
-    MySqlAccountsPane(const navidog::ConnectionProfile &, Authenticate);
+        std::function<std::optional<quesail::ConnectionProfile>()>;
+    MySqlAccountsPane(const quesail::ConnectionProfile &, Authenticate);
     ~MySqlAccountsPane() override;
 
     void refresh();
@@ -28,17 +28,17 @@ class MySqlAccountsPane final : public WorkspacePane {
 
   private:
     using Completion = std::function<void()>;
-    using Task = std::function<Completion(navidog::Database &,
-                                          const navidog::ConnectionProfile &,
-                                          const navidog::Cancellation &)>;
-    navidog::DatabaseKind driver_;
+    using Task = std::function<Completion(quesail::Database &,
+                                          const quesail::ConnectionProfile &,
+                                          const quesail::Cancellation &)>;
+    quesail::DatabaseKind driver_;
     bool writable_, busy_ = false, loaded_ = false;
     Authenticate authenticate_;
     QThread thread_;
     QObject *worker_;
-    navidog::Cancellation cancel_;
-    navidog::MySqlAccountCatalog catalog_;
-    navidog::MySqlAccountKey displayed_;
+    quesail::Cancellation cancel_;
+    quesail::MySqlAccountCatalog catalog_;
+    quesail::MySqlAccountKey displayed_;
     QLineEdit *accountFilter_;
     QComboBox *stateFilter_, *scope_, *database_, *table_;
     QTreeView *accountsView_, *privilegesView_;
@@ -50,19 +50,19 @@ class MySqlAccountsPane final : public WorkspacePane {
     QCheckBox *grantOption_;
 
     void schedule(Task);
-    void rebuildAccounts(const navidog::MySqlAccountKey &preferred,
+    void rebuildAccounts(const quesail::MySqlAccountKey &preferred,
                          bool chooseFirst = false);
-    void installCatalog(navidog::MySqlAccountCatalog,
-                        const navidog::MySqlAccountKey &preferred);
-    const navidog::MySqlAccount *selected() const;
+    void installCatalog(quesail::MySqlAccountCatalog,
+                        const quesail::MySqlAccountKey &preferred);
+    const quesail::MySqlAccount *selected() const;
     void selectAccount(bool fetch = false);
     void setupScope();
     void loadTables();
     void renderActions();
-    void editAccount(navidog::MySqlAccountAction);
-    void editPrivileges(navidog::MySqlAccountAction);
-    void confirmChange(navidog::MySqlAccountChange);
-    navidog::MySqlPrivilegeTarget currentTarget() const;
+    void editAccount(quesail::MySqlAccountAction);
+    void editPrivileges(quesail::MySqlAccountAction);
+    void confirmChange(quesail::MySqlAccountChange);
+    quesail::MySqlPrivilegeTarget currentTarget() const;
     QStringList checkedPrivileges() const;
     void clearPrivilegeSelection();
 };

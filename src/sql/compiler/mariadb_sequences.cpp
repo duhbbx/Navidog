@@ -3,7 +3,7 @@
 #include <charconv>
 #include <limits>
 
-namespace navidog::sql::compiler {
+namespace quesail::sql::compiler {
 namespace {
 struct SequenceInteger {
   std::uint64_t magnitude;
@@ -97,4 +97,4 @@ void validateMariaDbSequenceOptions(Compilation &compilation, const ModelStateme
                          "MariaDB sequence start value is outside its bounds");
   }
 }
-} // namespace navidog::sql::compiler
+} // namespace quesail::sql::compiler

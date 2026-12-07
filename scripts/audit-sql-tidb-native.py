@@ -2,7 +2,7 @@
 """Compare cached/authored TiDB SQL with the pinned native parser, offline.
 
 This launches only the optional parser probe, not a TiDB server or any SQL
-execution engine. A native parser rejection is not automatically a Navidog
+execution engine. A native parser rejection is not automatically a Quesail
 syntax-stage assertion: parser actions can also check shape and SQL modes.
 """
 from __future__ import annotations

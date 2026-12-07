@@ -3,7 +3,7 @@
 #include <charconv>
 #include <set>
 
-namespace navidog::sql::compiler {
+namespace quesail::sql::compiler {
 Parser::DmlGrammar XuguParser::dmlGrammar() const {
   auto grammar = OracleParser::dmlGrammar();
   grammar.multiValues = true;
@@ -212,4 +212,4 @@ void validateXuguPartitions(Compilation &c) {
     }
   }
 }
-} // namespace navidog::sql::compiler
+} // namespace quesail::sql::compiler

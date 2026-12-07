@@ -1,4 +1,4 @@
-#include "navidog/pulsar_commands.hpp"
+#include "quesail/pulsar_commands.hpp"
 
 #include "../drivers/collector.hpp"
 
@@ -7,7 +7,7 @@
 #include <QRegularExpression>
 #include <QUrl>
 
-namespace navidog {
+namespace quesail {
 namespace {
 
 using native::fail;
@@ -140,7 +140,7 @@ PulsarCommand parsePulsarCommand(const ConnectionProfile& profile,const QJsonObj
 }
 
 bool pulsarMessageTransportAvailable() {
-#ifdef NAVIDOG_HAS_PULSAR_WEBSOCKET
+#ifdef QUESAIL_HAS_PULSAR_WEBSOCKET
     return true;
 #else
     return false;

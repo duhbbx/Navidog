@@ -2,7 +2,7 @@
 #include "navigation_pane.hpp"
 #include "components.hpp"
 #include "connection_form.hpp"
-#include "navidog/dynamodb.hpp"
+#include "quesail/dynamodb.hpp"
 
 #include <QFormLayout>
 #include <QJsonDocument>
@@ -14,7 +14,7 @@
 #include <QVBoxLayout>
 
 namespace {
-using Icon=navidog::ui::QuickActionIcon;
+using Icon=quesail::ui::QuickActionIcon;
 
 QJsonObject itemJson(const QString& text) {
     const auto document=QJsonDocument::fromJson(text.toUtf8());
@@ -27,17 +27,17 @@ QString jsonText(const QJsonObject& value) {
 }
 }
 
-void MainWindow::openDynamoActions(const QString& id,const navidog::CatalogNode& node,const QString& operation) {
+void MainWindow::openDynamoActions(const QString& id,const quesail::CatalogNode& node,const QString& operation) {
     const auto profile=databaseToolProfile(id,node);
-    if (!profile || profile->driver!=navidog::DatabaseKind::DynamoDb ||
-        (profile->readOnly && navidog::dynamoWrites(operation))) return;
+    if (!profile || profile->driver!=quesail::DatabaseKind::DynamoDb ||
+        (profile->readOnly && quesail::dynamoWrites(operation))) return;
     const bool create=operation=="createTable", tableUpdate=operation=="updateTable";
     const bool tableDrop=operation=="deleteTable", insert=operation=="insertItem";
     const bool update=operation=="updateItem", erase=operation=="deleteItem";
     const bool get=operation=="getItem";
     const bool needsExisting=update || erase;
     const bool tableAction=create || tableUpdate || tableDrop;
-    auto* dialog=new navidog::ui::Dialog(this);
+    auto* dialog=new quesail::ui::Dialog(this);
     dialog->setAttribute(Qt::WA_DeleteOnClose);
     dialog->setObjectName("dynamoObjectOperation");
     dialog->resize(580,tableAction ? 310 : 510);
@@ -47,16 +47,16 @@ void MainWindow::openDynamoActions(const QString& id,const navidog::CatalogNode&
     const auto title=titles.value(operation);
     dialog->setWindowTitle(title);
     auto* layout=new QVBoxLayout(dialog);
-    layout->addWidget(navidog::ui::connectionForm::iconHeading("database",title,"databaseActionTitle"));
+    layout->addWidget(quesail::ui::connectionForm::iconHeading("database",title,"databaseActionTitle"));
     auto* form=new QFormLayout;
     layout->addLayout(form);
-    auto* name=new navidog::ui::TextInput(node.object);
+    auto* name=new quesail::ui::TextInput(node.object);
     name->setReadOnly(!create);
     form->addRow("表",name);
-    auto* partition=new navidog::ui::TextInput;
-    auto* sort=new navidog::ui::TextInput;
-    auto* partitionType=new navidog::ui::Select;
-    auto* sortType=new navidog::ui::Select;
+    auto* partition=new quesail::ui::TextInput;
+    auto* sort=new quesail::ui::TextInput;
+    auto* partitionType=new quesail::ui::Select;
+    auto* sortType=new quesail::ui::Select;
     for (auto* combo : {partitionType,sortType}) {
         combo->addItem("字符串（S）","S");
         combo->addItem("数值（N）","N");
@@ -77,16 +77,16 @@ void MainWindow::openDynamoActions(const QString& id,const navidog::CatalogNode&
             widget->hide();
         }
     }
-    auto* protect=new navidog::ui::CheckBox("开启删除保护",dialog);
+    auto* protect=new quesail::ui::CheckBox("开启删除保护",dialog);
     if (create || tableUpdate) form->addRow({},protect);
     else protect->hide();
     auto* keyFields=new QFormLayout;
     if (!tableAction && !insert) layout->addLayout(keyFields);
     else delete keyFields;
-    auto* confirmation=new navidog::ui::TextInput(dialog);
+    auto* confirmation=new quesail::ui::TextInput(dialog);
     if (erase || tableDrop) form->addRow("确认表名",confirmation);
     else confirmation->hide();
-    auto* json=new navidog::ui::MultiLineInput(dialog);
+    auto* json=new quesail::ui::MultiLineInput(dialog);
     json->setObjectName("dynamoItemJson");
     json->setReadOnly(erase || get);
     json->setPlaceholderText("DynamoDB 类型标记示例：{\"name\": {\"S\": \"Ada\"}, \"count\": {\"N\": \"1\"}}");
@@ -99,10 +99,10 @@ void MainWindow::openDynamoActions(const QString& id,const navidog::CatalogNode&
     layout->addWidget(status);
     auto* actions=new QHBoxLayout;
     layout->addLayout(actions);
-    auto* load=new navidog::ui::Button("读取项目","dynamoReadItem",Icon::Views,dialog);
-    auto* apply=new navidog::ui::Button(tableDrop || erase ? "删除" : get ? "读取" : "保存","dynamoApply",
+    auto* load=new quesail::ui::Button("读取项目","dynamoReadItem",Icon::Views,dialog);
+    auto* apply=new quesail::ui::Button(tableDrop || erase ? "删除" : get ? "读取" : "保存","dynamoApply",
                                         tableDrop || erase ? Icon::Remove : Icon::Save,dialog);
-    auto* close=new navidog::ui::Button("关闭","dynamoClose",Icon::Close,dialog);
+    auto* close=new quesail::ui::Button("关闭","dynamoClose",Icon::Close,dialog);
     load->setVisible(needsExisting);
     actions->addWidget(load);
     actions->addStretch();
@@ -111,7 +111,7 @@ void MainWindow::openDynamoActions(const QString& id,const navidog::CatalogNode&
 
     struct State {
         QString session, command;
-        navidog::DynamoTable table;
+        quesail::DynamoTable table;
         QList<QLineEdit*> keyFields;
         QJsonObject original;
         bool submitted=false;
@@ -133,13 +133,13 @@ void MainWindow::openDynamoActions(const QString& id,const navidog::CatalogNode&
             const auto& item=state->table.keys[i];
             key.insert(item.name,QJsonObject{{item.type,state->keyFields.value(i)->text()}});
         }
-        return navidog::dynamoKey(state->table,key);
+        return quesail::dynamoKey(state->table,key);
     };
     const auto send=[this,profile,state,status,updateButtons](const QJsonObject& command) {
         if (!state->session.isEmpty()) return;
         state->session=QUuid::createUuid().toString(QUuid::Id128);
         state->command=command.value("operation").toString();
-        navidog::QueryExecutionOptions options;
+        quesail::QueryExecutionOptions options;
         options.sessionId=state->session;
         if (!service_.run(*profile,jsonText(command),{5,4*1024*1024,1024*1024},options)) {
             state->session.clear();
@@ -147,8 +147,8 @@ void MainWindow::openDynamoActions(const QString& id,const navidog::CatalogNode&
         } else status->setText("正在等待 DynamoDB 响应…");
         updateButtons();
     };
-    connect(&service_,&navidog::QueryService::completed,dialog,
-            [=,this](const navidog::QueryOutcome& outcome) {
+    connect(&service_,&quesail::QueryService::completed,dialog,
+            [=,this](const quesail::QueryOutcome& outcome) {
         if (state->session.isEmpty() || outcome.sessionId!=state->session) return;
         service_.disconnectSession(profile->id,profile->database,state->session);
         state->session.clear();
@@ -162,7 +162,7 @@ void MainWindow::openDynamoActions(const QString& id,const navidog::CatalogNode&
         try {
             if (state->command=="describe") {
                 const auto definition=itemJson(reply.rows.value(0).value(2).toString());
-                state->table=navidog::dynamoTable(node.object,definition);
+                state->table=quesail::dynamoTable(node.object,definition);
                 protect->setChecked(definition.value("DeletionProtectionEnabled").toBool());
                 if (insert) {
                     QJsonObject example;
@@ -171,7 +171,7 @@ void MainWindow::openDynamoActions(const QString& id,const navidog::CatalogNode&
                     json->setPlainText(jsonText(example));
                 } else if (!tableAction) {
                     for (const auto& key : state->table.keys) {
-                        auto* input=new navidog::ui::TextInput(dialog);
+                        auto* input=new quesail::ui::TextInput(dialog);
                         keyFields->addRow(key.name+" ("+key.type+")",input);
                         state->keyFields<<input;
                         connect(input,&QLineEdit::textEdited,dialog,[=] {
@@ -225,7 +225,7 @@ void MainWindow::openDynamoActions(const QString& id,const navidog::CatalogNode&
             if (get || needsExisting) request.insert("key",keys());
             if (needsExisting) request.insert("original",state->original);
             if (erase || tableDrop) request.insert("confirm",confirmation->text().trimmed());
-            navidog::dynamoRequest(request,5,profile->readOnly,state->table);
+            quesail::dynamoRequest(request,5,profile->readOnly,state->table);
             send(request);
         } catch (const std::exception& error) { status->setText(QString::fromUtf8(error.what())); }
     });

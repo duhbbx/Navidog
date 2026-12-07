@@ -1,4 +1,4 @@
-# Navidog 0.57.81
+# Quesail 0.57.81
 
 - Exasol parses hierarchical queries with CONNECT BY, START WITH, NOCYCLE, PRIOR, LEVEL, root values and path functions. Local analysis binds names in each query block and checks the version of FROM-less queries.
 - Informix and GBase 8s track DATABASE, CLOSE DATABASE and BEGIN WORK in scripts. Name resolution follows the selected database and keeps explicitly remote metadata separate.

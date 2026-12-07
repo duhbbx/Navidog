@@ -1,4 +1,4 @@
-# Navidog 0.54.83
+# Quesail 0.54.83
 
 - PostgreSQL `CREATE INDEX` preserves concurrent builds, ONLY and explicit descendants, collations, operator classes and their parameters, INCLUDE, null equality, storage parameters, tablespaces and predicates in the AST, IR and generated SQL.
 - Completion lists tables and materialized views at the index target. Index key and predicate expressions use the indexed relation's fields. Key slots also offer scalar functions compatible with known index restrictions.

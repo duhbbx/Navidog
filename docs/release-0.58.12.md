@@ -1,4 +1,4 @@
-# Navidog 0.58.12
+# Quesail 0.58.12
 
 - Browse TDengine databases, normal tables, subtables, supertables, tags, tag indexes and streams. Edit table structures, apply server-side filters, page and sort data, and use cached result filters.
 - Add or edit rows on physical tables and delete records identified by their timestamp. Preserve nanosecond timestamps and unsigned integers in the results and in SQL exports. Writes are reported per row.

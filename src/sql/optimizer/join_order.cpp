@@ -3,7 +3,7 @@
 #include <algorithm>
 #include <tuple>
 
-namespace navidog::sql::optimizer {
+namespace quesail::sql::optimizer {
 namespace {
 bool singleton(JoinMask set) { return set && !(set & (set-1)); }
 
@@ -72,4 +72,4 @@ JoinOrder searchJoinOrder(PlannerContext &context, const std::vector<JoinSearchI
   if (!best.back().available) return {};
   return result;
 }
-} // namespace navidog::sql::optimizer
+} // namespace quesail::sql::optimizer

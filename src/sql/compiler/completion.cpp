@@ -1,15 +1,15 @@
-#include "navidog/sql/compiler/dialect_features.hpp"
+#include "quesail/sql/compiler/dialect_features.hpp"
 #include "db2_registers.hpp"
 #include "firebird_context.hpp"
 #include "firebird_temporal.hpp"
-#include "navidog/sql/compiler/completion.hpp"
+#include "quesail/sql/compiler/completion.hpp"
 #include "sqlserver_type_methods.hpp"
 #include "sqlserver_local_scalar.hpp"
 #include "sqlserver_dynamic.hpp"
 #include "conversion_internal.hpp"
 #include "index_hints.hpp"
-#include "navidog/sql/compiler/conversion.hpp"
-#include "navidog/sql/compiler/script_context.hpp"
+#include "quesail/sql/compiler/conversion.hpp"
+#include "quesail/sql/compiler/script_context.hpp"
 #include "parser.hpp"
 #include "polardb_postgres.hpp"
 #include "oracle_collection.hpp"
@@ -17,14 +17,14 @@
 #include "sqlserver_keywords.hpp"
 #include "sqlserver_session.hpp"
 #include "postgres_temporal_constraints.hpp"
-#include "navidog/sql/compiler/operator_catalog.hpp"
+#include "quesail/sql/compiler/operator_catalog.hpp"
 #include <algorithm>
 #include <iterator>
 #include <map>
 #include <memory>
 #include <set>
 #include <stdexcept>
-namespace navidog::sql::compiler {
+namespace quesail::sql::compiler {
 namespace {
 const std::string marker = "__nvd_completion__";
 bool mysql(Dialect d) {
@@ -11076,4 +11076,4 @@ const char *completionKindName(CompletionKind k) {
   }
   return "unknown";
 }
-} // namespace navidog::sql::compiler
+} // namespace quesail::sql::compiler

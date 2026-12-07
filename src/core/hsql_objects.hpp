@@ -1,8 +1,8 @@
 #pragma once
 
-#include "navidog/catalog.hpp"
+#include "quesail/catalog.hpp"
 
-namespace navidog {
+namespace quesail {
 bool hsqlWritableBaseTable(Database&, const CatalogNode&, const Cancellation&);
 QStringList readHsqlStructure(Database&, const CatalogNode&, const Cancellation&);
 }

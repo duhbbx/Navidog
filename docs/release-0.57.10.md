@@ -1,4 +1,4 @@
-# Navidog 0.57.10
+# Quesail 0.57.10
 
 - Object navigation searches the metadata cache for open and closed connections, retains each result's parent path, and highlights matching text in object names. Navigation preferences control system objects, comments, counts, and asynchronous count prefetch when a parent node opens.
 - Database object search can cover every database in a connection. Search scopes include data, names, comments, definitions, and supported routines and views.

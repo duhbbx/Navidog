@@ -1,14 +1,14 @@
-#include "navidog/driver_packages.hpp"
-#include "navidog/database_sql.hpp"
-#include "navidog/catalog.hpp"
-#include "navidog/manual_jdbc_profiles.hpp"
+#include "quesail/driver_packages.hpp"
+#include "quesail/database_sql.hpp"
+#include "quesail/catalog.hpp"
+#include "quesail/manual_jdbc_profiles.hpp"
 #include "jdbc_bridge.hpp"
 #include <QFileInfo>
 #include <QHostAddress>
 #include <QRegularExpression>
 #include <QUrl>
 
-namespace navidog {
+namespace quesail {
 namespace {
 struct VendorDriver {
     DatabaseKind kind;
@@ -185,7 +185,7 @@ std::unique_ptr<Database> connectJdbcProduct(const ConnectionProfile& p,bool iso
         if (!p.database.isEmpty()) spec.url += '/' + QString::fromLatin1(QUrl::toPercentEncoding(p.database));
         if (p.password.isEmpty()) spec.properties.remove("password");
         spec.properties.insert("SSL", p.tls ? "true" : "false");
-        spec.properties.insert("source", "Navidog");
+        spec.properties.insert("source", "Quesail");
         if (p.tls) {
             spec.properties.insert("SSLVerification", "FULL");
             if (!p.ssl.caFile.isEmpty()) spec.properties.insert("SSLTrustStorePath", p.ssl.caFile);

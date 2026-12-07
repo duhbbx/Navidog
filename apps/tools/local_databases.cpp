@@ -1,7 +1,7 @@
-#include "navidog/credentials.hpp"
-#include "navidog/database.hpp"
-#include "navidog/catalog.hpp"
-#include "navidog/profile_store.hpp"
+#include "quesail/credentials.hpp"
+#include "quesail/database.hpp"
+#include "quesail/catalog.hpp"
+#include "quesail/profile_store.hpp"
 #include <QCoreApplication>
 #include <QCommandLineParser>
 #include <QJsonArray>
@@ -11,7 +11,7 @@
 #include <QTextStream>
 #include <QSet>
 #include <algorithm>
-using namespace navidog;
+using namespace quesail;
 namespace {
 QString env(const QJsonObject& container,const QString& key) {
     for(auto value:container["Config"].toObject()["Env"].toArray()) {

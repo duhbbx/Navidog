@@ -1,11 +1,11 @@
-#include "navidog/consul_acl.hpp"
+#include "quesail/consul_acl.hpp"
 #include "../drivers/collector.hpp"
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QRegularExpression>
 #include <algorithm>
 
-namespace navidog {
+namespace quesail {
 namespace {
 using native::fail;
 

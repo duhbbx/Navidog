@@ -1,14 +1,14 @@
-#include "navidog/cql_schema_export.hpp"
-#include "navidog/namespace_design.hpp"
-#include "navidog/database_sql.hpp"
-#include "navidog/sql.hpp"
+#include "quesail/cql_schema_export.hpp"
+#include "quesail/namespace_design.hpp"
+#include "quesail/database_sql.hpp"
+#include "quesail/sql.hpp"
 
 #include <QFileInfo>
 #include <QTemporaryFile>
 #include <QUuid>
 #include <algorithm>
 
-namespace navidog {
+namespace quesail {
 namespace {
 [[noreturn]] void fail(const QString& message) { throw std::runtime_error(message.toStdString()); }
 
@@ -96,7 +96,7 @@ QString exportCqlSchema(const ConnectionProfile& profile, const CatalogNode& nod
         if (schemaVersion(*database, task.cancel) != before)
             fail("读取期间目录发生变化，请重新导出。");
 
-        QTemporaryFile file(QFileInfo(destination).absolutePath() + "/.navidog-cql-schema-XXXXXX");
+        QTemporaryFile file(QFileInfo(destination).absolutePath() + "/.quesail-cql-schema-XXXXXX");
         if (!file.open() || !file.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner))
             return file.errorString();
         const auto write = [&](const QByteArray& bytes) {

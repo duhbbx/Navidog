@@ -1,6 +1,6 @@
 #pragma once
 #include "workspace_pane.hpp"
-#include "navidog/source_design.hpp"
+#include "quesail/source_design.hpp"
 class SqlEditor;
 class SqlEditorArea;
 class QLineEdit;
@@ -16,15 +16,15 @@ class QSplitter;
 class SourcePane final:public WorkspacePane {
     Q_OBJECT
 public:
-    navidog::ConnectionProfile profile;
-    navidog::SourceDefinition baseline;
-    navidog::CatalogNode node;
+    quesail::ConnectionProfile profile;
+    quesail::SourceDefinition baseline;
+    quesail::CatalogNode node;
     QString requestId;
     bool loaded=false,loading=false,saving=false,removing=false,needsReload=false;
     SqlEditor* editor;
     DebugPane* debugger=nullptr;
     QToolButton* debug;
-    void startDebugger(const navidog::ConnectionProfile&);
+    void startDebugger(const quesail::ConnectionProfile&);
     bool debugging()const;
     bool canTrialTrinoDraft() const;
     QLineEdit* name;
@@ -32,14 +32,14 @@ public:
     QToolButton* query;
     QStandardItemModel* parameters;
     QLabel* message;
-    SourcePane(const navidog::ConnectionProfile&,const navidog::CatalogNode&,bool existing,QWidget* parent=nullptr);
+    SourcePane(const quesail::ConnectionProfile&,const quesail::CatalogNode&,bool existing,QWidget* parent=nullptr);
     bool dirty()const;
     bool sqlToolsAvailable()const;
     QString tabTitle() const;
     void setPackageSplitMode(bool, bool restored = false);
-    navidog::CatalogNode desiredNode()const;
-    void acceptDefinition(const navidog::SourceDefinition&);
-    void recoverPackageDraft(const navidog::SourceDefinition&,bool keepEditor);
+    quesail::CatalogNode desiredNode()const;
+    void acceptDefinition(const quesail::SourceDefinition&);
+    void recoverPackageDraft(const quesail::SourceDefinition&,bool keepEditor);
     void markPackageCreationUncertain();
     void setBusy(bool) override;
     void setSqlTools(const EditorSqlTools &tools) { sqlTools_ = &tools; }

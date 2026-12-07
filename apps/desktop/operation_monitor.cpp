@@ -1,5 +1,5 @@
 #include "operation_monitor.hpp"
-#include "navidog/operation_timing.hpp"
+#include "quesail/operation_timing.hpp"
 
 #include <QDir>
 #include <QFile>
@@ -19,15 +19,15 @@ public:
     void initialize() {
         QFile lastLog(path_);
         if (lastLog.open(QIODevice::ReadOnly) &&
-            lastLog.size() <= navidog::operationLogMaxFileBytes)
-            navidog::restoreOperationLog(lastLog.read(navidog::operationLogMaxFileBytes));
+            lastLog.size() <= quesail::operationLogMaxFileBytes)
+            quesail::restoreOperationLog(lastLog.read(quesail::operationLogMaxFileBytes));
         auto* timer = new QTimer(this);
         connect(timer, &QTimer::timeout, this, &Writer::flush);
         timer->start(writeIntervalMs);
     }
 
     void flush() {
-        const auto snapshot = navidog::operationLogSnapshot(savedRevision_);
+        const auto snapshot = quesail::operationLogSnapshot(savedRevision_);
         if (snapshot.text.isEmpty())
             return;
         QSaveFile file(path_);
@@ -61,14 +61,14 @@ void OperationMonitor::start() {
     writer_->moveToThread(&writerThread_);
     connect(&writerThread_, &QThread::started, writer_, &Writer::initialize);
     connect(&writerThread_, &QThread::finished, writer_, &QObject::deleteLater);
-    writerThread_.setObjectName("navidog-operation-log");
+    writerThread_.setObjectName("quesail-operation-log");
     writerThread_.start();
 
     heartbeat_.setInterval(heartbeatIntervalMs);
     heartbeat_.setTimerType(Qt::PreciseTimer);
     connect(&heartbeat_, &QTimer::timeout, this, [this] {
         const auto extraDelay = heartbeatClock_.restart() - heartbeatIntervalMs;
-        navidog::recordOperationTiming(navidog::TimedOperation::UiEventLoopDelay, extraDelay);
+        quesail::recordOperationTiming(quesail::TimedOperation::UiEventLoopDelay, extraDelay);
     });
     connect(qGuiApp, &QGuiApplication::applicationStateChanged, this, &OperationMonitor::updateHeartbeat);
     updateHeartbeat();

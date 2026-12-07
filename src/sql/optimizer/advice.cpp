@@ -1,7 +1,7 @@
 #include "optimizer_internal.hpp"
 #include <algorithm>
 #include <map>
-namespace navidog::sql::optimizer {
+namespace quesail::sql::optimizer {
 namespace {
 using namespace compiler;
 }
@@ -236,4 +236,4 @@ void inspectAdvice(PlannerContext &c) {
     }
   }
 }
-} // namespace navidog::sql::optimizer
+} // namespace quesail::sql::optimizer

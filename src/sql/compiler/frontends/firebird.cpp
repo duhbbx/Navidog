@@ -3,11 +3,11 @@
 #include "../firebird_session.hpp"
 #include "../firebird_temporal.hpp"
 #include "../sql_literal.hpp"
-#include "navidog/sql/compiler/dialect_features.hpp"
+#include "quesail/sql/compiler/dialect_features.hpp"
 #include <algorithm>
 #include <charconv>
 
-namespace navidog::sql::compiler {
+namespace quesail::sql::compiler {
 
 std::shared_ptr<const FirebirdLiteralCharset> FirebirdParser::literalCharset() {
   if (current().kind != TokenKind::Word || current().value.empty() || current().value.front() != '_' ||
@@ -366,4 +366,4 @@ std::pair<std::string, int> FirebirdParser::binaryOperator() const {
   return Parser::binaryOperator();
 }
 
-} // namespace navidog::sql::compiler
+} // namespace quesail::sql::compiler

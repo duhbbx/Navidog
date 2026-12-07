@@ -1,6 +1,6 @@
-#include "navidog/query_parameters.hpp"
-#include "navidog/database_sql.hpp"
-#include "navidog/sql/compiler/conversion.hpp"
+#include "quesail/query_parameters.hpp"
+#include "quesail/database_sql.hpp"
+#include "quesail/sql/compiler/conversion.hpp"
 
 #include <QDateTime>
 #include <QHash>
@@ -10,7 +10,7 @@
 #include <cctype>
 #include <cmath>
 
-namespace navidog {
+namespace quesail {
 namespace {
 using namespace sql::compiler;
 using ParameterType = QueryParameterType;
@@ -299,7 +299,7 @@ QByteArray driverMarker(DatabaseKind kind, int occurrence) {
 QByteArray compilerMarker(Dialect dialect, int occurrence) {
     if (dialect == Dialect::PostgreSQL) return "$" + QByteArray::number(occurrence);
     if (dialect == Dialect::Oracle) return ":" + QByteArray::number(occurrence);
-    if (dialect == Dialect::SQLServer) return "@navidogBind" + QByteArray::number(occurrence);
+    if (dialect == Dialect::SQLServer) return "@quesailBind" + QByteArray::number(occurrence);
     return "?";
 }
 }

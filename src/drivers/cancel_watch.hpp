@@ -1,10 +1,10 @@
 #pragma once
-#include "navidog/types.hpp"
+#include "quesail/types.hpp"
 #include <condition_variable>
 #include <mutex>
 #include <thread>
 #include <functional>
-namespace navidog::native {
+namespace quesail::native {
 // Only a native driver's documented asynchronous cancel hook runs on this thread.
 // All normal connection, query and fetch work remains on the owning worker.
 class CancelWatch {

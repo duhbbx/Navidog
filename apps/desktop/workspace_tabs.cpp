@@ -10,7 +10,7 @@
 #include <algorithm>
 #include <optional>
 
-namespace navidog::ui {
+namespace quesail::ui {
 namespace {
 constexpr auto pinnedProperty = "workspaceTabPinned";
 constexpr auto titleProperty = "workspacePinnedTitle";
@@ -569,4 +569,4 @@ void WorkspaceTabs::choosePickerRow(bool close) {
     setCurrentIndex(index);
 }
 
-} // namespace navidog::ui
+} // namespace quesail::ui

@@ -1,12 +1,12 @@
-#include "navidog/kwdb.hpp"
-#include "navidog/database_sql.hpp"
+#include "quesail/kwdb.hpp"
+#include "quesail/database_sql.hpp"
 #include <QRegularExpression>
 #include <QSet>
 #include <QUuid>
 #include <algorithm>
 #include <stdexcept>
 
-namespace navidog {
+namespace quesail {
 namespace {
 constexpr auto driver = DatabaseKind::KwDb;
 
@@ -463,7 +463,7 @@ CatalogResult loadKwDbCatalog(Database& db, const ConnectionProfile& profile, co
 }
 }
 
-namespace navidog {
+namespace quesail {
 namespace {
 QString sourceName(const CatalogNode& node) {
     return node.kind=="function" || node.kind=="trigger" ? identifier(node.object) : kwdbQualifiedName(node);
@@ -522,8 +522,8 @@ SourceDesignResult replaceMaterializedView(Database& db,const ConnectionProfile&
     result.definition=before;
     auto staged=node, backup=node;
     const auto suffix=QUuid::createUuid().toString(QUuid::Id128).left(14);
-    staged.object=staged.name="navidog_mv_"+suffix;
-    backup.object=backup.name="navidog_mv_old_"+suffix;
+    staged.object=staged.name="quesail_mv_"+suffix;
+    backup.object=backup.name="quesail_mv_old_"+suffix;
     bool created=false, swapping=false, committed=false, commitAttempted=false;
     QString stagedIdentity;
     try {

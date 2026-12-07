@@ -1,4 +1,4 @@
-# Navidog 0.57.76
+# Quesail 0.57.76
 
 - Spanner GoogleSQL and PostgreSQL recognize their change stream reader functions, validate standalone query shape and arguments, bind named parameters, and expose the correct result types in local analysis and completion. GoogleSQL preserves nested change-record types and PostgreSQL exposes the function's named JSONB result column.
 - Trino and PrestoSQL preserve ROW types through CTEs, derived tables and UNNEST. The binder resolves qualified row members, validates constant one-based positions, and provides member completion and diagnostics after ARRAY or MAP access.

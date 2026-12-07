@@ -1,4 +1,4 @@
-#include "navidog/planner_statistics.hpp"
+#include "quesail/planner_statistics.hpp"
 #include <QDateTime>
 #include <QElapsedTimer>
 #include <QJsonArray>
@@ -8,7 +8,7 @@
 #include <algorithm>
 #include <cmath>
 #include <stdexcept>
-namespace navidog {
+namespace quesail {
 namespace {
 namespace opt = sql::optimizer;
 std::optional<double> numeric(const QVariant &v) {
@@ -418,4 +418,4 @@ opt::TableStatistics plannerTableFromJson(const QJsonObject &o) {
   }
   return t;
 }
-} // namespace navidog
+} // namespace quesail

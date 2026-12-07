@@ -1,6 +1,6 @@
-#include "navidog/clickhouse_database_export.hpp"
-#include "navidog/database_tools.hpp"
-#include "navidog/sql.hpp"
+#include "quesail/clickhouse_database_export.hpp"
+#include "quesail/database_tools.hpp"
+#include "quesail/sql.hpp"
 
 #include <algorithm>
 #include <QFileInfo>
@@ -9,7 +9,7 @@
 #include <QSet>
 #include <QTemporaryFile>
 
-namespace navidog {
+namespace quesail {
 namespace {
 constexpr auto kind = DatabaseKind::ClickHouse;
 constexpr qint64 exportBytes = 64 * 1024 * 1024;
@@ -180,7 +180,7 @@ void writeDatabase(Database& db, const QString& database, QTemporaryFile& output
         if (output.write(bytes) != bytes.size()) fail(output.errorString());
         bytesWritten += bytes.size();
     };
-    write("-- Navidog ClickHouse 数据库结构导出\n-- 请在独立目标服务器执行。"
+    write("-- Quesail ClickHouse 数据库结构导出\n-- 请在独立目标服务器执行。"
           "跨库依赖、自定义函数、权限与数据需分别迁移。\n"
           "-- 刷新型物化视图延后首次刷新，保留调度配置。\n");
     for (const auto& omission : omissions)
@@ -201,7 +201,7 @@ QString exportClickHouseDatabaseSql(const ConnectionProfile& profile, const Cata
             profile.http.enabled || isSystemCatalogNode(kind, node))
             fail("请选择 ClickHouse 用户数据库。");
         if (destination.isEmpty() || QFileInfo::exists(destination)) fail("请选择尚不存在的 SQL 文件。");
-        QTemporaryFile staging(QFileInfo(destination).absolutePath() + "/.navidog-clickhouse-XXXXXX");
+        QTemporaryFile staging(QFileInfo(destination).absolutePath() + "/.quesail-clickhouse-XXXXXX");
         if (!staging.open()) fail(staging.errorString());
         if (!staging.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner)) fail(staging.errorString());
         auto target = scopeDatabase(profile, node);

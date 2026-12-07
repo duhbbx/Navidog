@@ -6,7 +6,7 @@
 #include <map>
 #include <set>
 
-namespace navidog::sql::compiler {
+namespace quesail::sql::compiler {
 namespace {
 using Storage = YdbStorage;
 using Unit = YdbTtlUnit;
@@ -664,4 +664,4 @@ void validateYdbNumericLiterals(Compilation &c) {
   }
 }
 
-} // namespace navidog::sql::compiler
+} // namespace quesail::sql::compiler

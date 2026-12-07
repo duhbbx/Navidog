@@ -1,4 +1,4 @@
-package app.navidog.jdbc;
+package app.quesail.jdbc;
 
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;

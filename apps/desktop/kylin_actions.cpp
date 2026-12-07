@@ -4,8 +4,8 @@
 #include "editor.hpp"
 #include "navigation_pane.hpp"
 #include "query_session_controller.hpp"
-#include "navidog/background_tasks.hpp"
-#include "navidog/kylin_catalog.hpp"
+#include "quesail/background_tasks.hpp"
+#include "quesail/kylin_catalog.hpp"
 #include <QFormLayout>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -13,9 +13,9 @@
 #include <algorithm>
 
 namespace {
-using Action=navidog::KylinAction;
-using navidog::CatalogNode;
-using navidog::KylinTask;
+using Action=quesail::KylinAction;
+using quesail::CatalogNode;
+using quesail::KylinTask;
 
 QList<Action> actionsForKylinNode(const CatalogNode& node) {
     if (node.kind=="connection") return {Action::CreateProject};
@@ -74,10 +74,10 @@ QString targetOf(const CatalogNode& node) {
     return node.object.isEmpty() ? node.name : node.object;
 }
 
-std::optional<navidog::KylinApiRequest> actionDialog(QWidget* owner,const navidog::ConnectionProfile& profile,
+std::optional<quesail::KylinApiRequest> actionDialog(QWidget* owner,const quesail::ConnectionProfile& profile,
                                                   const CatalogNode& node,Action operation) {
-    navidog::ui::Dialog dialog(owner);
-    const auto title=navidog::kylinActionName(operation);
+    quesail::ui::Dialog dialog(owner);
+    const auto title=quesail::kylinActionName(operation);
     dialog.setWindowTitle(title);
     auto* layout=new QVBoxLayout(&dialog);
     auto* header=new QLabel(profile.name+(node.database.isEmpty() ? QString{} : " / "+node.database),&dialog);
@@ -175,7 +175,7 @@ std::optional<navidog::KylinApiRequest> actionDialog(QWidget* owner,const navido
     auto* buttons=new QDialogButtonBox(QDialogButtonBox::Ok|QDialogButtonBox::Cancel,&dialog);
     buttons->button(QDialogButtonBox::Ok)->setText(title);
     layout->addWidget(buttons);
-    std::optional<navidog::KylinApiRequest> request;
+    std::optional<quesail::KylinApiRequest> request;
     QObject::connect(buttons,&QDialogButtonBox::rejected,&dialog,&QDialog::reject);
     QObject::connect(buttons,&QDialogButtonBox::accepted,&dialog,[&]{
         task.name=name->text().trimmed();
@@ -199,7 +199,7 @@ std::optional<navidog::KylinApiRequest> actionDialog(QWidget* owner,const navido
         task.password=password->text();
         task.rows=count->value();
         try {
-            request=navidog::kylinActionRequest(profile,task);
+            request=quesail::kylinActionRequest(profile,task);
             dialog.accept();
         } catch (const std::exception& issue) {
             error->setText(QString::fromUtf8(issue.what()));
@@ -217,8 +217,8 @@ void MainWindow::appendKylinActions(QMenu& menu,const QString& id,const CatalogN
         relation.kind=node.kind=="kylinLogicalView" ? "view" : "table";
         if (!relation.schema.isEmpty() && !relation.object.isEmpty())
             menu.addAction("打开查询草稿",this,[this,id,relation] {
-                newQuery("SELECT * FROM "+navidog::kylinQualifiedName(relation)+" LIMIT 100;",
-                    id,relation.database,navidog::WorkspaceTabKind::Query);
+                newQuery("SELECT * FROM "+quesail::kylinQualifiedName(relation)+" LIMIT 100;",
+                    id,relation.database,quesail::WorkspaceTabKind::Query);
             });
     }
     if (node.kind=="kylinInternalTables") {
@@ -234,20 +234,20 @@ void MainWindow::appendKylinActions(QMenu& menu,const QString& id,const CatalogN
         if ((operation==Action::ReplaceView || operation==Action::DropView) &&
             node.tableProperties.value("created_project").toString().compare(node.database,Qt::CaseInsensitive)!=0)
             continue;
-        const auto title=navidog::kylinActionName(operation);
+        const auto title=quesail::kylinActionName(operation);
         auto* action=menu.addAction(title,this,[this,id,node,operation,title,refreshSearch] {
             const auto target=connectionController_->authenticatedProfile(id);
             if (!target || (target->readOnly && !readOnlyAction(operation)) ||
-                target->driver!=navidog::DatabaseKind::Kylin) return;
+                target->driver!=quesail::DatabaseKind::Kylin) return;
             const auto request=actionDialog(this,*target,node,operation);
             if (!request) return;
             if (operation==Action::DeleteProject) querySessions_->disconnectDatabase(id,node.database);
             QString rejection;
             const auto job=tasks_->submit({title,target->name,"kylin:"+id,{}},
-                [profile=*target,request=*request,node,operation](const navidog::TaskContext& task) {
-                    navidog::TaskResult result;
+                [profile=*target,request=*request,node,operation](const quesail::TaskContext& task) {
+                    quesail::TaskResult result;
                     try {
-                        const auto response=navidog::callKylinApi(profile,request,task.cancel);
+                        const auto response=quesail::callKylinApi(profile,request,task.cancel);
                         if (operation==Action::InspectTableAccess) {
                             QJsonObject selected;
                             for (const auto& entry:response.toArray()) {
@@ -278,14 +278,14 @@ void MainWindow::appendKylinActions(QMenu& menu,const QString& id,const CatalogN
                 },&rejection);
             if (job.isEmpty()) { showError("无法启动 Kylin 操作",rejection); return; }
             auto* scope=new QObject(this);
-            connect(tasks_,&navidog::BackgroundTasks::finished,scope,
-                [this,scope,job,id,node,title,refreshSearch,operation](const QString& finished,const navidog::TaskResult& result) {
+            connect(tasks_,&quesail::BackgroundTasks::finished,scope,
+                [this,scope,job,id,node,title,refreshSearch,operation](const QString& finished,const quesail::TaskResult& result) {
                     if (finished!=job) return;
                     scope->deleteLater();
                     if (result.cancelled) { status_->setText(title+"已停止"); return; }
                     if (!result.error.isEmpty()) { showError(title+"失败",result.error); return; }
                     if (readOnlyAction(operation)) {
-                        navidog::ui::Dialog detail(this);
+                        quesail::ui::Dialog detail(this);
                         detail.setWindowTitle(title+" · "+node.object);
                         auto* layout=new QVBoxLayout(&detail);
                         if (!result.detail.isEmpty()) layout->addWidget(new QLabel(result.detail,&detail));
@@ -315,14 +315,14 @@ void MainWindow::appendKylinActions(QMenu& menu,const QString& id,const CatalogN
 
 void MainWindow::startKylinInternalBulk(const QString& id,const CatalogNode& scope,bool drop) {
     const auto profile=connectionController_->authenticatedProfile(id);
-    if (!profile || profile->driver!=navidog::DatabaseKind::Kylin || profile->readOnly || scope.database.isEmpty()) return;
-    using navidog::KylinApiRequest;
-    using navidog::TaskContext;
-    using navidog::TaskResult;
+    if (!profile || profile->driver!=quesail::DatabaseKind::Kylin || profile->readOnly || scope.database.isEmpty()) return;
+    using quesail::KylinApiRequest;
+    using quesail::TaskContext;
+    using quesail::TaskResult;
     const auto title=drop ? QString("批量删除内部表") : QString("批量清空内部表");
     const auto project=scope.database;
-    const auto list=[saved=*profile,project](const navidog::Cancellation& cancel) {
-        return navidog::kylinApiList(saved,{"internal_tables"},{{"project",project}},cancel,1000);
+    const auto list=[saved=*profile,project](const quesail::Cancellation& cancel) {
+        return quesail::kylinApiList(saved,{"internal_tables"},{{"project",project}},cancel,1000);
     };
     QString rejection;
     const auto reader=tasks_->submit({"读取 Kylin 内部表",project,"kylin:"+id,{}},
@@ -334,7 +334,7 @@ void MainWindow::startKylinInternalBulk(const QString& id,const CatalogNode& sco
         },&rejection);
     if (reader.isEmpty()) { showError("无法读取 Kylin 内部表",rejection); return; }
     auto* loader=new QObject(this);
-    connect(tasks_,&navidog::BackgroundTasks::finished,loader,
+    connect(tasks_,&quesail::BackgroundTasks::finished,loader,
         [this,loader,reader,list,id,profile=*profile,project,title,drop](const QString& completed,const TaskResult& loaded) {
             if (completed!=reader) return;
             loader->deleteLater();
@@ -342,7 +342,7 @@ void MainWindow::startKylinInternalBulk(const QString& id,const CatalogNode& sco
             if (!loaded.error.isEmpty()) { showError("读取 Kylin 内部表失败",loaded.error); return; }
             const auto rows=QJsonDocument::fromJson(loaded.payload.toByteArray()).array();
             if (rows.isEmpty()) { status_->setText("项目内没有已注册的内部表"); return; }
-            navidog::ui::Dialog preview(this);
+            quesail::ui::Dialog preview(this);
             preview.setWindowTitle(title+" · "+project);
             auto* layout=new QVBoxLayout(&preview);
             auto* entries=new QListWidget(&preview);
@@ -405,19 +405,19 @@ void MainWindow::startKylinInternalBulk(const QString& id,const CatalogNode& sco
                         node.database=project;
                         node.schema=identity[0];
                         node.object=identity[1];
-                        requests<<navidog::kylinActionRequest(profile,{drop ? Action::DropInternal : Action::TruncateInternal,node});
+                        requests<<quesail::kylinActionRequest(profile,{drop ? Action::DropInternal : Action::TruncateInternal,node});
                     }
                     int applied=0;
                     for (const auto& request:requests) {
                         if (task.cancel->load()) break;
                         try {
-                            navidog::callKylinApi(profile,request,task.cancel);
+                            quesail::callKylinApi(profile,request,task.cancel);
                             ++applied;
                         } catch (const std::exception& issue) {
                             result.error=QString("已提交 %1/%2 项。%3").arg(applied).arg(requests.size()).arg(QString::fromUtf8(issue.what()));
                             break;
                         }
-                        if (task.report) task.report({applied,requests.size(),navidog::TaskUnit::Items,title});
+                        if (task.report) task.report({applied,requests.size(),quesail::TaskUnit::Items,title});
                     }
                     result.payload=applied;
                     result.cancelled=task.cancel->load();
@@ -426,7 +426,7 @@ void MainWindow::startKylinInternalBulk(const QString& id,const CatalogNode& sco
                 },&blocked);
             if (writer.isEmpty()) { showError("无法提交 Kylin 操作",blocked); return; }
             auto* monitor=new QObject(this);
-            connect(tasks_,&navidog::BackgroundTasks::finished,monitor,
+            connect(tasks_,&quesail::BackgroundTasks::finished,monitor,
                 [this,monitor,writer,id,project,title](const QString& finished,const TaskResult& result) {
                     if (finished!=writer) return;
                     monitor->deleteLater();

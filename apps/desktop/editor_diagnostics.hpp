@@ -1,8 +1,8 @@
 #pragma once
-#include "navidog/database_types.hpp"
-#include "navidog/metadata_cache.hpp"
-#include "navidog/query_safety.hpp"
-#include "navidog/sql/compiler/compiler.hpp"
+#include "quesail/database_types.hpp"
+#include "quesail/metadata_cache.hpp"
+#include "quesail/query_safety.hpp"
+#include "quesail/sql/compiler/compiler.hpp"
 #include <QObject>
 #include <QTimer>
 #include <QVector>
@@ -22,26 +22,26 @@ struct SqlCheckResult {
   QString status;
 };
 Q_DECLARE_METATYPE(SqlCheckResult)
-QVector<SqlEditorDiagnostic> querySafetyMarks(const QVector<navidog::QuerySafetyFinding>&,
-    const navidog::QuerySafetyPolicy&, bool live = false);
+QVector<SqlEditorDiagnostic> querySafetyMarks(const QVector<quesail::QuerySafetyFinding>&,
+    const quesail::QuerySafetyPolicy&, bool live = false);
 
 // Local compiler only: no driver, metadata connection or SQL execution.
-SqlCheckResult checkEditorSql(const QString &, navidog::DatabaseKind,
+SqlCheckResult checkEditorSql(const QString &, quesail::DatabaseKind,
                               const QString &database, const QString &schema,
                               const std::shared_ptr<std::atomic_bool> &cancel,
-                              navidog::MetadataSnapshotPtr snapshot = {},
-                              bool calciteExtensions=false, navidog::sql::compiler::ServerVersionOptions versions = {});
+                              quesail::MetadataSnapshotPtr snapshot = {},
+                              bool calciteExtensions=false, quesail::sql::compiler::ServerVersionOptions versions = {});
 class SqlDiagnosticController final : public QObject {
   Q_OBJECT
 public:
   SqlDiagnosticController(std::function<QString()> source, QObject *parent);
   ~SqlDiagnosticController() override;
-  void setContext(navidog::DatabaseKind, const QString &database,
-                  const QString &schema, bool calciteExtensions, navidog::sql::compiler::ServerVersionOptions versions = {});
+  void setContext(quesail::DatabaseKind, const QString &database,
+                  const QString &schema, bool calciteExtensions, quesail::sql::compiler::ServerVersionOptions versions = {});
   void invalidate();
   void setSuspended(bool suspended);
-  void setMetadataSnapshot(navidog::MetadataSnapshotPtr);
-  void setQuerySafetyPolicy(const navidog::QuerySafetyPolicy&);
+  void setMetadataSnapshot(quesail::MetadataSnapshotPtr);
+  void setQuerySafetyPolicy(const quesail::QuerySafetyPolicy&);
 signals:
   void updated(const SqlCheckResult &);
 
@@ -49,14 +49,14 @@ private:
   void launch();
   std::function<QString()> source_;
   QTimer timer_, expiry_;
-  navidog::MetadataSnapshotPtr snapshot_;
-  navidog::DatabaseKind kind_ = navidog::DatabaseKind::Unknown;
+  quesail::MetadataSnapshotPtr snapshot_;
+  quesail::DatabaseKind kind_ = quesail::DatabaseKind::Unknown;
   QString database_, schema_;
   bool calciteExtensions_ = false;
-  navidog::sql::compiler::ServerVersionOptions serverVersions_;
+  quesail::sql::compiler::ServerVersionOptions serverVersions_;
   quint64 revision_ = 0;
   bool running_ = false;
   std::shared_ptr<std::atomic_bool> cancel_;
   bool suspended_ = false;
-  navidog::QuerySafetyPolicy safety_;
+  quesail::QuerySafetyPolicy safety_;
 };

@@ -1,13 +1,13 @@
-#include "navidog/sql/optimizer/interpreter.hpp"
-#include "navidog/sql/optimizer/optimizer.hpp"
+#include "quesail/sql/optimizer/interpreter.hpp"
+#include "quesail/sql/optimizer/optimizer.hpp"
 #include <algorithm>
 #include <iostream>
 #include <map>
 #include <limits>
 #include <stdexcept>
 
-using namespace navidog::sql::compiler;
-using namespace navidog::sql::optimizer;
+using namespace quesail::sql::compiler;
+using namespace quesail::sql::optimizer;
 
 namespace {
 void check(bool condition, const std::string &message) {

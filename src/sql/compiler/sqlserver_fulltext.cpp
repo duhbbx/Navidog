@@ -1,6 +1,6 @@
 #include "parser.hpp"
 
-namespace navidog::sql::compiler {
+namespace quesail::sql::compiler {
 namespace {
 bool localVariable(const Token &token) {
   return (token.kind == TokenKind::Parameter || token.kind == TokenKind::Variable) &&
@@ -119,4 +119,4 @@ std::vector<std::string> sqlServerFullTextCatalogName(std::vector<std::string> r
   }
   return relation;
 }
-} // namespace navidog::sql::compiler
+} // namespace quesail::sql::compiler

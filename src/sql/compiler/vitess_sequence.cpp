@@ -2,7 +2,7 @@
 
 #include <charconv>
 
-namespace navidog::sql::compiler {
+namespace quesail::sql::compiler {
 
 bool VitessParser::specializedSelect(SelectStatement &query) {
   using Cache = VitessSequenceCache;
@@ -83,4 +83,4 @@ void validateVitessSequence(Compilation &c, const ModelStatement &query, bool in
   }
 }
 
-} // namespace navidog::sql::compiler
+} // namespace quesail::sql::compiler

@@ -1,6 +1,9 @@
 #include "main_window.hpp"
 #include "operation_monitor.hpp"
 #include "startup_timing.hpp"
+#include "quesail/brand_compatibility.hpp"
+#include "quesail/local_store.hpp"
+#include <QSettings>
 #include <QApplication>
 #include <QCommandLineParser>
 #include <QStandardPaths>
@@ -16,14 +19,18 @@ int main(int argc, char** argv) {
     StartupTiming startup;
     QApplication app(argc, argv);
     startup.mark("qt_application");
-    app.setApplicationName("Navidog");
-    app.setOrganizationName("Navidog");
-    app.setApplicationDisplayName("Navidog");
-    app.setApplicationVersion(NAVIDOG_VERSION);
-    const QIcon applicationIcon(QStringLiteral(":/branding/navidog.png"));
+    const auto previousBrand = quesail::previousProductName();
+    app.setApplicationName(previousBrand);
+    app.setOrganizationName(previousBrand);
+    const auto previousData = QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation);
+    app.setApplicationName("Quesail");
+    app.setOrganizationName("Quesail");
+    app.setApplicationDisplayName("Quesail");
+    app.setApplicationVersion(QUESAIL_VERSION);
+    const QIcon applicationIcon(QStringLiteral(":/branding/quesail.png"));
     if (!applicationIcon.isNull()) app.setWindowIcon(applicationIcon);
 #ifdef Q_OS_LINUX
-    app.setDesktopFileName(QStringLiteral("navidog"));
+    app.setDesktopFileName(QStringLiteral("quesail"));
 #endif
 
     QTranslator qtChinese;
@@ -40,7 +47,7 @@ int main(int argc, char** argv) {
     startup.mark("translation");
 
     QCommandLineParser parser;
-    parser.setApplicationDescription("Navidog — 跨平台数据库工作台");
+    parser.setApplicationDescription("Quesail — 跨平台数据库工作台");
     parser.addHelpOption();
     parser.addVersionOption();
 
@@ -52,18 +59,37 @@ int main(int argc, char** argv) {
     if (parser.isSet("verify-app-icon"))
         return applicationIcon.isNull() || applicationIcon.pixmap(32,32).isNull() ? 2 : 0;
 
-    const auto legacy=QDir(QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation)).filePath("Harbor/HarborDB");
-    // Renaming the app must preserve the existing workspace, profiles and drafts.
+    const auto harbor = QDir(QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation))
+        .filePath("Harbor/HarborDB");
+    const auto defaultData = QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation);
     const auto data = parser.isSet("data-dir") ? parser.value("data-dir") :
-    (QFileInfo::exists(QDir(legacy).filePath("connections.json")) || QFileInfo::exists(QDir(legacy).filePath("navidog.sqlite")))
-    ? legacy : QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation);
+        quesail::hasLocalWorkspace(defaultData) ? defaultData :
+        quesail::hasLocalWorkspace(harbor) ? harbor :
+        quesail::hasLocalWorkspace(previousData) ? previousData : defaultData;
 
     QDir().mkpath(data);
     QLockFile workspaceLock(QDir(data).filePath("harbor.lock"));
     workspaceLock.setStaleLockTime(0);
     if (!workspaceLock.tryLock()) {
-        navidog::ui::MessageDialog::information(nullptr,"Navidog","此工作区已在运行，请切换到现有窗口。");
+        quesail::ui::MessageDialog::information(nullptr,"Quesail","此工作区已在运行，请切换到现有窗口。");
         return 1;
+    }
+    try {
+        quesail::migrateLocalWorkspace(data);
+    } catch (const std::exception& error) {
+        quesail::ui::MessageDialog::warning(nullptr, "工作区迁移失败", QString::fromUtf8(error.what()));
+        return 1;
+    }
+    if (!parser.isSet("data-dir")) {
+        QSettings settings;
+        const auto migrated = QStringLiteral("branding/preferences-migrated");
+        if (!settings.value(migrated, false).toBool()) {
+            QSettings previous(previousBrand, previousBrand);
+            for (const auto& key : previous.allKeys())
+                if (!settings.contains(key)) settings.setValue(key, previous.value(key));
+            settings.setValue(migrated, true);
+            settings.sync();
+        }
     }
     startup.mark("workspace_path_and_lock");
 

@@ -3,7 +3,7 @@
 #include "connection_form.hpp"
 #include "editor.hpp"
 
-namespace navidog::ui::databaseActionForm {
+namespace quesail::ui::databaseActionForm {
 inline QVBoxLayout* layout(Dialog& dialog, const QString& title, const QString& target = {},
                             const QString& icon = "database") {
     dialog.setStyleSheet(dialog.styleSheet() + R"(

@@ -2,7 +2,7 @@
 #include "frontends/frontends.hpp"
 #include <algorithm>
 
-namespace navidog::sql::compiler {
+namespace quesail::sql::compiler {
 namespace {
 using Syntax = BasicMySqlPrivilegeChange<NamePart, QualifiedName>;
 using Model = BasicMySqlPrivilegeChange<std::string, std::vector<std::string>>;
@@ -285,4 +285,4 @@ void validateMySqlPrivilege(Compilation &compilation, const ModelStatement &stat
     }
   }
 }
-} // namespace navidog::sql::compiler
+} // namespace quesail::sql::compiler

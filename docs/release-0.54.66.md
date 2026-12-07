@@ -1,4 +1,4 @@
-# Navidog 0.54.66
+# Quesail 0.54.66
 
 ## Oracle EXECUTE IMMEDIATE and completion
 

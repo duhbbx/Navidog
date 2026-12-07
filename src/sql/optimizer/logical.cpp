@@ -1,9 +1,9 @@
-#include "navidog/sql/compiler/dialect_features.hpp"
-#include "navidog/sql/compiler/operator_catalog.hpp"
+#include "quesail/sql/compiler/dialect_features.hpp"
+#include "quesail/sql/compiler/operator_catalog.hpp"
 #include "optimizer_internal.hpp"
 #include <algorithm>
 #include <cmath>
-namespace navidog::sql::optimizer {
+namespace quesail::sql::optimizer {
 namespace {
 using namespace compiler;
 class Builder {
@@ -802,4 +802,4 @@ void buildLogical(PlannerContext &context) {
   Builder builder(context);
   p.root = builder.run(p.program.roots.front());
 }
-} // namespace navidog::sql::optimizer
+} // namespace quesail::sql::optimizer

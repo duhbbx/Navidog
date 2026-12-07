@@ -1,4 +1,4 @@
-# Navidog 0.58.83
+# Quesail 0.58.83
 
 - Custom JDBC and JDBCX connections to PostgreSQL 12 or later support function and procedure design, typed calls, NOTICE and WARNING capture, trigger design, and the user and role workspace. The server's JDBC capabilities determine which actions are available.
 - IBM Informix and GBase 8s can insert native SPL tracing statements, open a query with the saved routine call, and read a downloaded server trace to inspect variables, calls, returns, and errors.

@@ -1,6 +1,6 @@
 #include "mysql_event_dialog.hpp"
 #include "editor.hpp"
-#include "navidog/query_service.hpp"
+#include "quesail/query_service.hpp"
 
 #include <QDateTimeEdit>
 #include <QFormLayout>
@@ -9,8 +9,8 @@
 #include <QUuid>
 #include <exception>
 
-using namespace navidog;
-namespace ui = navidog::ui;
+using namespace quesail;
+namespace ui = quesail::ui;
 
 namespace {
 

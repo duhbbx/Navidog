@@ -1,7 +1,7 @@
-#include "navidog/catalog.hpp"
-#include "navidog/database.hpp"
-#include "navidog/database_sql.hpp"
-#include "navidog/cql_values.hpp"
+#include "quesail/catalog.hpp"
+#include "quesail/database.hpp"
+#include "quesail/database_sql.hpp"
+#include "quesail/cql_values.hpp"
 #include "collector.hpp"
 #include <cassandra.h>
 #include <QDateTime>
@@ -9,7 +9,7 @@
 #include <QRegularExpression>
 #include <QTimeZone>
 
-namespace navidog {
+namespace quesail {
 namespace {
 using native::fail;
 
@@ -373,9 +373,9 @@ QString typeName(CassValueType type) {
     if (type==CASS_VALUE_TYPE_UDT) return "udt";
     if (type==CASS_VALUE_TYPE_CUSTOM) return "custom";
     switch (type) {
-#define NAVIDOG_CQL_TYPE(kind, code, name, vendor) case kind: return QStringLiteral(name);
-        CASS_VALUE_TYPE_MAPPING(NAVIDOG_CQL_TYPE)
-#undef NAVIDOG_CQL_TYPE
+#define QUESAIL_CQL_TYPE(kind, code, name, vendor) case kind: return QStringLiteral(name);
+        CASS_VALUE_TYPE_MAPPING(QUESAIL_CQL_TYPE)
+#undef QUESAIL_CQL_TYPE
     default: return {};
     }
 }

@@ -5,7 +5,7 @@
 #include <charconv>
 #include <set>
 
-namespace navidog::sql::compiler {
+namespace quesail::sql::compiler {
 Statement Parser::mysqlSignalStatement() {
   Statement statement;
   statement.kind = StatementKind::MySqlSignal;
@@ -100,4 +100,4 @@ void validateMySqlSignal(Compilation &c, const ModelStatement &statement) {
       c.report(DiagnosticCode::InvalidQueryShape, value.origin, "MySQL SIGNAL MYSQL_ERRNO must be between 1 and 65535");
   }
 }
-} // namespace navidog::sql::compiler
+} // namespace quesail::sql::compiler

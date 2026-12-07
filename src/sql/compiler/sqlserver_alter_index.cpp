@@ -3,7 +3,7 @@
 #include <algorithm>
 #include <bitset>
 
-namespace navidog::sql::compiler {
+namespace quesail::sql::compiler {
 namespace {
 using Action = SqlServerIndexAction;
 using Option = SqlServerIndexOptionKind;
@@ -246,4 +246,4 @@ void Parser::sqlServerAlterIndex(DdlSyntax &ddl) {
   result->origin.end = previous().range.end;
   ddl.sqlServerAlterIndex = std::move(result);
 }
-} // namespace navidog::sql::compiler
+} // namespace quesail::sql::compiler

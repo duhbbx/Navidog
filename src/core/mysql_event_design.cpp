@@ -1,15 +1,15 @@
-#include "navidog/mysql_event_design.hpp"
-#include "navidog/analytical_jdbc.hpp"
+#include "quesail/mysql_event_design.hpp"
+#include "quesail/analytical_jdbc.hpp"
 #include "dolt_catalog.hpp"
-#include "navidog/sql/compiler/compiler.hpp"
-#include "navidog/sql.hpp"
+#include "quesail/sql/compiler/compiler.hpp"
+#include "quesail/sql.hpp"
 #include <QDate>
 #include <QRegularExpression>
 #include <QTime>
 #include <QVersionNumber>
 #include <stdexcept>
 
-namespace navidog {
+namespace quesail {
 namespace {
 
 [[noreturn]] void fail(const QString &message) {
@@ -464,4 +464,4 @@ void saveMysqlEvent(Database &db, const ConnectionProfile &profile, const MysqlE
     checked(db, statement, cancel);
 }
 
-} // namespace navidog
+} // namespace quesail

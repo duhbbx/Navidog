@@ -1,12 +1,12 @@
 #pragma once
 
 #include "components.hpp"
-#include "navidog/object_management.hpp"
+#include "quesail/object_management.hpp"
 
 class QLabel;
 class QStandardItemModel;
 class SqlReadOnlyView;
-namespace navidog::ui {
+namespace quesail::ui {
 class ObjectDetailsDialog final : public Dialog {
 public:
     ObjectDetailsDialog(const ConnectionProfile&, const CatalogNode&, QWidget* parent);

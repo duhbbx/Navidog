@@ -8,7 +8,7 @@
 #include <tuple>
 #include <unordered_map>
 
-namespace navidog::sql::compiler {
+namespace quesail::sql::compiler {
 namespace {
 
 AthenaTransformKind transformKind(std::string_view name) {
@@ -351,4 +351,4 @@ void validateAthenaTable(Compilation &c, const ModelDdl &ddl) {
   }
 }
 
-} // namespace navidog::sql::compiler
+} // namespace quesail::sql::compiler

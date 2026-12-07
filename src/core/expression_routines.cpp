@@ -1,5 +1,5 @@
-#include "navidog/expression_routines.hpp"
-#include "navidog/database_sql.hpp"
+#include "quesail/expression_routines.hpp"
+#include "quesail/database_sql.hpp"
 #include <QFile>
 #include <QJsonArray>
 #include <QScopeGuard>
@@ -7,7 +7,7 @@
 #include <QUuid>
 #include <stdexcept>
 
-namespace navidog {
+namespace quesail {
 namespace {
 using K=DatabaseKind;
 [[noreturn]] void fail(const QString& s){throw std::runtime_error(s.toStdString());}
@@ -78,7 +78,7 @@ QString duckMacroSql(const ConnectionProfile& p,const CatalogNode& n,const Cance
     const auto catalog=run(*db,"SELECT current_database()",c,1).rows.value(0).value(0).toString();
     if(catalog.isEmpty())fail("未能确认 DuckDB 数据库");
     QTemporaryDir directory;if(!directory.isValid())fail("无法创建临时宏定义目录");
-    const auto copy="navidog_macro_"+QUuid::createUuid().toString(QUuid::Id128);
+    const auto copy="quesail_macro_"+QUuid::createUuid().toString(QUuid::Id128);
     run(*db,"ATTACH ':memory:' AS "+quote(copy,K::DuckDb),c);
     run(*db,"COPY FROM DATABASE "+quote(catalog,K::DuckDb)+" TO "+quote(copy,K::DuckDb)+" (SCHEMA)",c);
     run(*db,"USE "+quote(copy,K::DuckDb),c);
@@ -196,4 +196,4 @@ SourceDesignResult applyExpressionRoutine(const ConnectionProfile& p,const Sourc
     }
     return out;
 }
-} // namespace navidog
+} // namespace quesail

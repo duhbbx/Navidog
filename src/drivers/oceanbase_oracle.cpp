@@ -1,4 +1,4 @@
-#include "navidog/database.hpp"
+#include "quesail/database.hpp"
 #include "cancel_watch.hpp"
 #include "collector.hpp"
 #include <algorithm>
@@ -8,18 +8,18 @@
 #include <QDir>
 #include <QFileInfo>
 #include <QLibrary>
-#include NAVIDOG_OCEANBASE_MYSQL_HEADER
+#include QUESAIL_OCEANBASE_MYSQL_HEADER
 #ifdef _WIN32
 #include <winsock2.h>
 #else
 #include <sys/socket.h>
 #endif
 
-namespace navidog {
+namespace quesail {
 namespace {
 QString libraryPath() {
     const QDir application(QCoreApplication::applicationDirPath());
-    const auto name = QStringLiteral(NAVIDOG_OCEANBASE_LIBRARY_NAME);
+    const auto name = QStringLiteral(QUESAIL_OCEANBASE_LIBRARY_NAME);
 #ifdef Q_OS_MAC
     const auto bundled = application.filePath("../Frameworks/" + name);
     if (QFileInfo::exists(bundled)) return bundled;
@@ -617,7 +617,7 @@ bool oceanBaseOracleClientAvailable() {
 
 std::unique_ptr<Database> connectOceanBaseOracle(const ConnectionProfile& profile) {
     if (!oceanBaseOracleClientAvailable())
-        native::fail("找不到 OceanBase Connector/C，请使用包含 Oracle 租户驱动的 Navidog 构建。");
+        native::fail("找不到 OceanBase Connector/C，请使用包含 Oracle 租户驱动的 Quesail 构建。");
     return std::make_unique<OceanBaseOracleDatabase>(profile);
 }
-} // namespace navidog
+} // namespace quesail

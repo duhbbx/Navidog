@@ -1,7 +1,7 @@
 #pragma once
-#include "navidog/table_design.hpp"
+#include "quesail/table_design.hpp"
 
-namespace navidog {
+namespace quesail {
 QString databendTableName(const ConnectionProfile&, const CatalogNode&);
 QString databendString(QString);
 QString databendScalar(const QVariant&, const QString& type);

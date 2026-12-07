@@ -1,4 +1,4 @@
-# Navidog 0.54.44
+# Quesail 0.54.44
 
 ## SQL completion
 

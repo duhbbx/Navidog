@@ -1,4 +1,4 @@
-# Navidog 0.54.27
+# Quesail 0.54.27
 
 - DuckDB accepts FROM-first queries and `GROUP BY ALL`. ClickHouse accepts `FINAL`, `GROUP BY ALL` and `LIMIT … BY`, including a separate global limit.
 - CockroachDB parses historical reads with `AS OF SYSTEM TIME`. YugabyteDB YSQL parses `SPLIT INTO … TABLETS` on tables.

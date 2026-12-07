@@ -29,7 +29,7 @@ def load(name):
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--compiler',type=Path,default=Path('build-grammar-audit/bin/navidog-sql'))
+    parser.add_argument('--compiler',type=Path,default=Path('build-grammar-audit/bin/quesail-sql'))
     parser.add_argument('--python',default=sys.executable)
     parser.add_argument('--suite',action='append',choices=['fixtures','operators','cached','ddl-probes'])
     parser.add_argument('--input',type=Path,default=Path('.cache/sql-grammar-20261127/candidates.jsonl'))
@@ -71,7 +71,7 @@ def main():
     counts=Counter()
     with tempfile.TemporaryDirectory(prefix='nvg-pg-compiler-',dir=args.output.parent) as directory, \
          args.output.open('w') as output,ThreadPoolExecutor(max_workers=args.jobs) as pool:
-        compiler=Path(directory)/'navidog-sql'
+        compiler=Path(directory)/'quesail-sql'
         shutil.copy2(args.compiler.resolve(),compiler)
         compiler_sha=hashlib.sha256(compiler.read_bytes()).hexdigest()
         def inspect(row):

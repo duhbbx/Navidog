@@ -1,10 +1,10 @@
-#include "navidog/driver_packages.hpp"
+#include "quesail/driver_packages.hpp"
 #include "jdbc_bridge.hpp"
 #include <QFileInfo>
 #include <QHostAddress>
 #include <QRegularExpression>
 
-namespace navidog {
+namespace quesail {
 
 std::unique_ptr<Database> connectDameng(const ConnectionProfile& profile) {
     auto host = profile.transportHost.isEmpty() ? profile.host : profile.transportHost;
@@ -27,7 +27,7 @@ std::unique_ptr<Database> connectDameng(const ConnectionProfile& profile) {
     spec.properties = {{"user", profile.user}, {"password", profile.password},
                        {"connectTimeout", QString::number(profile.advanced.connectTimeout * 1000)},
                        {"socketTimeout", QString::number(profile.advanced.readTimeout * 1000)},
-                       {"appName", "Navidog"},
+                       {"appName", "Quesail"},
                        {"autoReconnect", "0"}};
     if (profile.tls) {
         spec.properties.insert("sslFilesPath", QFileInfo(profile.ssl.damengKeystoreDirectory).absoluteFilePath());

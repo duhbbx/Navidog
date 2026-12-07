@@ -2,7 +2,7 @@
 #include <charconv>
 #include <limits>
 
-namespace navidog::sql::compiler {
+namespace quesail::sql::compiler {
 
 Db2zSpaceValue<std::uint64_t> Db2zParser::spaceNumber() {
   const auto range = current().range;
@@ -245,4 +245,4 @@ void Db2zParser::tableSpaceCommand(Db2zStorageCommand &command, StatementKind ki
   command.options = std::move(options);
 }
 
-} // namespace navidog::sql::compiler
+} // namespace quesail::sql::compiler

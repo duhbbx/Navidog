@@ -1,7 +1,7 @@
-# Navidog 0.57.58
+# Quesail 0.57.58
 
 - PolarDB PostgreSQL uses the native catalog for table design, cached result editing, console access, and search. Older PostgreSQL 11-based kernels can read column metadata without generated-column catalog fields.
-- Export a database, schema, or table as SQL using a native client. Set `NAVIDOG_POLARDB_PG_DUMP` to the absolute path of the PolarTools `pg_dump` executable when the server exposes Oracle compatibility catalogs. Use the matching client platform for an Oracle-mode export.
+- Export a database, schema, or table as SQL using a native client. Set `QUESAIL_POLARDB_PG_DUMP` to the absolute path of the PolarTools `pg_dump` executable when the server exposes Oracle compatibility catalogs. Use the matching client platform for an Oracle-mode export.
 - Copy ordinary tables within a schema with constraints, optional data, and independent sequences. Explicit table placements are verified before committing. Schema or table dumps can refer to objects outside the selected scope.
 - Browse, inspect, and manage physical tablespaces on deployments that support custom paths. Change index placement and database defaults, edit planner costs, and configure the default and temporary tablespace for a new user. Role settings apply to new sessions. Managed Oracle-compatible deployments can restrict custom tablespaces.
 - Edit ordinary materialized views using transactional replacement with index, ownership, and grant preservation. When the database loads `polar_ivm`, inspect definitions and the available incremental refresh state. Use the native PolarDB workflow to replace extension-managed views.

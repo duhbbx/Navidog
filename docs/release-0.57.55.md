@@ -1,4 +1,4 @@
-# Navidog 0.57.55
+# Quesail 0.57.55
 
 ## TimescaleDB
 

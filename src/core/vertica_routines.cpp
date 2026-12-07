@@ -1,8 +1,8 @@
 #include "vertica_routines.hpp"
-#include "navidog/database_tools.hpp"
+#include "quesail/database_tools.hpp"
 #include "table_design_internal.hpp"
 
-namespace navidog {
+namespace quesail {
 namespace {
 constexpr auto kind=DatabaseKind::Vertica;
 using design::fail;

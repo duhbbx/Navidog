@@ -1,4 +1,4 @@
-# Navidog 0.53.42
+# Quesail 0.53.42
 
 - SQL Server 的 `OUTPUT` 补全可根据操作提示 `inserted.` 或 `deleted.`，并继续补全该行的实际字段。编辑尚未写到 `VALUES` 的 `INSERT` 时，也能使用这套作用域。
 - `UPDATE … OUTPUT`、`DELETE … OUTPUT` 可补全已绑定来源表的列。目标列通过 `INSERTED` 或 `DELETED` 引用。进入 `WHERE` 等后续子句后，输出行候选退出作用域。

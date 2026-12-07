@@ -1,10 +1,10 @@
-#include "navidog/database.hpp"
+#include "quesail/database.hpp"
 #include "collector.hpp"
 #include "cancel_watch.hpp"
 #include <dpi.h>
 #include <QStandardPaths>
 #include <QDir>
-namespace navidog {
+namespace quesail {
 namespace {
 QString oracleResultType(const dpiDataTypeInfo& info){
     auto sized=[&](const char* name){return info.sizeInChars?QString("%1(%2)").arg(name).arg(info.sizeInChars):QString(name);};
@@ -85,11 +85,11 @@ public:
     explicit OracleDatabase(const ConnectionProfile& p) {
         dpiErrorInfo error{};
         dpiContextCreateParams contextParams{};
-        auto clientPath=p.oracle.clientDirectory.isEmpty()?qEnvironmentVariable("NAVIDOG_ORACLE_CLIENT_DIR"):p.oracle.clientDirectory;
+        auto clientPath=p.oracle.clientDirectory.isEmpty()?qEnvironmentVariable("QUESAIL_ORACLE_CLIENT_DIR"):p.oracle.clientDirectory;
 #ifdef Q_OS_MAC
         if(clientPath.isEmpty()) {
             const QDir data(QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation));
-            for (const auto directory : {"Navidog/instantclient", "Harbor/instantclient"}) {
+            for (const auto directory : {"Quesail/instantclient", "Harbor/instantclient"}) {
                 const auto candidate = data.filePath(directory);
                 if (QDir(candidate).exists()) {
                     clientPath = candidate;

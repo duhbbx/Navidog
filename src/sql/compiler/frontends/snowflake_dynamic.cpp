@@ -4,7 +4,7 @@
 #include <charconv>
 #include <limits>
 
-namespace navidog::sql::compiler {
+namespace quesail::sql::compiler {
 namespace {
 using Action = SnowflakeDynamicAction;
 
@@ -226,4 +226,4 @@ std::optional<Statement> SnowflakeParser::dialectStatement() {
   ddl.snowflakeDynamicTable = std::move(table);
   return statement;
 }
-} // namespace navidog::sql::compiler
+} // namespace quesail::sql::compiler

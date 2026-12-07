@@ -1,4 +1,4 @@
-# Navidog 0.54.62
+# Quesail 0.54.62
 
 ## PostgreSQL row policy grammar and expression completion
 

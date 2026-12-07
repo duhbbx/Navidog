@@ -1,4 +1,4 @@
-# Navidog 0.54.76
+# Quesail 0.54.76
 
 - Parse Oracle `INSERT ALL` and `INSERT FIRST` with multiple destinations, ordered `WHEN` arms, and optional `ELSE` in the shared SQL model.
 - Complete each destination table and column list independently. Conditions and value expressions use the source query's output names. The source query keeps its own table, alias, column, and function completion.

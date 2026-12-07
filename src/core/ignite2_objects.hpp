@@ -1,9 +1,9 @@
 #pragma once
 
-#include "navidog/table_design.hpp"
-#include "navidog/table_actions.hpp"
+#include "quesail/table_design.hpp"
+#include "quesail/table_actions.hpp"
 
-namespace navidog {
+namespace quesail {
 QString ignite2TableIdentity(Database&, const CatalogNode&, const Cancellation&);
 bool ignite2TransactionalTable(Database&, const CatalogNode&, const Cancellation&);
 bool ignite2ScalarColumn(const TableColumn&);

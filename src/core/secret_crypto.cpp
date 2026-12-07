@@ -14,7 +14,7 @@
 #include <openssl/rand.h>
 #endif
 
-namespace navidog::secret_crypto {
+namespace quesail::secret_crypto {
 namespace {
 constexpr int rounds = 600000;
 [[noreturn]] void fail() { throw std::runtime_error("无法完成加密或校验凭据"); }

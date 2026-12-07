@@ -1,12 +1,15 @@
-#include "navidog/local_store.hpp"
+#include "quesail/local_store.hpp"
+#include "quesail/brand_compatibility.hpp"
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QSaveFile>
+#include <QTemporaryFile>
 #include <QJsonDocument>
 #include <QSet>
 #include <sqlite3.h>
 #include <stdexcept>
-namespace navidog {
+namespace quesail {
 namespace {
 void check(int rc, sqlite3 *db) {
   if (rc != SQLITE_OK && rc != SQLITE_ROW && rc != SQLITE_DONE)
@@ -56,8 +59,86 @@ struct LocalStore::Impl {
     check(rc, db);
   }
 };
+namespace {
+QString previousStorePath(const QString &directory) {
+  return QDir(directory).filePath(previousProductName().toLower() + ".sqlite");
+}
+
+using SqliteHandle = std::unique_ptr<sqlite3, decltype(&sqlite3_close)>;
+
+SqliteHandle openStoreForMigration(const QString &path, int flags) {
+  sqlite3 *db = nullptr;
+  const auto encoded = QFile::encodeName(path);
+  const auto status = sqlite3_open_v2(encoded.constData(), &db, flags, nullptr);
+  SqliteHandle handle(db, &sqlite3_close);
+  check(status, db);
+  sqlite3_busy_timeout(db, 1500);
+  return handle;
+}
+
+void copyWorkspaceKey(const QString &source, const QString &destination) {
+  const QFileInfo info(source);
+  if (!info.exists() && !info.isSymLink()) return;
+  QFile old(source);
+  const auto privatePermissions = QFileDevice::ReadOwner | QFileDevice::WriteOwner;
+  const auto otherPermissions = QFileDevice::ReadGroup | QFileDevice::WriteGroup |
+      QFileDevice::ReadOther | QFileDevice::WriteOther;
+  if (info.isSymLink() || !info.isFile() || !old.open(QIODevice::ReadOnly) ||
+      old.size() != 64 || (old.permissions() & otherPermissions))
+    throw std::runtime_error("旧工作区的加密密钥无法安全迁移");
+  const auto key = old.readAll();
+  if (QFileInfo::exists(destination)) {
+    QFile existing(destination);
+    if (!QFileInfo(existing).isSymLink() && existing.open(QIODevice::ReadOnly) &&
+        existing.size() == key.size() && !(existing.permissions() & otherPermissions) &&
+        existing.readAll() == key)
+      return; // A previous attempt completed the key before the database.
+    throw std::runtime_error("目标工作区已有不同的加密密钥");
+  }
+  if (QFileInfo(destination).isSymLink())
+    throw std::runtime_error("目标加密密钥不能是符号链接");
+  QSaveFile out(destination);
+  if (!out.open(QIODevice::WriteOnly) || !out.setPermissions(privatePermissions) ||
+      out.write(key) != key.size() || !out.commit())
+    throw std::runtime_error("无法保存迁移后的加密密钥");
+}
+} // namespace
+
 QString localStorePath(const QString &directory) {
-  return QDir(directory).filePath("navidog.sqlite");
+  return QDir(directory).filePath("quesail.sqlite");
+}
+
+bool hasLocalWorkspace(const QString &directory) {
+  return QFileInfo::exists(localStorePath(directory)) ||
+      QFileInfo::exists(previousStorePath(directory)) ||
+      QFileInfo::exists(QDir(directory).filePath("connections.json"));
+}
+
+void migrateLocalWorkspace(const QString &directory) {
+  const auto current = localStorePath(directory);
+  const auto previous = previousStorePath(directory);
+  if (QFileInfo::exists(current) || !QFileInfo::exists(previous)) return;
+  if (QFileInfo(previous).isSymLink() || QFileInfo(current).isSymLink())
+    throw std::runtime_error("本地配置数据库不能是符号链接");
+
+  QTemporaryFile copy(QDir(directory).filePath(".workspace-migration-XXXXXX"));
+  if (!copy.open() || !copy.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner))
+    throw std::runtime_error("无法创建临时工作区数据库");
+  copy.close();
+  {
+    auto old = openStoreForMigration(previous, SQLITE_OPEN_READONLY);
+    auto next = openStoreForMigration(copy.fileName(), SQLITE_OPEN_READWRITE);
+    auto *backup = sqlite3_backup_init(next.get(), "main", old.get(), "main");
+    if (!backup) throw std::runtime_error(sqlite3_errmsg(next.get()));
+    const auto copied = sqlite3_backup_step(backup, -1);
+    const auto finished = sqlite3_backup_finish(backup);
+    if (copied != SQLITE_DONE || finished != SQLITE_OK)
+      throw std::runtime_error("无法复制旧工作区数据库");
+  }
+  copyWorkspaceKey(previous + ".key", current + ".key");
+  if (!copy.rename(current))
+    throw std::runtime_error("无法启用迁移后的工作区数据库");
+  copy.setAutoRemove(false);
 }
 LocalStore::LocalStore(const QString &path) : d(std::make_unique<Impl>()) {
   if (QFileInfo(path).isSymLink())
@@ -177,4 +258,4 @@ std::optional<QByteArray> localDocument(const QString &database,
   });
   return store.document(key);
 }
-} // namespace navidog
+} // namespace quesail

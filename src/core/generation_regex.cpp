@@ -5,7 +5,7 @@
 #include <stdexcept>
 #include <vector>
 
-namespace navidog::generation {
+namespace quesail::generation {
 namespace {
 constexpr int maximumLength = 8192;
 constexpr int ceiling = maximumLength + 1;

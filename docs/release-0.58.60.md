@@ -1,4 +1,4 @@
-# Navidog 0.58.60
+# Quesail 0.58.60
 
 - Apache Ignite 3 can browse local Basic accounts by authentication provider, create users, change passwords and delete users through the cluster management API.
 - The account workspace retains its selected management port and HTTPS setting. Request previews mask passwords. The active account and the last account in each provider are protected from deletion.

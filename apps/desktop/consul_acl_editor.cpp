@@ -3,7 +3,7 @@
 #include "connection_form.hpp"
 #include "database_job.hpp"
 #include "navigation_pane.hpp"
-#include "navidog/consul_acl.hpp"
+#include "quesail/consul_acl.hpp"
 
 #include <QFormLayout>
 #include <QJsonArray>
@@ -11,9 +11,9 @@
 #include <QLabel>
 #include <QVBoxLayout>
 
-void MainWindow::openConsulAclEditor(const QString& id,const navidog::CatalogNode& node,const QString& operation) {
-    using namespace navidog;
-    using namespace navidog::ui;
+void MainWindow::openConsulAclEditor(const QString& id,const quesail::CatalogNode& node,const QString& operation) {
+    using namespace quesail;
+    using namespace quesail::ui;
     auto profile=databaseToolProfile(id,node);
     const auto resource=consulAclResource(node);
     if (!profile || profile->driver!=DatabaseKind::Consul || profile->readOnly || resource.isEmpty()) return;

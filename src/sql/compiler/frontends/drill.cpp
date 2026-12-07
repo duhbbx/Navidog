@@ -1,10 +1,10 @@
 #include "frontends.hpp"
-#include "navidog/sql/compiler/dialect_features.hpp"
+#include "quesail/sql/compiler/dialect_features.hpp"
 #include "../sql_literal.hpp"
 
 #include <set>
 
-namespace navidog::sql::compiler {
+namespace quesail::sql::compiler {
 
 const char *drillQuoteName(DrillIdentifierQuote mode) {
   switch (mode) {
@@ -397,4 +397,4 @@ void validateDrillCtas(Compilation &c, const ModelStatement &query, const TableD
       c.report(DiagnosticCode::UnknownColumn, origin, "Drill PARTITION BY column is absent from the query output: " + column);
   }
 }
-} // namespace navidog::sql::compiler
+} // namespace quesail::sql::compiler

@@ -1,7 +1,7 @@
-#include "navidog/warehouse_data_edit.hpp"
-#include "navidog/hive_catalog.hpp"
-#include "navidog/spark_catalog.hpp"
-#include "navidog/impala_catalog.hpp"
+#include "quesail/warehouse_data_edit.hpp"
+#include "quesail/hive_catalog.hpp"
+#include "quesail/spark_catalog.hpp"
+#include "quesail/impala_catalog.hpp"
 #include <QRegularExpression>
 #include <QSet>
 #include <QDateTime>
@@ -9,7 +9,7 @@
 #include <cmath>
 #include <limits>
 
-namespace navidog {
+namespace quesail {
 namespace {
 [[noreturn]] void fail(const QString& message) { throw std::runtime_error(message.toStdString()); }
 
@@ -147,7 +147,7 @@ QString mergeEditsSql(const ConnectionProfile& profile,const TableDefinition& ta
         auto index=QString::number(i);
         const auto column=quoteIdentifier(table.columns[i].name,profile.driver);
         matchOriginal<<"(t."+column+" <=> s.before_"+index+")";
-        const auto guard=spark ? QString("raise_error('Navidog: obsolete Delta row version')") :
+        const auto guard=spark ? QString("raise_error('Quesail: obsolete Delta row version')") :
             QString("assert_true(s.op = 'I')");
         const auto error="CAST("+guard+" AS "+typeName(table.columns[i])+")";
         if (impala) insert<<"s.after_"+index;

@@ -1,7 +1,7 @@
-#include "navidog/sql/compiler/dialect_features.hpp"
+#include "quesail/sql/compiler/dialect_features.hpp"
 #include <initializer_list>
 
-namespace navidog::sql::compiler {
+namespace quesail::sql::compiler {
 namespace {
 
 using VersionRequirement = bool (*)(const LanguageOptions &);
@@ -459,4 +459,4 @@ bool sqlServerExactPercentile(std::string_view name) {
   return name == "PERCENTILE_CONT" || name == "PERCENTILE_DISC";
 }
 
-} // namespace navidog::sql::compiler
+} // namespace quesail::sql::compiler

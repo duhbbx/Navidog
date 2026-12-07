@@ -1,5 +1,5 @@
 #pragma once
-#include "navidog/table_design.hpp"
+#include "quesail/table_design.hpp"
 #include <QWidget>
 #include <QJsonObject>
 enum class EditorSqlTool;
@@ -16,7 +16,7 @@ public:
         bool sessionLocal = false;
         QString database;
     };
-    navidog::WorkspaceTabKind kind=navidog::WorkspaceTabKind::Query;
+    quesail::WorkspaceTabKind kind=quesail::WorkspaceTabKind::Query;
     QString profileId,database;
     using QWidget::QWidget;
     virtual void setBusy(bool) {}

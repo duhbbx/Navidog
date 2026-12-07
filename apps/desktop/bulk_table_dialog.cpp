@@ -5,7 +5,7 @@
 #include "editor.hpp"
 #include "navigation_pane.hpp"
 #include "table_pane.hpp"
-#include "navidog/bulk_tables.hpp"
+#include "quesail/bulk_tables.hpp"
 
 #include <QDialogButtonBox>
 #include <QFormLayout>
@@ -15,7 +15,7 @@
 #include <algorithm>
 
 namespace {
-using namespace navidog;
+using namespace quesail;
 using A = BulkTableAction;
 
 QString titleFor(const CatalogNode& scope, DatabaseKind driver, bool drop) {
@@ -126,8 +126,8 @@ std::optional<BulkTablePlan> confirmPlan(QWidget* parent,const ConnectionProfile
 }
 }
 
-void MainWindow::bulkTableDialog(const QString& id,const navidog::CatalogNode& scope,bool drop) {
-    using namespace navidog;
+void MainWindow::bulkTableDialog(const QString& id,const quesail::CatalogNode& scope,bool drop) {
+    using namespace quesail;
     if (service_.busy() || workspaceCloseFlow_ || bulkTableBusy_) return;
     auto profile=databaseToolProfile(id,scope);
     if (!profile || profile->readOnly || !supportsBulkTables(profile->driver,scope.kind)) return;

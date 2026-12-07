@@ -7,7 +7,7 @@
 #include <sstream>
 #include <tuple>
 
-namespace navidog::sql::compiler {
+namespace quesail::sql::compiler {
 namespace {
 // Grouping is a semantic property of the query block. An aggregate inside
 // OVER is analytic, whereas an aggregate in its arguments/keys still groups
@@ -646,4 +646,4 @@ void validateGroupingSemantics(Compilation &c) {
     Grouping(c, q).run();
   }
 }
-} // namespace navidog::sql::compiler
+} // namespace quesail::sql::compiler

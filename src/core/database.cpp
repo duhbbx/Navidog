@@ -1,21 +1,21 @@
-#include "navidog/kyuubi_backend.hpp"
-#include "navidog/driver_packages.hpp"
-#include "navidog/database_sql.hpp"
-#include "navidog/database.hpp"
-#include "navidog/namespace_design.hpp"
-#include "navidog/http_services.hpp"
-#include "navidog/questdb.hpp"
-#include "navidog/manual_jdbc_profiles.hpp"
-#include "navidog/native_wire_profiles.hpp"
-#include "navidog/manticore.hpp"
-#include "navidog/catalog.hpp"
-#include "navidog/credentials.hpp"
-#include "navidog/ssh_tunnel.hpp"
-#include "navidog/http_tunnel.hpp"
-#include "navidog/sql.hpp"
+#include "quesail/kyuubi_backend.hpp"
+#include "quesail/driver_packages.hpp"
+#include "quesail/database_sql.hpp"
+#include "quesail/database.hpp"
+#include "quesail/namespace_design.hpp"
+#include "quesail/http_services.hpp"
+#include "quesail/questdb.hpp"
+#include "quesail/manual_jdbc_profiles.hpp"
+#include "quesail/native_wire_profiles.hpp"
+#include "quesail/manticore.hpp"
+#include "quesail/catalog.hpp"
+#include "quesail/credentials.hpp"
+#include "quesail/ssh_tunnel.hpp"
+#include "quesail/http_tunnel.hpp"
+#include "quesail/sql.hpp"
 #include "client_codec.hpp"
 #include "parameter_markers.hpp"
-#ifdef NAVIDOG_HAS_JDBC
+#ifdef QUESAIL_HAS_JDBC
 #include "../drivers/jdbc_bridge.hpp"
 #endif
 #include <QElapsedTimer>
@@ -30,10 +30,10 @@
 #include <mutex>
 #include <QHash>
 #include <QScopeGuard>
-#ifdef NAVIDOG_HAS_POSTGRES
+#ifdef QUESAIL_HAS_POSTGRES
 #include <libpq-fe.h>
 #endif
-#ifdef NAVIDOG_HAS_MYSQL
+#ifdef QUESAIL_HAS_MYSQL
 #include "socket_options.hpp"
 #include "mysql_server_error.hpp"
 #include <mysql.h>
@@ -42,7 +42,7 @@
 #include <openssl/x509v3.h>
 #endif
 
-namespace navidog {
+namespace quesail {
 NamespaceResult Database::dropDb2Schema(const QString&, const Cancellation&) {
     return {"此驱动未提供 Db2 Schema 级联删除"};
 }
@@ -73,11 +73,11 @@ void configureSqliteCompiler(sql::compiler::LanguageOptions &options) {
     options.sqliteBinaryJsonWalk = modules.binary;
 }
 
-#ifdef NAVIDOG_HAS_SQLSERVER
+#ifdef QUESAIL_HAS_SQLSERVER
 std::unique_ptr<Database> connectSqlServer(const ConnectionProfile&);
 QString microsoftOdbcDriver(SqlServerOdbcDriver);
 #endif
-#ifdef NAVIDOG_HAS_ORACLE
+#ifdef QUESAIL_HAS_ORACLE
 std::unique_ptr<Database> connectOracle(const ConnectionProfile&);
 #endif
 QueryResult Database::transaction(TransactionAction action,const Cancellation& cancel){return execute(action==TransactionAction::Begin?"BEGIN":action==TransactionAction::Commit?"COMMIT":"ROLLBACK",{},cancel);}
@@ -200,7 +200,7 @@ public:
         QStringList out; for (const auto& row : result.rows) out << row[0].toString(); return out;
     }
 };
-#ifdef NAVIDOG_HAS_POSTGRES
+#ifdef QUESAIL_HAS_POSTGRES
 QString postgresResultType(Oid oid,int modifier) {
     // Built-in OIDs are stable. Extension/domain/composite types keep their OID
     // instead of guessing a name or issuing extra SQL inside the user's transaction.
@@ -386,7 +386,7 @@ public:
     }
 };
 #endif
-#ifdef NAVIDOG_HAS_MYSQL
+#ifdef QUESAIL_HAS_MYSQL
 QString mysqlResultType(const MYSQL_FIELD& field) {
     QString type;bool integer=false;
     switch(field.type){
@@ -446,7 +446,7 @@ public:
             auto ssl=!p.tls?SSL_MODE_DISABLED:p.ssl.verification==SslVerification::Identity && p.ssl.serverName.isEmpty() && p.transportHost.isEmpty()?SSL_MODE_VERIFY_IDENTITY:p.ssl.verification!=SslVerification::Encryption?SSL_MODE_VERIFY_CA:SSL_MODE_REQUIRED;option(MYSQL_OPT_SSL_MODE,&ssl);
             auto textOption=[&](mysql_option key,const QString& text){if(!text.isEmpty()){auto value=text.toUtf8();option(key,value.constData());}};
             textOption(MYSQL_OPT_SSL_CA,p.ssl.caFile);textOption(MYSQL_OPT_SSL_CERT,p.ssl.certificateFile);textOption(MYSQL_OPT_SSL_KEY,p.ssl.keyFile);textOption(MYSQL_OPT_SSL_CIPHER,p.ssl.ciphers);textOption(MYSQL_OPT_TLS_VERSION,p.ssl.tlsVersions);
-#ifdef NAVIDOG_MYSQL_HAS_SNI
+#ifdef QUESAIL_MYSQL_HAS_SNI
             if(p.tls){auto server=p.ssl.serverName.isEmpty()?p.host:p.ssl.serverName;if(QHostAddress(server).isNull())textOption(MYSQL_OPT_TLS_SNI_SERVERNAME,server);}
 #else
             if (p.tls && !p.ssl.serverName.isEmpty())
@@ -547,26 +547,26 @@ public:
 };
 #endif
 }
-#ifdef NAVIDOG_HAS_OCEANBASE_ORACLE
+#ifdef QUESAIL_HAS_OCEANBASE_ORACLE
 std::unique_ptr<Database> connectOceanBaseOracle(const ConnectionProfile&);
 bool oceanBaseOracleClientAvailable();
 #endif
-#ifdef NAVIDOG_HAS_REDIS
+#ifdef QUESAIL_HAS_REDIS
 std::unique_ptr<Database> connectNats(const ConnectionProfile&);
 std::unique_ptr<Database> connectRedis(const ConnectionProfile&);
 bool redisDriverAvailable();
 #endif
-#ifdef NAVIDOG_HAS_DUCKDB
+#ifdef QUESAIL_HAS_DUCKDB
 QString duckDbClientVersion();
 std::unique_ptr<Database> connectDuckDb(const ConnectionProfile&);
 #endif
-#ifdef NAVIDOG_HAS_CLICKHOUSE
+#ifdef QUESAIL_HAS_CLICKHOUSE
 std::unique_ptr<Database> connectClickHouse(const ConnectionProfile&);
 #endif
-#ifdef NAVIDOG_HAS_MONGODB
+#ifdef QUESAIL_HAS_MONGODB
 std::unique_ptr<Database> connectMongoDb(const ConnectionProfile&);
 #endif
-#ifdef NAVIDOG_HAS_FIREBIRD
+#ifdef QUESAIL_HAS_FIREBIRD
 std::unique_ptr<Database> connectFirebird(const ConnectionProfile&);
 #endif
 std::unique_ptr<Database> connectRabbitMq(const ConnectionProfile&);
@@ -577,84 +577,84 @@ std::unique_ptr<Database> connectCnosDb(const ConnectionProfile&);
 std::unique_ptr<Database> connectBigQuery(const ConnectionProfile&);
 std::unique_ptr<Database> connectNebula(const ConnectionProfile&);
 bool nebulaWorkerAvailable();
-#ifdef NAVIDOG_HAS_IOTDB
+#ifdef QUESAIL_HAS_IOTDB
 std::unique_ptr<Database> connectIoTDb(const ConnectionProfile&);
 #endif
-#ifdef NAVIDOG_HAS_CASSANDRA
+#ifdef QUESAIL_HAS_CASSANDRA
 std::unique_ptr<Database> connectCassandra(const ConnectionProfile&);
 #endif
-#ifdef NAVIDOG_HAS_IGNITE3
+#ifdef QUESAIL_HAS_IGNITE3
 std::unique_ptr<Database> connectIgnite3(const ConnectionProfile&);
 #endif
-#ifdef NAVIDOG_HAS_TDENGINE
+#ifdef QUESAIL_HAS_TDENGINE
 std::unique_ptr<Database> connectTdengine(const ConnectionProfile&);
 #endif
-#ifdef NAVIDOG_HAS_ROCKETMQ
+#ifdef QUESAIL_HAS_ROCKETMQ
 std::unique_ptr<Database> connectRocketMq(const ConnectionProfile&);
 #endif
-#ifdef NAVIDOG_HAS_KAFKA
+#ifdef QUESAIL_HAS_KAFKA
 std::unique_ptr<Database> connectKafka(const ConnectionProfile&);
 QString kafkaClientVersion();
 #endif
-#ifdef NAVIDOG_HAS_ZOOKEEPER
+#ifdef QUESAIL_HAS_ZOOKEEPER
 std::unique_ptr<Database> connectZooKeeper(const ConnectionProfile&);
 #endif
 QVector<DatabaseKind> availableDrivers() {
     QVector<DatabaseKind> out{DatabaseKind::SQLite, DatabaseKind::RabbitMq, DatabaseKind::Etcd, DatabaseKind::EtcdV2, DatabaseKind::Databend, DatabaseKind::CnosDb, DatabaseKind::BigQuery, DatabaseKind::Mqtt};
     if (nebulaWorkerAvailable()) out << DatabaseKind::NebulaGraph;
     for (const auto &service : httpServiceInfos()) out << service.kind;
-#ifdef NAVIDOG_HAS_ROCKETMQ
+#ifdef QUESAIL_HAS_ROCKETMQ
     out << DatabaseKind::RocketMq;
 #endif
-#ifdef NAVIDOG_HAS_KAFKA
+#ifdef QUESAIL_HAS_KAFKA
     out << DatabaseKind::Kafka;
 #endif
-#ifdef NAVIDOG_HAS_ZOOKEEPER
+#ifdef QUESAIL_HAS_ZOOKEEPER
     out << DatabaseKind::ZooKeeper;
 #endif
-#ifdef NAVIDOG_HAS_IOTDB
+#ifdef QUESAIL_HAS_IOTDB
     out << DatabaseKind::IoTDb;
 #endif
-#ifdef NAVIDOG_HAS_CASSANDRA
+#ifdef QUESAIL_HAS_CASSANDRA
     out << DatabaseKind::Cassandra << DatabaseKind::ScyllaDb;
 #endif
-#ifdef NAVIDOG_HAS_IGNITE3
+#ifdef QUESAIL_HAS_IGNITE3
     out << DatabaseKind::Ignite3;
 #endif
-#ifdef NAVIDOG_HAS_TDENGINE
+#ifdef QUESAIL_HAS_TDENGINE
     out << DatabaseKind::Tdengine;
 #endif
-#ifdef NAVIDOG_HAS_FIREBIRD
+#ifdef QUESAIL_HAS_FIREBIRD
     out << DatabaseKind::Firebird;
 #endif
-#ifdef NAVIDOG_HAS_DUCKDB
+#ifdef QUESAIL_HAS_DUCKDB
     out << DatabaseKind::DuckDb;
 #endif
-#ifdef NAVIDOG_HAS_CLICKHOUSE
+#ifdef QUESAIL_HAS_CLICKHOUSE
     out << DatabaseKind::ClickHouse;
 #endif
-#ifdef NAVIDOG_HAS_MONGODB
+#ifdef QUESAIL_HAS_MONGODB
     out << DatabaseKind::MongoDb << DatabaseKind::DocumentDb;
 #endif
-#ifdef NAVIDOG_HAS_REDIS
+#ifdef QUESAIL_HAS_REDIS
     if (redisDriverAvailable()) out << DatabaseKind::Redis << DatabaseKind::Valkey;
 #endif
-#ifdef NAVIDOG_HAS_POSTGRES
+#ifdef QUESAIL_HAS_POSTGRES
     out << DatabaseKind::PostgreSQL << DatabaseKind::PolarDbPostgres << DatabaseKind::CockroachDb << DatabaseKind::YugabyteDb;
 #endif
-#ifdef NAVIDOG_HAS_MYSQL
+#ifdef QUESAIL_HAS_MYSQL
     out << DatabaseKind::MySQL << DatabaseKind::OceanBase << DatabaseKind::MariaDB << DatabaseKind::TiDB << DatabaseKind::PolarDbMySql << DatabaseKind::Doris << DatabaseKind::StarRocks;
 #endif
-#ifdef NAVIDOG_HAS_SQLSERVER
+#ifdef QUESAIL_HAS_SQLSERVER
     out << DatabaseKind::SQLServer;
 #endif
-#ifdef NAVIDOG_HAS_ORACLE
+#ifdef QUESAIL_HAS_ORACLE
     out << DatabaseKind::Oracle;
 #endif
-#ifdef NAVIDOG_HAS_OCEANBASE_ORACLE
+#ifdef QUESAIL_HAS_OCEANBASE_ORACLE
     if (oceanBaseOracleClientAvailable()) out << DatabaseKind::OceanBaseOracle;
 #endif
-#ifdef NAVIDOG_HAS_JDBC
+#ifdef QUESAIL_HAS_JDBC
     if (bundledJdbcAvailable()) {
         for (const auto &profile:manualJdbcProfiles()) out << profile.kind;
         out << DatabaseKind::Dameng << DatabaseKind::H2 << DatabaseKind::Kingbase
@@ -664,7 +664,7 @@ QVector<DatabaseKind> availableDrivers() {
             << DatabaseKind::Iris << DatabaseKind::Cache << DatabaseKind::Spanner << DatabaseKind::SpannerPostgres;
     }
 #endif
-#ifdef NAVIDOG_HAS_NATS
+#ifdef QUESAIL_HAS_NATS
     out << DatabaseKind::Nats;
 #endif
     for (const auto &profile:nativeWireProfiles()) if (out.contains(profile.protocol)) out << profile.kind;
@@ -752,14 +752,14 @@ QVector<DriverInfo> driverRegistry() {
         if (isManualJdbc(driver.id) && driver.ready) driver.status = "请选择官方 JDBC JAR 并填写 JDBC URL";
         if (isRedisFamily(driver.id) && managedRedisSupported())
             driver.status = driver.ready ? "原生驱动已就绪" : "通过驱动与运行时下载安装";
-#ifdef NAVIDOG_HAS_DUCKDB
+#ifdef QUESAIL_HAS_DUCKDB
         if (driver.id == DatabaseKind::DuckDb) driver.status = "原生库 " + duckDbClientVersion();
 #endif
-#ifdef NAVIDOG_HAS_KAFKA
+#ifdef QUESAIL_HAS_KAFKA
         if (driver.id == DatabaseKind::Kafka) driver.status = "librdkafka " + kafkaClientVersion();
 #endif
         if (driver.id == DatabaseKind::Oracle && driver.ready) driver.status = "需要 Oracle Instant Client（运行时检查）";
-#ifdef NAVIDOG_HAS_SQLSERVER
+#ifdef QUESAIL_HAS_SQLSERVER
         if (driver.id == DatabaseKind::SQLServer && driver.ready) {
             auto installed = microsoftOdbcDriver(SqlServerOdbcDriver::Automatic); driver.ready = !installed.isEmpty();
             driver.status = driver.ready ? installed : "未安装 Microsoft ODBC Driver 18 / 17";
@@ -781,71 +781,71 @@ std::unique_ptr<Database> connectDirect(const ConnectionProfile& p,bool isolated
     if (p.driver == DatabaseKind::BigQuery) return connectBigQuery(p);
     if (p.driver == DatabaseKind::NebulaGraph) return connectNebula(p);
     if (isHttpMetadataService(p.driver)) return connectHttpService(p);
-#ifdef NAVIDOG_HAS_NATS
+#ifdef QUESAIL_HAS_NATS
     if (p.driver == DatabaseKind::Nats) return connectNats(p);
 #endif
     if (p.driver==DatabaseKind::Mqtt) return connectMqtt(p);
-#ifdef NAVIDOG_HAS_IOTDB
+#ifdef QUESAIL_HAS_IOTDB
     if (p.driver == DatabaseKind::IoTDb) return connectIoTDb(p);
 #endif
-#ifdef NAVIDOG_HAS_CASSANDRA
+#ifdef QUESAIL_HAS_CASSANDRA
     if (isCqlFamily(p.driver)) return connectCassandra(p);
 #endif
-#ifdef NAVIDOG_HAS_IGNITE3
+#ifdef QUESAIL_HAS_IGNITE3
     if (p.driver == DatabaseKind::Ignite3) return connectIgnite3(p);
 #endif
-#ifdef NAVIDOG_HAS_TDENGINE
+#ifdef QUESAIL_HAS_TDENGINE
     if (p.driver == DatabaseKind::Tdengine) return connectTdengine(p);
 #endif
-#ifdef NAVIDOG_HAS_ROCKETMQ
+#ifdef QUESAIL_HAS_ROCKETMQ
     if (p.driver == DatabaseKind::RocketMq) return connectRocketMq(p);
 #endif
-#ifdef NAVIDOG_HAS_KAFKA
+#ifdef QUESAIL_HAS_KAFKA
     if (p.driver == DatabaseKind::Kafka) return connectKafka(p);
 #endif
-#ifdef NAVIDOG_HAS_ZOOKEEPER
+#ifdef QUESAIL_HAS_ZOOKEEPER
     if (p.driver == DatabaseKind::ZooKeeper) return connectZooKeeper(p);
 #endif
-#ifdef NAVIDOG_HAS_FIREBIRD
+#ifdef QUESAIL_HAS_FIREBIRD
     if (p.driver == DatabaseKind::Firebird) return connectFirebird(p);
 #endif
-#ifdef NAVIDOG_HAS_DUCKDB
+#ifdef QUESAIL_HAS_DUCKDB
     if (p.driver == DatabaseKind::DuckDb) return connectDuckDb(p);
 #endif
-#ifdef NAVIDOG_HAS_CLICKHOUSE
+#ifdef QUESAIL_HAS_CLICKHOUSE
     if (p.driver == DatabaseKind::ClickHouse) return connectClickHouse(p);
 #endif
-#ifdef NAVIDOG_HAS_MONGODB
+#ifdef QUESAIL_HAS_MONGODB
     if (isMongoFamily(p.driver)) return connectMongoDb(p);
 #endif
-#ifdef NAVIDOG_HAS_POSTGRES
+#ifdef QUESAIL_HAS_POSTGRES
     if (usesNativePostgres(p.driver)) return std::make_unique<PostgresDatabase>(p);
     if (const auto alias=nativeWireProfile(p.driver); alias && alias->protocol==DatabaseKind::PostgreSQL)
         return std::make_unique<PostgresDatabase>(p);
 #endif
-#ifdef NAVIDOG_HAS_MYSQL
-    if (navidog::isMySqlFamily(p.driver) || isAnalyticalMySql(p.driver)) return std::make_unique<MySqlDatabase>(p);
+#ifdef QUESAIL_HAS_MYSQL
+    if (quesail::isMySqlFamily(p.driver) || isAnalyticalMySql(p.driver)) return std::make_unique<MySqlDatabase>(p);
     if (const auto alias=nativeWireProfile(p.driver); alias && alias->protocol==DatabaseKind::MySQL)
         return std::make_unique<MySqlDatabase>(p);
 #endif
-#ifdef NAVIDOG_HAS_SQLSERVER
-    if (p.driver == navidog::DatabaseKind::SQLServer) return connectSqlServer(p);
+#ifdef QUESAIL_HAS_SQLSERVER
+    if (p.driver == quesail::DatabaseKind::SQLServer) return connectSqlServer(p);
 #endif
-#ifdef NAVIDOG_HAS_ORACLE
-    if (p.driver == navidog::DatabaseKind::Oracle) return connectOracle(p);
+#ifdef QUESAIL_HAS_ORACLE
+    if (p.driver == quesail::DatabaseKind::Oracle) return connectOracle(p);
 #endif
-#ifdef NAVIDOG_HAS_REDIS
+#ifdef QUESAIL_HAS_REDIS
     if (isRedisFamily(p.driver)) return connectRedis(p);
 #endif
     if (usesJdbcDriver(p.driver)) {
-#ifdef NAVIDOG_HAS_JDBC
+#ifdef QUESAIL_HAS_JDBC
         return p.driver == DatabaseKind::Dameng ? connectDameng(p) : connectJdbcProduct(p,isolatedProcess);
 #else
         fail("此构建未包含 JDBC 组件");
 #endif
     }
     if (p.driver == DatabaseKind::OceanBaseOracle) {
-#ifdef NAVIDOG_HAS_OCEANBASE_ORACLE
+#ifdef QUESAIL_HAS_OCEANBASE_ORACLE
         return connectOceanBaseOracle(p);
 #else
         fail("此构建未包含 OceanBase Oracle 模式所需的 Connector/C");

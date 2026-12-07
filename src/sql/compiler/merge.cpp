@@ -1,10 +1,10 @@
 #include "parser.hpp"
 #include "db2_merge.hpp"
-#include "navidog/sql/compiler/dialect_features.hpp"
+#include "quesail/sql/compiler/dialect_features.hpp"
 #include <algorithm>
 #include <array>
 #include <set>
-namespace navidog::sql::compiler {
+namespace quesail::sql::compiler {
 bool Parser::h2MergeUsingAhead() const {
   if (!at("INTO", 1)) return false;
   std::size_t afterTable = 3;
@@ -384,4 +384,4 @@ Statement Parser::merge() {
     fail("SQL Server MERGE requires a terminating semicolon");
   return s;
 }
-} // namespace navidog::sql::compiler
+} // namespace quesail::sql::compiler

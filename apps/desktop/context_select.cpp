@@ -4,7 +4,7 @@
 #include <QSortFilterProxyModel>
 #include <QStandardItemModel>
 
-namespace navidog::ui {
+namespace quesail::ui {
 namespace {
 constexpr int rowHeight = 32;
 constexpr int maximumRows = 10;
@@ -422,4 +422,4 @@ void ContextSelect::layoutPopup(bool fitWidth) {
     popup_->resize(popupWidth, chromeHeight + (hasRows ? listHeight : rowHeight));
     popup_->move(x, placeAbove ? aboveY - popup_->height() : below.y());
 }
-} // namespace navidog::ui
+} // namespace quesail::ui

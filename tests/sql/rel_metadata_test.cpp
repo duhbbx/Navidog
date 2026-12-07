@@ -1,9 +1,9 @@
-#include "navidog/sql/optimizer/rel_metadata.hpp"
+#include "quesail/sql/optimizer/rel_metadata.hpp"
 #include "../../src/sql/optimizer/optimizer_internal.hpp"
 #include <algorithm>
 #include <iostream>
 #include <stdexcept>
-using namespace navidog::sql;
+using namespace quesail::sql;
 namespace c=compiler;namespace o=optimizer;
 void check(bool b,const char* m){if(!b)throw std::runtime_error(m);}
 c::ModelProgram parse(const std::string &s){auto p=c::compile(c::Dialect::PostgreSQL,s);if(!p->ok())throw std::runtime_error(p->diagnostics.front().message);return p->model;}

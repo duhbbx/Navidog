@@ -1,6 +1,6 @@
 #include "parser.hpp"
 
-namespace navidog::sql::compiler {
+namespace quesail::sql::compiler {
 void Parser::postgresCteTraversal(CommonTableExpression &cte) {
   if (context_.dialect != Dialect::PostgreSQL || !usesCoreSqlGrammar(context_.options.extension) ||
       (!at("SEARCH") && !at("CYCLE"))) return;

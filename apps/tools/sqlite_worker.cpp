@@ -13,7 +13,7 @@
 #include <mutex>
 #include <thread>
 
-using namespace navidog::sqlite_worker;
+using namespace quesail::sqlite_worker;
 namespace {
 using Database = std::unique_ptr<sqlite3,decltype(&sqlite3_close)>;
 
@@ -77,7 +77,7 @@ Database open(const QJsonObject &request) {
     const QFileInfo info(path);
     const auto resolved=info.canonicalFilePath();
     if (!info.isFile() || resolved.isEmpty()) fail("SQLite worker 数据库文件不存在");
-    const auto root=qEnvironmentVariable("NAVIDOG_SQLITE_ROOT");
+    const auto root=qEnvironmentVariable("QUESAIL_SQLITE_ROOT");
     if (!root.isEmpty()) {
         const auto canonicalRoot=QFileInfo(root).canonicalFilePath();
         const auto relative=QDir(canonicalRoot).relativeFilePath(resolved);

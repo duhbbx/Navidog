@@ -1,12 +1,12 @@
 #include "frontends.hpp"
-#include "navidog/sql/compiler/operator_catalog.hpp"
+#include "quesail/sql/compiler/operator_catalog.hpp"
 #include <algorithm>
 #include <array>
 #include <charconv>
 #include <limits>
 #include <set>
 
-namespace navidog::sql::compiler {
+namespace quesail::sql::compiler {
 
 bool QuestDbParser::nativeTimeJoinAhead() const {
   return (at("ASOF") || at("LT") || at("SPLICE")) && at("JOIN", 1);
@@ -869,4 +869,4 @@ bool CnosDbParser::customColumnOption(BasicColumnSpec<NamePart, QualifiedName> &
   return true;
 }
 
-} // namespace navidog::sql::compiler
+} // namespace quesail::sql::compiler

@@ -1,6 +1,6 @@
 #pragma once
 
-#include "navidog/types.hpp"
+#include "quesail/types.hpp"
 #include <QObject>
 #include <QPointer>
 #include <functional>
@@ -9,7 +9,7 @@
 class QWidget;
 class ConnectionDialog;
 
-namespace navidog {
+namespace quesail {
 class ProfileStore;
 class QueryService;
 }
@@ -19,14 +19,14 @@ class ConnectionController final : public QObject {
 
 public:
     struct WorkspaceAccess {
-        std::function<QVector<navidog::ConnectionGroup>()> groups;
+        std::function<QVector<quesail::ConnectionGroup>()> groups;
         std::function<bool()> closingTabs;
         std::function<bool(const QString &)> prepareEdit;
-        std::function<void(navidog::DatabaseKind, std::function<void(QString)>)> openDrivers;
+        std::function<void(quesail::DatabaseKind, std::function<void(QString)>)> openDrivers;
     };
 
-    ConnectionController(navidog::QueryService &, const navidog::ProfileStore &,
-                         QVector<navidog::ConnectionProfile> &, QString storePath,
+    ConnectionController(quesail::QueryService &, const quesail::ProfileStore &,
+                         QVector<quesail::ConnectionProfile> &, QString storePath,
                          WorkspaceAccess, QWidget *owner);
 
     void create(const QString &groupId);
@@ -35,30 +35,30 @@ public:
     void importConnections();
     void importOpenSshConfig();
     void exportConnections(const QString& preferredId = {});
-    bool promptPassword(navidog::ConnectionProfile &);
-    std::optional<navidog::ConnectionProfile> authenticatedProfile(const QString &id);
-    navidog::SshEnvironment sshEnvironment(const navidog::ConnectionProfile &) const;
-    void setSshDefaults(const navidog::SshSessionOptions &defaults) { sshDefaults_ = defaults; }
+    bool promptPassword(quesail::ConnectionProfile &);
+    std::optional<quesail::ConnectionProfile> authenticatedProfile(const QString &id);
+    quesail::SshEnvironment sshEnvironment(const quesail::ConnectionProfile &) const;
+    void setSshDefaults(const quesail::SshSessionOptions &defaults) { sshDefaults_ = defaults; }
 
 signals:
     void connectionSaved(const QString &id, bool edited, bool endpointChanged);
-    void connectionsImported(QVector<navidog::ConnectionGroup> groups);
+    void connectionsImported(QVector<quesail::ConnectionGroup> groups);
     void statusChanged(const QString &message);
 
 private:
     enum class Mode { Create, Edit, Duplicate };
     void open(Mode, const QString &id, const QString &groupId = {});
-    void runDialog(const navidog::ConnectionProfile &original, bool editing, const QString &id);
-    void prepareDuplicate(navidog::ConnectionProfile &) const;
-    bool resolveSshRoute(navidog::ConnectionProfile &, bool credentials);
+    void runDialog(const quesail::ConnectionProfile &original, bool editing, const QString &id);
+    void prepareDuplicate(quesail::ConnectionProfile &) const;
+    bool resolveSshRoute(quesail::ConnectionProfile &, bool credentials);
     bool trustSshHop(const QString &id, const QString &key);
 
-    navidog::QueryService &service_;
-    const navidog::ProfileStore &store_;
-    QVector<navidog::ConnectionProfile> &profiles_;
+    quesail::QueryService &service_;
+    const quesail::ProfileStore &store_;
+    QVector<quesail::ConnectionProfile> &profiles_;
     const QString storePath_;
     WorkspaceAccess workspace_;
     QWidget *owner_;
     QPointer<ConnectionDialog> dialog_;
-    navidog::SshSessionOptions sshDefaults_;
+    quesail::SshSessionOptions sshDefaults_;
 };

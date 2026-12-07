@@ -2,19 +2,19 @@ catalog district <<SQL
 CREATE TABLE events (id INTEGER, qty INTEGER);
 SQL
 case database-buffered-log-and-nls valid <<SQL
-CREATE DATABASE navidog_character WITH BUFFERED LOG NLSCASE INSENSITIVE;
+CREATE DATABASE quesail_character WITH BUFFERED LOG NLSCASE INSENSITIVE;
 SQL
 case database-unbuffered-log valid <<SQL
-CREATE DATABASE navidog_log IN rootdbs WITH LOG;
+CREATE DATABASE quesail_log IN rootdbs WITH LOG;
 SQL
 case database-ansi-log valid <<SQL
-CREATE DATABASE navidog_ansi WITH LOG MODE ANSI NLSCASE SENSITIVE;
+CREATE DATABASE quesail_ansi WITH LOG MODE ANSI NLSCASE SENSITIVE;
 SQL
 case database-without-log valid <<SQL
-CREATE DATABASE navidog_standalone;
+CREATE DATABASE quesail_standalone;
 SQL
 case bad-database-logging-mode syntax-error <<SQL
-CREATE DATABASE navidog_wrong WITH BUFFERED MODE ANSI;
+CREATE DATABASE quesail_wrong WITH BUFFERED MODE ANSI;
 SQL
 case raw-table-dbspace-lock valid <<SQL
 CREATE RAW TABLE events (id INTEGER, qty INTEGER CHECK(qty > 0)) IN rootdbs LOCK MODE ROW;

@@ -1,4 +1,4 @@
-# Navidog 0.54.97
+# Quesail 0.54.97
 
 - Complete object names in MySQL, MariaDB, PostgreSQL, Oracle and SQL Server object privileges. Use the privilege and dialect to choose tables, views, functions or procedures. SQL Server `DENY` also uses the privilege context.
 - Complete column names from the relation named in the `ON` clause, including a relation typed after the caret. For PostgreSQL grants on several relations, suggest columns common to all selected relations when their metadata is available.

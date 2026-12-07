@@ -1,7 +1,7 @@
 #pragma once
-#include "navidog/sql/compiler/compiler.hpp"
+#include "quesail/sql/compiler/compiler.hpp"
 
-namespace navidog::sql::compiler {
+namespace quesail::sql::compiler {
 inline bool supportsMySqlIndexHints(Dialect dialect, SqlExtension extension) {
   return extension == SqlExtension::None && isMySqlDialect(dialect);
 }

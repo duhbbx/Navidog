@@ -1,4 +1,4 @@
-# Navidog 0.58.5
+# Quesail 0.58.5
 
 - Edit Exasol local tables with an enabled primary key and edit eligible query results in serializable JDBC transactions.
 - Generate test rows, reorganize local tables, and browse or change explicit object privileges.

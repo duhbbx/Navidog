@@ -1,38 +1,38 @@
 #pragma once
 #include "components.hpp"
-#include "navidog/query_service.hpp"
+#include "quesail/query_service.hpp"
 class QLabel;
 class SqlReadOnlyView;
-class NamespaceDialog final : public navidog::ui::Dialog {
+class NamespaceDialog final : public quesail::ui::Dialog {
   Q_OBJECT
 public:
-  NamespaceDialog(const navidog::ConnectionProfile &, navidog::NamespaceKind,
-                  navidog::QueryService &, QWidget *parent = nullptr, const QString &keyspace = {});
-  navidog::NamespaceDraft draft() const;
+  NamespaceDialog(const quesail::ConnectionProfile &, quesail::NamespaceKind,
+                  quesail::QueryService &, QWidget *parent = nullptr, const QString &keyspace = {});
+  quesail::NamespaceDraft draft() const;
   bool partialResult() const { return partial_; }
   void accept() override;
   void reject() override;
 
 private:
-  navidog::ConnectionProfile profile_;
-  navidog::NamespaceKind kind_;
-  navidog::QueryService &service_;
-  navidog::NamespaceOptions options_;
+  quesail::ConnectionProfile profile_;
+  quesail::NamespaceKind kind_;
+  quesail::QueryService &service_;
+  quesail::NamespaceOptions options_;
   QString optionsId_, createId_;
   const QString keyspace_;
-  navidog::ui::TextInput *firstCollection_ = nullptr;
-  navidog::ui::MultiLineInput *replication_ = nullptr;
-  navidog::ui::CheckBox *durableWrites_ = nullptr;
+  quesail::ui::TextInput *firstCollection_ = nullptr;
+  quesail::ui::MultiLineInput *replication_ = nullptr;
+  quesail::ui::CheckBox *durableWrites_ = nullptr;
   bool loading_ = false, applying_ = false, partial_ = false;
   QWidget *form_;
-  navidog::ui::TextInput *name_, *path_;
-  navidog::ui::Select *owner_, *charset_, *collation_;
-  navidog::ui::Select *sqlCompatibility_ = nullptr;
-  navidog::ui::TextInput *password_, *confirmPassword_;
-  navidog::ui::Select *tablespace_, *temporaryTablespace_;
-  navidog::ui::NumberInput *quota_;
-  navidog::ui::CheckBox *grantSession_, *locked_;
-  navidog::ui::PushButton *retry_;
+  quesail::ui::TextInput *name_, *path_;
+  quesail::ui::Select *owner_, *charset_, *collation_;
+  quesail::ui::Select *sqlCompatibility_ = nullptr;
+  quesail::ui::TextInput *password_, *confirmPassword_;
+  quesail::ui::Select *tablespace_, *temporaryTablespace_;
+  quesail::ui::NumberInput *quota_;
+  quesail::ui::CheckBox *grantSession_, *locked_;
+  quesail::ui::PushButton *retry_;
   QDialogButtonBox *buttons_;
   SqlReadOnlyView *preview_;
   QLabel *message_;
@@ -41,13 +41,13 @@ private:
   void updateCollations(bool resetIncompatible = false);
 };
 
-class NamespaceDropDialog final : public navidog::ui::Dialog {
+class NamespaceDropDialog final : public quesail::ui::Dialog {
 public:
-  NamespaceDropDialog(navidog::DatabaseKind, navidog::NamespaceKind,
+  NamespaceDropDialog(quesail::DatabaseKind, quesail::NamespaceKind,
                       const QString &name, const QString &sql, QWidget *parent, bool cascade = false);
   void done(int result) override;
   void setSubmit(std::function<bool()> submit);
-  void finish(const navidog::NamespaceResult&);
+  void finish(const quesail::NamespaceResult&);
 
 private:
   void setApplying(bool);
@@ -56,5 +56,5 @@ private:
   QPushButton *drop_ = nullptr, *cancel_ = nullptr;
   QLabel* feedback_ = nullptr;
   const QString name_;
-  navidog::ui::TextInput *confirmation_;
+  quesail::ui::TextInput *confirmation_;
 };

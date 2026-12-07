@@ -1,9 +1,9 @@
 #pragma once
 
-#include "navidog/source_design.hpp"
+#include "quesail/source_design.hpp"
 #include "../drivers/http_json.hpp"
 
-namespace navidog {
+namespace quesail {
 struct AtelierClassMember {
     QString document, owner, category, name, bodyElement, created, changed, body;
 };

@@ -1,4 +1,4 @@
-# Navidog 0.53.44
+# Quesail 0.53.44
 
 - PostgreSQL 的 `MODE() WITHIN GROUP (ORDER BY …)` 已接入解析、语义、类型推导、格式化和同方言 SQL 生成。`MODE` 补全会插入排序结构并把光标放到字段位置。
 - 本地执行器按组计算 `smallint`、`integer` 和 `bigint` 的众数。它跳过 NULL，频次相同时遵循排序方向。也支持聚合 `FILTER`、空输入及有预算的频次统计。

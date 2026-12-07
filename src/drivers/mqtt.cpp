@@ -1,5 +1,5 @@
-#include "navidog/catalog.hpp"
-#include "navidog/mqtt_commands.hpp"
+#include "quesail/catalog.hpp"
+#include "quesail/mqtt_commands.hpp"
 #include "collector.hpp"
 
 #include <QDeadlineTimer>
@@ -11,7 +11,7 @@
 #include <QSet>
 #include <QUuid>
 
-namespace navidog {
+namespace quesail {
 namespace {
 struct Cancelled {};
 
@@ -30,7 +30,7 @@ QByteArray connectPacket(const ConnectionProfile &profile) {
     body += char(0x02 | (user.isEmpty()?0:0x80) | (pass.isEmpty()?0:0x40));
     // A zero Keep Alive permits an idle desktop session without a background ping loop.
     body += QByteArray::fromHex("0000");
-    body += mqttField("navidog" + QUuid::createUuid().toByteArray(QUuid::Id128).left(16));
+    body += mqttField("quesail" + QUuid::createUuid().toByteArray(QUuid::Id128).left(16));
     if (!user.isEmpty()) body += mqttField(user);
     if (!pass.isEmpty()) body += mqttField(pass);
     auto packet=mqttPacket(0x10,body);

@@ -3,17 +3,17 @@
 #include "connection_form.hpp"
 #include "database_job.hpp"
 #include "navigation_pane.hpp"
-#include "navidog/nacos_commands.hpp"
+#include "quesail/nacos_commands.hpp"
 
 #include <QFormLayout>
 #include <QJsonDocument>
 #include <QLabel>
 #include <QVBoxLayout>
 
-void MainWindow::openNacosEditor(const QString& id,const navidog::CatalogNode& node,const QString& operation,
+void MainWindow::openNacosEditor(const QString& id,const quesail::CatalogNode& node,const QString& operation,
                                 const std::function<void()>& refreshed) {
-    using namespace navidog;
-    using namespace navidog::ui;
+    using namespace quesail;
+    using namespace quesail::ui;
     auto profile=databaseToolProfile(id,node);
     if (!profile || profile->driver!=DatabaseKind::Nacos || profile->readOnly) return;
     profile->advanced.initialSql.clear();

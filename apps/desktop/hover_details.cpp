@@ -11,7 +11,7 @@
 #include <QVBoxLayout>
 #include <utility>
 
-namespace navidog::ui {
+namespace quesail::ui {
 
 HoverDetails::HoverDetails(QWidget& surface, Placement placement, Resolve resolve)
     : QFrame(&surface, Qt::ToolTip | Qt::FramelessWindowHint | Qt::WindowTransparentForInput |
@@ -186,4 +186,4 @@ void HoverDetails::positionCard(const QPoint& cursor) {
          qBound(bounds.top(), y, qMax(bounds.top(), bounds.bottom() - height() + 1)));
 }
 
-} // namespace navidog::ui
+} // namespace quesail::ui

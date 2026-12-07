@@ -1,12 +1,12 @@
 # POSIX matching and SQL patterns have different anchoring and escape rules.
 case postgres-regex-operators valid <<SQL
-SELECT 'Navidog' ~ '^Nav', 'Navidog' ~* '^nav', 'Navidog' !~ '^nav', 'Navidog' !~* '^dog';
+SELECT 'Quesail' ~ '^Nav', 'Quesail' ~* '^nav', 'Quesail' !~ '^nav', 'Quesail' !~* '^dog';
 SELECT 'dog' ~ ANY (ARRAY['^cat', '^dog']);
 SELECT 'dog' !~ ALL (SELECT 'cat'::text);
 SQL
 
 case postgres-similar-escape valid <<SQL
-SELECT 'Navidog' SIMILAR TO 'Navi(dog|cat)', 'a_b' NOT SIMILAR TO 'a!_b' ESCAPE '!';
+SELECT 'Quesail' SIMILAR TO 'Navi(dog|cat)', 'a_b' NOT SIMILAR TO 'a!_b' ESCAPE '!';
 SELECT 'abc' SIMILAR TO 'a%' ESCAPE '', 'abc' SIMILAR TO 'a%' ESCAPE NULL;
 SQL
 

@@ -1,4 +1,4 @@
-#include "navidog/database.hpp"
+#include "quesail/database.hpp"
 #include "collector.hpp"
 #include "http_json.hpp"
 #include <QDeadlineTimer>
@@ -8,7 +8,7 @@
 #include <QRegularExpression>
 #include <QScopeGuard>
 
-namespace navidog {
+namespace quesail {
 namespace {
 using native::fail;
 constexpr int maxPages = 4096;

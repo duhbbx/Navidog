@@ -1,40 +1,40 @@
-#include "navidog/intersystems.hpp"
-#include "navidog/materialize.hpp"
-#include "navidog/analytical_jdbc.hpp"
-#include "navidog/olap_workbench.hpp"
-#include "navidog/spanner.hpp"
-#include "navidog/risingwave.hpp"
-#include "navidog/hana.hpp"
-#include "navidog/neo4j.hpp"
-#include "navidog/bigquery.hpp"
-#include "navidog/pgwire_export.hpp"
-#include "navidog/cockroach_schema_export.hpp"
-#include "navidog/operation_timing.hpp"
+#include "quesail/intersystems.hpp"
+#include "quesail/materialize.hpp"
+#include "quesail/analytical_jdbc.hpp"
+#include "quesail/olap_workbench.hpp"
+#include "quesail/spanner.hpp"
+#include "quesail/risingwave.hpp"
+#include "quesail/hana.hpp"
+#include "quesail/neo4j.hpp"
+#include "quesail/bigquery.hpp"
+#include "quesail/pgwire_export.hpp"
+#include "quesail/cockroach_schema_export.hpp"
+#include "quesail/operation_timing.hpp"
 #include "main_window.hpp"
 #include "export_paths.hpp"
 #include "components.hpp"
-#include "navidog/database.hpp"
-#include "navidog/database_tools.hpp"
-#include "navidog/tdengine.hpp"
-#include "navidog/iotdb.hpp"
-#include "navidog/cnosdb.hpp"
-#include "navidog/document_commands.hpp"
-#include "navidog/local_store.hpp"
-#include "navidog/sqlserver_schema_export.hpp"
-#include "navidog/oracle_schema_export.hpp"
-#include "navidog/dameng_schema_export.hpp"
-#include "navidog/duckdb_schema_export.hpp"
-#include "navidog/firebird_schema_export.hpp"
-#include "navidog/db2_schema_export.hpp"
-#include "navidog/dolt_database_export.hpp"
-#include "navidog/oceanbase_dump.hpp"
-#include "navidog/cql_schema_export.hpp"
-#include "navidog/clickhouse_database_export.hpp"
-#include "navidog/snowflake_catalog.hpp"
-#include "navidog/databricks_catalog.hpp"
-#include "navidog/hive_catalog.hpp"
-#include "navidog/spark_catalog.hpp"
-#include "navidog/impala_catalog.hpp"
+#include "quesail/database.hpp"
+#include "quesail/database_tools.hpp"
+#include "quesail/tdengine.hpp"
+#include "quesail/iotdb.hpp"
+#include "quesail/cnosdb.hpp"
+#include "quesail/document_commands.hpp"
+#include "quesail/local_store.hpp"
+#include "quesail/sqlserver_schema_export.hpp"
+#include "quesail/oracle_schema_export.hpp"
+#include "quesail/dameng_schema_export.hpp"
+#include "quesail/duckdb_schema_export.hpp"
+#include "quesail/firebird_schema_export.hpp"
+#include "quesail/db2_schema_export.hpp"
+#include "quesail/dolt_database_export.hpp"
+#include "quesail/oceanbase_dump.hpp"
+#include "quesail/cql_schema_export.hpp"
+#include "quesail/clickhouse_database_export.hpp"
+#include "quesail/snowflake_catalog.hpp"
+#include "quesail/databricks_catalog.hpp"
+#include "quesail/hive_catalog.hpp"
+#include "quesail/spark_catalog.hpp"
+#include "quesail/impala_catalog.hpp"
 
 #include <QDateTime>
 #include <QDir>
@@ -56,18 +56,18 @@
 #include <sqlite3.h>
 
 namespace {
-using navidog::DatabaseKind;
+using quesail::DatabaseKind;
 constexpr auto scheduleKey = "quick-backup-schedule";
 
 bool usesPostgresBackup(DatabaseKind driver) {
     return driver==DatabaseKind::PostgreSQL || driver==DatabaseKind::CustomPostgres;
 }
 
-QString copySqliteDatabase(const QString& source, const QString& destination, const navidog::TaskContext& task) {
+QString copySqliteDatabase(const QString& source, const QString& destination, const quesail::TaskContext& task) {
     if (!QFileInfo(source).isFile()) return "源 SQLite 数据库文件不存在";
     if (QFileInfo::exists(destination)) return "目标文件已存在，请选择一个新文件名";
     const QFileInfo output(destination);
-    QTemporaryFile temporary(QDir(output.absolutePath()).filePath(".navidog-backup-XXXXXX"));
+    QTemporaryFile temporary(QDir(output.absolutePath()).filePath(".quesail-backup-XXXXXX"));
     if (!temporary.open()) return temporary.errorString();
     temporary.close();
     using Handle = std::unique_ptr<sqlite3, decltype(&sqlite3_close)>;
@@ -90,7 +90,7 @@ QString copySqliteDatabase(const QString& source, const QString& destination, co
         }
         result = sqlite3_backup_step(backup, 128);
         const auto pages = sqlite3_backup_pagecount(backup);
-        task.report({pages - sqlite3_backup_remaining(backup), pages, navidog::TaskUnit::Pages, "正在复制数据库"});
+        task.report({pages - sqlite3_backup_remaining(backup), pages, quesail::TaskUnit::Pages, "正在复制数据库"});
         if (result == SQLITE_BUSY || result == SQLITE_LOCKED) {
             if (!busy.isValid()) busy.start();
             if (busy.elapsed() >= 5000) break;
@@ -118,7 +118,7 @@ QString backupClient(const QString& tool) {
 }
 
 QString runBackupClient(const QString& executable, const QStringList& arguments,
-                         const QProcessEnvironment& environment, QTemporaryFile* output, const navidog::TaskContext& task) {
+                         const QProcessEnvironment& environment, QTemporaryFile* output, const quesail::TaskContext& task) {
     if (executable.isEmpty()) return "找不到数据库官方客户端工具";
     QProcess process;
     process.setProcessEnvironment(environment);
@@ -132,7 +132,7 @@ QString runBackupClient(const QString& executable, const QStringList& arguments,
             const auto bytes = process.read(64 * 1024);
             if (output && output->write(bytes) != bytes.size()) return false;
         }
-        if (output) task.report({output->pos(), 0, navidog::TaskUnit::Bytes, "正在写入备份或转储文件"});
+        if (output) task.report({output->pos(), 0, quesail::TaskUnit::Bytes, "正在写入备份或转储文件"});
         return true;
     };
     while (process.state() != QProcess::NotRunning) {
@@ -150,10 +150,10 @@ QString runBackupClient(const QString& executable, const QStringList& arguments,
     return {};
 }
 
-QString exportMongoArchive(const navidog::ConnectionProfile& profile, const QString& destination,
-                           const navidog::TaskContext& task) {
+QString exportMongoArchive(const quesail::ConnectionProfile& profile, const QString& destination,
+                           const quesail::TaskContext& task) {
     if (task.cancel->load()) return "任务已停止";
-    if (profile.database.isEmpty() || navidog::isSystemMongoDatabase(profile.database) || QFileInfo::exists(destination))
+    if (profile.database.isEmpty() || quesail::isSystemMongoDatabase(profile.database) || QFileInfo::exists(destination))
         return "请选择用户数据库及尚未存在的归档文件。";
     if (profile.ssh.enabled || profile.http.enabled || !profile.ssl.serverName.isEmpty() ||
         !profile.ssl.certificateFile.isEmpty() || !profile.ssl.keyFile.isEmpty())
@@ -176,7 +176,7 @@ QString exportMongoArchive(const navidog::ConnectionProfile& profile, const QStr
     if (!profile.user.isEmpty())
         uri+="&authSource="+encode(profile.mongoAuthDatabase.isEmpty()?"admin":profile.mongoAuthDatabase);
 
-    QTemporaryFile secrets(QDir::tempPath()+"/navidog-mongodump-XXXXXX");
+    QTemporaryFile secrets(QDir::tempPath()+"/quesail-mongodump-XXXXXX");
     if (!secrets.open() || !secrets.setPermissions(QFileDevice::ReadOwner|QFileDevice::WriteOwner))
         return "无法为 mongodump 创建私有配置。";
     const auto config=QJsonDocument(QJsonObject{{"uri",uri}}).toJson(QJsonDocument::Compact);
@@ -184,7 +184,7 @@ QString exportMongoArchive(const navidog::ConnectionProfile& profile, const QStr
         return "无法写入 mongodump 的私有配置。";
     secrets.close();
 
-    QTemporaryFile output(QFileInfo(destination).absolutePath()+"/.navidog-bson-export-XXXXXX");
+    QTemporaryFile output(QFileInfo(destination).absolutePath()+"/.quesail-bson-export-XXXXXX");
     if (!output.open()) return output.errorString();
     QStringList args{"--config="+secrets.fileName(),"--db="+profile.database,"--archive","--gzip"};
     if (profile.tls && !profile.ssl.caFile.isEmpty()) args<<"--sslCAFile="+profile.ssl.caFile;
@@ -210,7 +210,7 @@ QString pgConnectionArgument(QString database) {
     return "dbname='" + database + "'";
 }
 
-QProcessEnvironment pgEnvironment(const navidog::ConnectionProfile& profile) {
+QProcessEnvironment pgEnvironment(const quesail::ConnectionProfile& profile) {
     auto env = QProcessEnvironment::systemEnvironment();
     for (const auto* key : {"PGSERVICE", "PGSERVICEFILE", "PGOPTIONS", "PGHOSTADDR", "PGSSLSNI", "PGSSLNEGOTIATION"})
         env.remove(key);
@@ -220,10 +220,10 @@ QProcessEnvironment pgEnvironment(const navidog::ConnectionProfile& profile) {
     env.insert("PGPORT", QString::number(profile.port));
     env.insert("PGUSER", profile.user);
     env.insert("PGCONNECT_TIMEOUT", QString::number(profile.advanced.connectTimeout));
-    env.insert("PGAPPNAME", "Navidog backup");
+    env.insert("PGAPPNAME", "Quesail backup");
     env.insert("PGSSLMODE", !profile.tls ? "disable" :
-        profile.ssl.verification == navidog::SslVerification::Identity ? "verify-full" :
-        profile.ssl.verification == navidog::SslVerification::CertificateAuthority ? "verify-ca" : "require");
+        profile.ssl.verification == quesail::SslVerification::Identity ? "verify-full" :
+        profile.ssl.verification == quesail::SslVerification::CertificateAuthority ? "verify-ca" : "require");
     for (const auto& pair : {std::pair<QString, QString>{"PGSSLROOTCERT", profile.ssl.caFile},
                             {"PGSSLCERT", profile.ssl.certificateFile}, {"PGSSLKEY", profile.ssl.keyFile}}) {
         if (pair.second.isEmpty()) env.remove(pair.first);
@@ -237,10 +237,10 @@ QString mysqlOption(QString text) {
     return "\"" + text + "\"";
 }
 
-QString exportServerDatabase(const navidog::ConnectionProfile& profile, const QString& destination,
-                             const navidog::TaskContext& task, bool plain = false, bool withData = true, const QString& schema = {}) {
+QString exportServerDatabase(const quesail::ConnectionProfile& profile, const QString& destination,
+                             const quesail::TaskContext& task, bool plain = false, bool withData = true, const QString& schema = {}) {
     if (QFileInfo::exists(destination)) return "备份目标已存在，请选择一个新文件名";
-    QTemporaryFile output(QDir(QFileInfo(destination).absolutePath()).filePath(".navidog-backup-XXXXXX"));
+    QTemporaryFile output(QDir(QFileInfo(destination).absolutePath()).filePath(".quesail-backup-XXXXXX"));
     if (!output.open()) return output.errorString();
     QString result;
     if (profile.driver == DatabaseKind::SQLite) {
@@ -255,7 +255,7 @@ QString exportServerDatabase(const navidog::ConnectionProfile& profile, const QS
             args << "--no-owner" << "--no-privileges";
             args << (withData ? "--inserts" : "--schema-only");
             if (!schema.isEmpty())
-                args << "--schema" << navidog::quoteIdentifier(schema, profile.driver);
+                args << "--schema" << quesail::quoteIdentifier(schema, profile.driver);
         }
         result = runBackupClient(backupClient("pg_dump"), args, pgEnvironment(profile), &output, task);
     } else {
@@ -264,18 +264,18 @@ QString exportServerDatabase(const navidog::ConnectionProfile& profile, const QS
         if (!options.open()) return options.errorString();
         const bool maria = profile.driver == DatabaseKind::MariaDB;
         const bool oceanBase = profile.driver == DatabaseKind::OceanBase;
-        navidog::OceanBaseDumpObjects oceanBaseObjects;
+        quesail::OceanBaseDumpObjects oceanBaseObjects;
         if (oceanBase) {
             try {
-                auto db = navidog::connectDatabase(profile);
-                oceanBaseObjects = navidog::readOceanBaseDumpObjects(*db, profile, task.cancel);
+                auto db = quesail::connectDatabase(profile);
+                oceanBaseObjects = quesail::readOceanBaseDumpObjects(*db, profile, task.cancel);
             } catch (const std::exception& error) {
                 return QString::fromUtf8(error.what());
             }
         }
         const auto mode = !profile.tls ? "DISABLED" :
-            profile.ssl.verification == navidog::SslVerification::Identity ? "VERIFY_IDENTITY" :
-            profile.ssl.verification == navidog::SslVerification::CertificateAuthority ? "VERIFY_CA" : "REQUIRED";
+            profile.ssl.verification == quesail::SslVerification::Identity ? "VERIFY_IDENTITY" :
+            profile.ssl.verification == quesail::SslVerification::CertificateAuthority ? "VERIFY_CA" : "REQUIRED";
         auto settings = QString("[client]\nhost=%1\nuser=%2\nport=%3\npassword=%4\n")
             .arg(mysqlOption(profile.host), mysqlOption(profile.user), QString::number(profile.port),
                  mysqlOption(profile.password));
@@ -287,7 +287,7 @@ QString exportServerDatabase(const navidog::ConnectionProfile& profile, const QS
         if (!maria) args << "--no-login-paths";
         else {
             args << (profile.tls ? "--ssl" : "--skip-ssl");
-            if (profile.tls && profile.ssl.verification != navidog::SslVerification::Encryption)
+            if (profile.tls && profile.ssl.verification != quesail::SslVerification::Encryption)
                 args << "--ssl-verify-server-cert";
         }
         if (profile.advanced.socketFile.isEmpty()) args << "--protocol=TCP";
@@ -333,9 +333,9 @@ QString exportServerDatabase(const navidog::ConnectionProfile& profile, const QS
     return {};
 }
 
-QString restorePostgres(const navidog::ConnectionProfile& profile, const QString& archive,
-                        const navidog::TaskContext& task) {
-    auto catalog = navidog::connectDatabase(profile);
+QString restorePostgres(const quesail::ConnectionProfile& profile, const QString& archive,
+                        const quesail::TaskContext& task) {
+    auto catalog = quesail::connectDatabase(profile);
     const auto check = catalog->execute(
         "SELECT 1 FROM pg_catalog.pg_namespace WHERE nspname NOT IN ('public','information_schema') "
         "AND left(nspname, 3) <> 'pg_' "
@@ -345,97 +345,97 @@ QString restorePostgres(const navidog::ConnectionProfile& profile, const QString
         "WHERE n.nspname='public' "
         "UNION ALL SELECT 1 FROM pg_catalog.pg_type t JOIN pg_catalog.pg_namespace n ON n.oid=t.typnamespace "
         "WHERE n.nspname='public' "
-        "UNION ALL SELECT 1 FROM pg_catalog.pg_extension WHERE extname <> 'plpgsql' LIMIT 1", {}, navidog::cancellation());
+        "UNION ALL SELECT 1 FROM pg_catalog.pg_extension WHERE extname <> 'plpgsql' LIMIT 1", {}, quesail::cancellation());
     if (!check.error.isEmpty()) return check.error;
     if (!check.rows.isEmpty()) return "请先新建一个空 PostgreSQL 数据库作为恢复目标";
     catalog.reset();
     if (task.cancel->load()) return "任务已停止";
-    task.report({0, 0, navidog::TaskUnit::Items, "正在恢复 PostgreSQL 数据库"});
+    task.report({0, 0, quesail::TaskUnit::Items, "正在恢复 PostgreSQL 数据库"});
     return runBackupClient(backupClient("pg_restore"),
         {"--no-password", "--single-transaction", "--no-owner", "--no-privileges",
          "--dbname", pgConnectionArgument(profile.database), "--", archive}, pgEnvironment(profile), nullptr, task);
 }
 }
 
-void MainWindow::dumpDatabaseSql(const QString& id, const navidog::CatalogNode& node, bool withData) {
+void MainWindow::dumpDatabaseSql(const QString& id, const quesail::CatalogNode& node, bool withData) {
     if (!quickBackup_.isEmpty()) { status_->setText("已有一项备份或转储正在运行"); return; }
     auto target = databaseToolProfile(id, node);
-    if (!target || !navidog::supportsDatabaseSqlDump(target->driver, node.kind == "schema", withData)) return;
-    if (navidog::isMongoFamily(target->driver)) {
-        if (navidog::isSystemMongoDatabase(target->database)) return;
-        const auto destination=navidog::ui::chooseExportFile(this,"导出 MongoDB BSON 归档",
-            navidog::ui::exportContext(*target,node.database), "MongoDB 归档",
+    if (!target || !quesail::supportsDatabaseSqlDump(target->driver, node.kind == "schema", withData)) return;
+    if (quesail::isMongoFamily(target->driver)) {
+        if (quesail::isSystemMongoDatabase(target->database)) return;
+        const auto destination=quesail::ui::chooseExportFile(this,"导出 MongoDB BSON 归档",
+            quesail::ui::exportContext(*target,node.database), "MongoDB 归档",
             "MongoDB BSON 归档 (*.archive.gz)",nullptr,QFileDialog::DontConfirmOverwrite);
         if (!destination.isEmpty())
-            startBackupOperation([profile=*target,destination](const navidog::TaskContext& task) {
+            startBackupOperation([profile=*target,destination](const quesail::TaskContext& task) {
                 return exportMongoArchive(profile,destination,task);
             },"导出 MongoDB BSON 归档",destination,false,target->id+"/"+target->database);
         return;
     }
     if (target->driver==DatabaseKind::Neo4j) {
         if (node.database=="system") return;
-        const auto destination=navidog::ui::chooseExportFile(this,"导出 Neo4j 图结构",
-            navidog::ui::exportContext(*target,node.database),"Cypher 文件 (*.cypher)",
+        const auto destination=quesail::ui::chooseExportFile(this,"导出 Neo4j 图结构",
+            quesail::ui::exportContext(*target,node.database),"Cypher 文件 (*.cypher)",
             "Cypher 文件 (*.cypher)",nullptr,QFileDialog::DontConfirmOverwrite);
         if (!destination.isEmpty())
-            startBackupOperation([profile=*target,node,destination](const navidog::TaskContext& task) {
-                return navidog::exportNeo4jStructure(profile,node,destination,task);
+            startBackupOperation([profile=*target,node,destination](const quesail::TaskContext& task) {
+                return quesail::exportNeo4jStructure(profile,node,destination,task);
             },"导出 Neo4j 图结构",destination,false,target->id+"/"+target->database);
         return;
     }
     if (target->driver==DatabaseKind::CnosDb) {
-        if (navidog::isSystemCatalogNode(target->driver,node)) return;
+        if (quesail::isSystemCatalogNode(target->driver,node)) return;
         const QString title=withData?"导出 CnosDB 结构和数据":"导出 CnosDB 结构";
-        const auto path=navidog::ui::chooseExportFile(this,title,
-            navidog::ui::exportContext(*target,node.database),"CnosDB SQL","SQL 文件 (*.sql)",
+        const auto path=quesail::ui::chooseExportFile(this,title,
+            quesail::ui::exportContext(*target,node.database),"CnosDB SQL","SQL 文件 (*.sql)",
             nullptr,QFileDialog::DontConfirmOverwrite);
         if (!path.isEmpty())
-            startBackupOperation([profile=*target,node,path,withData](const navidog::TaskContext& task) {
-                return navidog::exportCnosDbSql(profile,node,path,task,withData);
+            startBackupOperation([profile=*target,node,path,withData](const quesail::TaskContext& task) {
+                return quesail::exportCnosDbSql(profile,node,path,task,withData);
             },title,path,false,target->id+"/"+node.database);
         return;
     }
     if (target->driver==DatabaseKind::IoTDb) {
-        if (navidog::isSystemCatalogNode(target->driver,node)) return;
+        if (quesail::isSystemCatalogNode(target->driver,node)) return;
         const QString title=withData?"导出 IoTDB 结构和数据":"导出 IoTDB 结构";
-        const auto path=navidog::ui::chooseExportFile(this,title,
-            navidog::ui::exportContext(*target,node.database),"IoTDB SQL","SQL 文件 (*.sql)",
+        const auto path=quesail::ui::chooseExportFile(this,title,
+            quesail::ui::exportContext(*target,node.database),"IoTDB SQL","SQL 文件 (*.sql)",
             nullptr,QFileDialog::DontConfirmOverwrite);
         if (!path.isEmpty())
-            startBackupOperation([profile=*target,node,path,withData](const navidog::TaskContext& task) {
-                return navidog::exportIoTDbSql(profile,node,path,task,withData);
+            startBackupOperation([profile=*target,node,path,withData](const quesail::TaskContext& task) {
+                return quesail::exportIoTDbSql(profile,node,path,task,withData);
             },title,path,false,target->id+"/"+node.database);
         return;
     }
     if (target->driver==DatabaseKind::Tdengine) {
-        if (navidog::isSystemCatalogNode(target->driver,node)) return;
+        if (quesail::isSystemCatalogNode(target->driver,node)) return;
         const QString title=withData?"导出 TDengine 结构和数据":"导出 TDengine 结构";
-        const auto path=navidog::ui::chooseExportFile(this,title,
-            navidog::ui::exportContext(*target,node.database),"TDengine SQL","SQL 文件 (*.sql)",
+        const auto path=quesail::ui::chooseExportFile(this,title,
+            quesail::ui::exportContext(*target,node.database),"TDengine SQL","SQL 文件 (*.sql)",
             nullptr,QFileDialog::DontConfirmOverwrite);
         if (!path.isEmpty())
-            startBackupOperation([profile=*target,node,path,withData](const navidog::TaskContext& task) {
-                return navidog::exportTdengineSql(profile,node,path,task,withData);
+            startBackupOperation([profile=*target,node,path,withData](const quesail::TaskContext& task) {
+                return quesail::exportTdengineSql(profile,node,path,task,withData);
             },title,path,false,target->id+"/"+node.database);
         return;
     }
     if (target->driver==DatabaseKind::Ignite2 || target->driver==DatabaseKind::Ignite3) {
-        if (navidog::isSystemCatalogNode(target->driver,node)) return;
+        if (quesail::isSystemCatalogNode(target->driver,node)) return;
         const bool ignite3=target->driver==DatabaseKind::Ignite3;
         const QString engine=ignite3?"Ignite 3":"Ignite 2";
         const QString title="导出 "+engine+" Schema 结构";
-        const auto path=navidog::ui::chooseExportFile(this,title,
-            navidog::ui::exportContext(*target,node.database,node.schema),engine+" Schema",
+        const auto path=quesail::ui::chooseExportFile(this,title,
+            quesail::ui::exportContext(*target,node.database,node.schema),engine+" Schema",
             "SQL 文件 (*.sql)",nullptr,QFileDialog::DontConfirmOverwrite);
         if (!path.isEmpty())
-            startBackupOperation([profile=*target,node,path,ignite3](const navidog::TaskContext& task) {
-                return ignite3 ? navidog::exportIgnite3Schema(profile,node,path,task) :
-                    navidog::exportIgnite2Schema(profile,node,path,task);
+            startBackupOperation([profile=*target,node,path,ignite3](const quesail::TaskContext& task) {
+                return ignite3 ? quesail::exportIgnite3Schema(profile,node,path,task) :
+                    quesail::exportIgnite2Schema(profile,node,path,task);
             },title,path,false,target->id+"/"+node.schema);
         return;
     }
-    const bool cql = navidog::isCqlFamily(target->driver);
-    if (navidog::isTrinoFamily(target->driver) || navidog::isInterSystems(target->driver) || navidog::isStreamingSql(target->driver) || target->driver == DatabaseKind::SQLServer || target->driver == DatabaseKind::TimescaleDb ||
+    const bool cql = quesail::isCqlFamily(target->driver);
+    if (quesail::isTrinoFamily(target->driver) || quesail::isInterSystems(target->driver) || quesail::isStreamingSql(target->driver) || target->driver == DatabaseKind::SQLServer || target->driver == DatabaseKind::TimescaleDb ||
         target->driver == DatabaseKind::CockroachDb || target->driver==DatabaseKind::YugabyteDb ||
         target->driver==DatabaseKind::PolarDbPostgres || target->driver==DatabaseKind::IvorySql || target->driver==DatabaseKind::HighGo || usesGaussWireCatalog(target->driver) ||
         usesPostgresCoordinator(target->driver) || target->driver==DatabaseKind::Doltgres || usesPostgresJdbcBindings(target->driver) ||
@@ -445,7 +445,7 @@ void MainWindow::dumpDatabaseSql(const QString& id, const navidog::CatalogNode& 
         target->driver == DatabaseKind::Teradata || target->driver == DatabaseKind::Vertica || target->driver == DatabaseKind::Exasol ||
         target->driver == DatabaseKind::GBase8a || target->driver == DatabaseKind::Phoenix ||
         target->driver == DatabaseKind::ClickHouse || target->driver == DatabaseKind::Dolt ||
-        target->driver == DatabaseKind::Snowflake || target->driver==DatabaseKind::DatabricksSql || target->driver==DatabaseKind::Hive || usesTranswarpWarehouse(target->driver) || navidog::usesSparkObjectDialect(target->driver) || target->driver==DatabaseKind::Impala || target->driver==DatabaseKind::BigQuery || navidog::isSpanner(target->driver) || target->driver==DatabaseKind::SapHana || cql) {
+        target->driver == DatabaseKind::Snowflake || target->driver==DatabaseKind::DatabricksSql || target->driver==DatabaseKind::Hive || usesTranswarpWarehouse(target->driver) || quesail::usesSparkObjectDialect(target->driver) || target->driver==DatabaseKind::Impala || target->driver==DatabaseKind::BigQuery || quesail::isSpanner(target->driver) || target->driver==DatabaseKind::SapHana || cql) {
         if (target->http.enabled) return;
         if (target->driver == DatabaseKind::Db2 && target->readOnly) {
             showError("无法导出 Db2 Schema", "Db2 使用服务端临时目录结果，需要允许生成和清理结构导出记录的连接。");
@@ -455,7 +455,7 @@ void MainWindow::dumpDatabaseSql(const QString& id, const navidog::CatalogNode& 
               (withData ? "Oracle Schema 结构和数据" : "Oracle Schema 结构")
             : target->driver == DatabaseKind::DuckDb ? "DuckDB Schema 结构"
             : target->driver == DatabaseKind::Firebird ? (withData?"Firebird 数据库结构和数据":"Firebird 数据库结构")
-            : navidog::isInterSystems(target->driver) ? navidog::databaseKindName(target->driver)+
+            : quesail::isInterSystems(target->driver) ? quesail::databaseKindName(target->driver)+
                 (node.kind=="database"?" 命名空间结构":" Schema 结构")
             : target->driver == DatabaseKind::Db2 ? "Db2 Schema 结构"
             : target->driver == DatabaseKind::HsqlDb ? "HyperSQL Schema 结构"
@@ -469,14 +469,14 @@ void MainWindow::dumpDatabaseSql(const QString& id, const navidog::CatalogNode& 
             : target->driver == DatabaseKind::ClickHouse ? "ClickHouse 数据库结构"
             : target->driver == DatabaseKind::Snowflake ? "Snowflake 结构"
             : target->driver==DatabaseKind::DatabricksSql ? "Databricks 结构"
-            : navidog::isTrinoFamily(target->driver) ? navidog::databaseKindName(target->driver)+" Schema 结构"
+            : quesail::isTrinoFamily(target->driver) ? quesail::databaseKindName(target->driver)+" Schema 结构"
             : target->driver==DatabaseKind::Hive ? "Hive Schema 结构"
             : target->driver==DatabaseKind::Inceptor ? "Inceptor 数据库结构"
-            : navidog::usesSparkObjectDialect(target->driver) ? "Spark Schema 结构"
+            : quesail::usesSparkObjectDialect(target->driver) ? "Spark Schema 结构"
             : target->driver==DatabaseKind::Impala ? "Impala 数据库结构"
             : target->driver==DatabaseKind::BigQuery ? "BigQuery 数据集结构"
             : target->driver==DatabaseKind::SapHana ? "SAP HANA Schema 结构"
-            : navidog::isSpanner(target->driver) ? "Spanner Schema 结构"
+            : quesail::isSpanner(target->driver) ? "Spanner Schema 结构"
             : target->driver==DatabaseKind::Materialize ? "Materialize 数据库 / Schema 结构"
             : target->driver==DatabaseKind::RisingWave ? "RisingWave Schema 结构"
             : target->driver == DatabaseKind::Dolt ? (withData ? "Dolt 数据库结构和数据" : "Dolt 数据库结构")
@@ -489,60 +489,60 @@ void MainWindow::dumpDatabaseSql(const QString& id, const navidog::CatalogNode& 
             : target->driver == DatabaseKind::PolarDbPostgres ? (withData ? "PolarDB 结构和数据" : "PolarDB 结构")
             : (withData ? "SQL Server 结构和数据" : "SQL Server 结构");
         const QString title = "导出 " + subject;
-        const auto destination = navidog::ui::chooseExportFile(this, title,
-            navidog::ui::exportContext(*target, node.database, node.kind == "schema" ? node.schema : QString{}),
+        const auto destination = quesail::ui::chooseExportFile(this, title,
+            quesail::ui::exportContext(*target, node.database, node.kind == "schema" ? node.schema : QString{}),
             subject, cql ? "CQL 文件 (*.cql)" : "SQL 文件 (*.sql)", nullptr, QFileDialog::DontConfirmOverwrite);
         if (!destination.isEmpty())
-            startBackupOperation([profile = *target, node, destination, withData](const navidog::TaskContext& task) {
+            startBackupOperation([profile = *target, node, destination, withData](const quesail::TaskContext& task) {
                 if (profile.driver==DatabaseKind::YugabyteDb || profile.driver==DatabaseKind::PolarDbPostgres ||
                     profile.driver==DatabaseKind::IvorySql || profile.driver==DatabaseKind::HighGo || usesGaussWireCatalog(profile.driver) ||
                     usesPostgresCoordinator(profile.driver) || profile.driver==DatabaseKind::Doltgres || usesPostgresJdbcBindings(profile.driver))
-                    return navidog::exportPgwireSql(profile,node,destination,task,withData);
+                    return quesail::exportPgwireSql(profile,node,destination,task,withData);
                 if (profile.driver == DatabaseKind::CockroachDb)
-                    return navidog::exportCockroachSchemaSql(profile,node,destination,task,withData);
+                    return quesail::exportCockroachSchemaSql(profile,node,destination,task,withData);
                 if (profile.driver == DatabaseKind::TimescaleDb)
-                    return navidog::exportTimescaleSql(profile,node,destination,task,withData);
-                if (profile.driver == DatabaseKind::Oracle) return navidog::exportOracleSchemaSql(profile, node, destination, task, withData);
-                if (profile.driver == DatabaseKind::DuckDb) return navidog::exportDuckDbSchemaSql(profile, node, destination, task);
-                if (profile.driver == DatabaseKind::Firebird) return navidog::exportFirebirdSchemaSql(profile, node, destination, task,withData);
-                if (profile.driver == DatabaseKind::Dameng) return navidog::exportDamengSchemaSql(profile, node, destination, task);
-                if (profile.driver == DatabaseKind::Db2) return navidog::exportDb2SchemaSql(profile, node, destination, task);
-                if (profile.driver == DatabaseKind::HsqlDb) return navidog::exportHsqlSchema(profile,node,destination,task);
-                if (profile.driver == DatabaseKind::Derby) return navidog::exportDerbySchema(profile,node,destination,task);
+                    return quesail::exportTimescaleSql(profile,node,destination,task,withData);
+                if (profile.driver == DatabaseKind::Oracle) return quesail::exportOracleSchemaSql(profile, node, destination, task, withData);
+                if (profile.driver == DatabaseKind::DuckDb) return quesail::exportDuckDbSchemaSql(profile, node, destination, task);
+                if (profile.driver == DatabaseKind::Firebird) return quesail::exportFirebirdSchemaSql(profile, node, destination, task,withData);
+                if (profile.driver == DatabaseKind::Dameng) return quesail::exportDamengSchemaSql(profile, node, destination, task);
+                if (profile.driver == DatabaseKind::Db2) return quesail::exportDb2SchemaSql(profile, node, destination, task);
+                if (profile.driver == DatabaseKind::HsqlDb) return quesail::exportHsqlSchema(profile,node,destination,task);
+                if (profile.driver == DatabaseKind::Derby) return quesail::exportDerbySchema(profile,node,destination,task);
                 if (profile.driver == DatabaseKind::Dolt)
-                    return navidog::exportDoltDatabaseSql(profile,node,destination,withData,task);
+                    return quesail::exportDoltDatabaseSql(profile,node,destination,withData,task);
                 if (profile.driver == DatabaseKind::ClickHouse)
-                    return navidog::exportClickHouseDatabaseSql(profile, node, destination, task);
-                if (profile.driver==DatabaseKind::Exasol) return navidog::exportExasolStructure(profile,node,destination,task);
-                if (profile.driver==DatabaseKind::Teradata) return navidog::exportTeradataStructure(profile,node,destination,task);
-                if (profile.driver==DatabaseKind::GBase8a) return navidog::exportGbaseStructure(profile,node,destination,task);
-                if (navidog::isInterSystems(profile.driver)) return navidog::exportInterSystemsStructure(profile,node,destination,task);
-                if (navidog::isTrinoFamily(profile.driver)) return navidog::exportTrinoSchema(profile,node,destination,task);
-                if (profile.driver==DatabaseKind::Phoenix) return navidog::exportPhoenixSchema(profile,node,destination,task);
-                if (profile.driver==navidog::DatabaseKind::Vertica) return navidog::exportVerticaSchema(profile,node,destination,task);
-                if (navidog::hasOlapWorkbench(profile.driver)) return navidog::exportOlapDatabase(profile,node,destination,task);
+                    return quesail::exportClickHouseDatabaseSql(profile, node, destination, task);
+                if (profile.driver==DatabaseKind::Exasol) return quesail::exportExasolStructure(profile,node,destination,task);
+                if (profile.driver==DatabaseKind::Teradata) return quesail::exportTeradataStructure(profile,node,destination,task);
+                if (profile.driver==DatabaseKind::GBase8a) return quesail::exportGbaseStructure(profile,node,destination,task);
+                if (quesail::isInterSystems(profile.driver)) return quesail::exportInterSystemsStructure(profile,node,destination,task);
+                if (quesail::isTrinoFamily(profile.driver)) return quesail::exportTrinoSchema(profile,node,destination,task);
+                if (profile.driver==DatabaseKind::Phoenix) return quesail::exportPhoenixSchema(profile,node,destination,task);
+                if (profile.driver==quesail::DatabaseKind::Vertica) return quesail::exportVerticaSchema(profile,node,destination,task);
+                if (quesail::hasOlapWorkbench(profile.driver)) return quesail::exportOlapDatabase(profile,node,destination,task);
                 if (profile.driver == DatabaseKind::Snowflake)
-                    return navidog::exportSnowflakeNamespace(profile,node,destination,task);
+                    return quesail::exportSnowflakeNamespace(profile,node,destination,task);
                 if (profile.driver==DatabaseKind::DatabricksSql)
-                    return navidog::exportDatabricksNamespace(profile,node,destination,task);
+                    return quesail::exportDatabricksNamespace(profile,node,destination,task);
                 if (profile.driver==DatabaseKind::Hive || usesTranswarpWarehouse(profile.driver))
-                    return navidog::exportHiveSchema(profile,node,destination,task);
-                if (navidog::usesSparkObjectDialect(profile.driver))
-                    return navidog::exportSparkSchema(profile,node,destination,task);
+                    return quesail::exportHiveSchema(profile,node,destination,task);
+                if (quesail::usesSparkObjectDialect(profile.driver))
+                    return quesail::exportSparkSchema(profile,node,destination,task);
                 if (profile.driver==DatabaseKind::SapHana)
-                    return navidog::exportHanaSchema(profile,node,destination,task);
-                if (navidog::isSpanner(profile.driver))
-                    return navidog::exportSpannerSchema(profile,node,destination,task);
+                    return quesail::exportHanaSchema(profile,node,destination,task);
+                if (quesail::isSpanner(profile.driver))
+                    return quesail::exportSpannerSchema(profile,node,destination,task);
                 if (profile.driver==DatabaseKind::Materialize)
-                    return navidog::exportMaterializeStructure(profile,node,destination,task);
+                    return quesail::exportMaterializeStructure(profile,node,destination,task);
                 if (profile.driver==DatabaseKind::RisingWave)
-                    return navidog::exportRisingWaveSchema(profile,node,destination,task);
+                    return quesail::exportRisingWaveSchema(profile,node,destination,task);
                 if (profile.driver==DatabaseKind::BigQuery)
-                    return navidog::exportBigQueryDataset(profile,node,destination,task);
+                    return quesail::exportBigQueryDataset(profile,node,destination,task);
                 if (profile.driver==DatabaseKind::Impala)
-                    return navidog::exportImpalaDatabase(profile,node,destination,task);
-                if (navidog::isCqlFamily(profile.driver)) return navidog::exportCqlSchema(profile, node, destination, task);
-                return navidog::exportSqlServerSchemaSql(profile, node, destination, task, withData);
+                    return quesail::exportImpalaDatabase(profile,node,destination,task);
+                if (quesail::isCqlFamily(profile.driver)) return quesail::exportCqlSchema(profile, node, destination, task);
+                return quesail::exportSqlServerSchemaSql(profile, node, destination, task, withData);
             }, title, destination, false, target->id + "/" + target->database);
         return;
     }
@@ -560,13 +560,13 @@ void MainWindow::dumpDatabaseSql(const QString& id, const navidog::CatalogNode& 
         showError("缺少数据库客户端", "请在 PATH 中提供 " + tool);
         return;
     }
-    const auto destination = navidog::ui::chooseExportFile(this, "转储 SQL 文件",
-        navidog::ui::exportContext(*target, node.database, node.kind == "schema" ? node.schema : QString{}),
+    const auto destination = quesail::ui::chooseExportFile(this, "转储 SQL 文件",
+        quesail::ui::exportContext(*target, node.database, node.kind == "schema" ? node.schema : QString{}),
         withData ? "结构与数据转储" : "结构转储", "SQL 文件 (*.sql)",
         nullptr, QFileDialog::DontConfirmOverwrite);
     if (!destination.isEmpty())
         startBackupOperation([target = *target, destination, withData,
-                              schema = node.kind == "schema" ? node.schema : QString{}](const navidog::TaskContext& task) {
+                              schema = node.kind == "schema" ? node.schema : QString{}](const quesail::TaskContext& task) {
             return exportServerDatabase(target, destination, task, true, withData, schema);
         }, "转储数据库 SQL", destination, false,
         target->driver == DatabaseKind::SQLite ? QFileInfo(target->database).canonicalFilePath() :
@@ -576,20 +576,20 @@ void MainWindow::dumpDatabaseSql(const QString& id, const navidog::CatalogNode& 
 void MainWindow::showQuickBackup() {
     QString id;
     const auto context = quickEntryContext(id);
-    navidog::ui::Dialog dialog(this);
+    quesail::ui::Dialog dialog(this);
     dialog.setObjectName("quickBackupDialog");
     dialog.setWindowTitle("备份与恢复");
     dialog.resize(550, 185);
     auto* layout = new QVBoxLayout(&dialog);
     auto* form = new QFormLayout;
-    auto* connection = new navidog::ui::Select;
+    auto* connection = new quesail::ui::Select;
     connection->setObjectName("backupConnection");
     for (const auto& p : profiles_)
-        if (p.driver == DatabaseKind::SQLite || navidog::usesStandardMySqlDialect(p.driver) || usesPostgresBackup(p.driver))
-            connection->addItem(navidog::ui::connectionListIcon(p.driver),
-                                p.name + " · " + navidog::databaseKindName(p.driver), p.id);
+        if (p.driver == DatabaseKind::SQLite || quesail::usesStandardMySqlDialect(p.driver) || usesPostgresBackup(p.driver))
+            connection->addItem(quesail::ui::connectionListIcon(p.driver),
+                                p.name + " · " + quesail::databaseKindName(p.driver), p.id);
     connection->setCurrentIndex(connection->findData(id));
-    auto* database = new navidog::ui::TextInput;
+    auto* database = new quesail::ui::TextInput;
     database->setObjectName("backupDatabase");
     form->addRow("连接", connection);
     form->addRow("数据库", database);
@@ -598,12 +598,12 @@ void MainWindow::showQuickBackup() {
     description->setWordWrap(true);
     layout->addWidget(description);
     auto* tools = new QHBoxLayout;
-    navidog::ui::compactToolbarRow(tools, 0, 0, 0);
+    quesail::ui::compactToolbarRow(tools, 0, 0, 0);
     tools->addStretch();
-    auto* backup = new navidog::ui::PushButton("创建备份");
-    auto* restore = new navidog::ui::PushButton("恢复");
-    auto* close = new navidog::ui::PushButton("取消");
-    auto* stop = new navidog::ui::PushButton("停止当前任务");
+    auto* backup = new quesail::ui::PushButton("创建备份");
+    auto* restore = new quesail::ui::PushButton("恢复");
+    auto* close = new quesail::ui::PushButton("取消");
+    auto* stop = new quesail::ui::PushButton("停止当前任务");
     backup->setObjectName("createSqliteBackup");
     restore->setObjectName("restoreSqliteBackup");
     for (auto* button : {backup, restore, stop, close}) tools->addWidget(button);
@@ -619,13 +619,13 @@ void MainWindow::showQuickBackup() {
             return p.id == connection->currentData().toString();
         });
         const auto kind = profile != profiles_.cend() ? profile->driver : DatabaseKind::Unknown;
-        database->setEnabled(usesPostgresBackup(kind) || navidog::usesStandardMySqlDialect(kind));
+        database->setEnabled(usesPostgresBackup(kind) || quesail::usesStandardMySqlDialect(kind));
         database->setText(profile == profiles_.cend() || kind == DatabaseKind::SQLite ? QString{} :
                           profile->id == id && !context.database.isEmpty() ? context.database : profile->database);
         backup->setEnabled(kind != DatabaseKind::Unknown && quickBackup_.isEmpty());
         restore->setEnabled((kind == DatabaseKind::SQLite || usesPostgresBackup(kind)) && quickBackup_.isEmpty());
         description->setText(usesPostgresBackup(kind) ? "用 pg_dump 创建数据库归档。恢复需要一个空数据库。"
-            : navidog::usesStandardMySqlDialect(kind) ? "用 mysqldump 导出结构、数据、例程和事件。事务表使用一致性快照。"
+            : quesail::usesStandardMySqlDialect(kind) ? "用 mysqldump 导出结构、数据、例程和事件。事务表使用一致性快照。"
             : kind == DatabaseKind::SQLite ? "创建 SQLite 快照，或将备份恢复为新的数据库文件。"
             : "请选择 SQLite、MySQL 或 PostgreSQL 连接。");
     };
@@ -658,16 +658,16 @@ void MainWindow::showQuickBackup() {
         if (backupClient(tool).isEmpty()) { showError("缺少数据库客户端", "请安装并在 PATH 中提供 " + tool); return; }
         const auto file = restoring
             ? QFileDialog::getOpenFileName(this, "打开 PostgreSQL 归档", {}, "PostgreSQL 归档 (*.dump *.backup);;所有文件 (*)")
-            : navidog::ui::chooseExportFile(this, "保存数据库备份", navidog::ui::exportContext(profile),
+            : quesail::ui::chooseExportFile(this, "保存数据库备份", quesail::ui::exportContext(profile),
                 "数据库备份", pg ? "PostgreSQL 归档 (*.dump)" : "SQL 文件 (*.sql)",
                 nullptr, QFileDialog::DontConfirmOverwrite);
         if (file.isEmpty()) return;
-        if (restoring && navidog::ui::MessageDialog::question(this, "恢复 PostgreSQL 数据库",
+        if (restoring && quesail::ui::MessageDialog::question(this, "恢复 PostgreSQL 数据库",
                 QString("将恢复到 %1 / %2。目标库须为空，且请确认归档来自可信来源。").arg(profile.name, profile.database),
                 QMessageBox::Yes | QMessageBox::Cancel, QMessageBox::Cancel) != QMessageBox::Yes) return;
         if (!promptPassword(*selected)) return;
         profile.password = selected->password;
-        startBackupOperation([profile, file, restoring](const navidog::TaskContext& task) {
+        startBackupOperation([profile, file, restoring](const quesail::TaskContext& task) {
             return restoring ? restorePostgres(profile, file, task) : exportServerDatabase(profile, file, task);
         }, restoring ? QString("恢复 PostgreSQL 数据库") : QString("备份数据库"),
            restoring ? profile.database : file, false, profile.id + "/" + profile.database, !restoring);
@@ -676,21 +676,21 @@ void MainWindow::showQuickBackup() {
     const auto source = action == 2 ? selected->database :
         QFileDialog::getOpenFileName(this, "选择 SQLite 备份", {}, "SQLite 文件 (*.sqlite *.sqlite3 *.db);;所有文件 (*)");
     if (source.isEmpty()) return;
-    const auto destination = navidog::ui::chooseExportFile(this,
+    const auto destination = quesail::ui::chooseExportFile(this,
         action == 2 ? "保存 SQLite 备份" : "恢复为新的 SQLite 数据库",
-        navidog::ui::exportContext(*selected), action == 2 ? "数据库备份" : "数据库恢复",
+        quesail::ui::exportContext(*selected), action == 2 ? "数据库备份" : "数据库恢复",
         "SQLite 文件 (*.sqlite *.sqlite3 *.db)", nullptr, QFileDialog::DontConfirmOverwrite);
     if (!destination.isEmpty()) startSqliteBackup(source, destination);
 }
 
 void MainWindow::startSqliteBackup(const QString& source, const QString& destination, bool scheduled) {
-    startBackupOperation([source, destination](const navidog::TaskContext& task) {
+    startBackupOperation([source, destination](const quesail::TaskContext& task) {
         return copySqliteDatabase(source, destination, task);
     }, scheduled ? QString("定时备份 SQLite") : QString("复制 SQLite 数据库"),
        destination, scheduled, QFileInfo(source).canonicalFilePath());
 }
 
-void MainWindow::startBackupOperation(std::function<QString(const navidog::TaskContext&)> operation,
+void MainWindow::startBackupOperation(std::function<QString(const quesail::TaskContext&)> operation,
                                       const QString& title, const QString& destination, bool scheduled,
                                       const QString& resource, bool fileOutput) {
     if (!quickBackup_.isEmpty()) {
@@ -700,10 +700,10 @@ void MainWindow::startBackupOperation(std::function<QString(const navidog::TaskC
     const auto output = fileOutput ? QFileInfo(destination).absoluteFilePath() : QString{};
     QString rejection;
     quickBackup_ = tasks_->submit({title, destination, resource, output},
-        [operation = std::move(operation), output](const navidog::TaskContext& task) {
-            const navidog::OperationTimer timing(navidog::TimedOperation::BackupOrRestore);
-            task.report({0, 0, navidog::TaskUnit::Items, "正在准备数据库任务"});
-            navidog::TaskResult result;
+        [operation = std::move(operation), output](const quesail::TaskContext& task) {
+            const quesail::OperationTimer timing(quesail::TimedOperation::BackupOrRestore);
+            task.report({0, 0, quesail::TaskUnit::Items, "正在准备数据库任务"});
+            quesail::TaskResult result;
             result.error = operation(task);
             result.cancelled = !result.error.isEmpty() && task.cancel->load();
             if (result.error.isEmpty()) {
@@ -717,8 +717,8 @@ void MainWindow::startBackupOperation(std::function<QString(const navidog::TaskC
         return;
     }
     auto connection = std::make_shared<QMetaObject::Connection>();
-    *connection = connect(tasks_, &navidog::BackgroundTasks::finished, this,
-            [this, connection, destination, scheduled](const QString& id, const navidog::TaskResult& result) {
+    *connection = connect(tasks_, &quesail::BackgroundTasks::finished, this,
+            [this, connection, destination, scheduled](const QString& id, const quesail::TaskResult& result) {
         if (id != quickBackup_) return;
         QObject::disconnect(*connection);
         quickBackup_.clear();
@@ -737,7 +737,7 @@ void MainWindow::startBackupOperation(std::function<QString(const navidog::TaskC
 
 bool MainWindow::saveQuickBackupSchedule(const QJsonObject& state) {
     try {
-        navidog::LocalStore store(navidog::localStorePath(dataDirectory_));
+        quesail::LocalStore store(quesail::localStorePath(dataDirectory_));
         store.putDocument(scheduleKey, QJsonDocument(state).toJson(QJsonDocument::Compact));
         quickBackupSchedule_ = state;
         if (state["enabled"].toBool()) quickBackupTimer_->start();
@@ -754,7 +754,7 @@ void MainWindow::loadQuickAutomation() {
     quickBackupTimer_->setInterval(30000);
     connect(quickBackupTimer_, &QTimer::timeout, this, [this] { runScheduledBackup(); });
     try {
-        navidog::LocalStore store(navidog::localStorePath(dataDirectory_));
+        quesail::LocalStore store(quesail::localStorePath(dataDirectory_));
         if (const auto state = store.document(scheduleKey)) {
             quickBackupSchedule_ = QJsonDocument::fromJson(*state).object();
             if (autoConnectOnStartup_ && quickBackupSchedule_["enabled"].toBool())
@@ -789,19 +789,19 @@ void MainWindow::runScheduledBackup(bool now) {
         status_->setText(disabled["lastResult"].toString());
         return;
     }
-    const auto scope = navidog::ui::exportContext(*profile);
+    const auto scope = quesail::ui::exportContext(*profile);
     const auto timestamp = current.toLocalTime();
     const QDir output(directory);
-    auto name = navidog::ui::exportStem(scope, "自动备份", timestamp) + ".sqlite";
+    auto name = quesail::ui::exportStem(scope, "自动备份", timestamp) + ".sqlite";
     for (int copy = 2; output.exists(name); ++copy)
-        name = navidog::ui::exportStem(scope, QString("自动备份-%1").arg(copy), timestamp) + ".sqlite";
+        name = quesail::ui::exportStem(scope, QString("自动备份-%1").arg(copy), timestamp) + ".sqlite";
     const auto file = output.filePath(name);
     startSqliteBackup(source, file, true);
 }
 
 void MainWindow::showQuickAutomation() {
     if (!quickBackup_.isEmpty()) { status_->setText("请等当前备份或恢复结束后再编辑自动运行设置"); return; }
-    navidog::ui::Dialog dialog(this);
+    quesail::ui::Dialog dialog(this);
     dialog.setObjectName("quickAutomationDialog");
     dialog.setWindowTitle("自动运行");
     dialog.resize(570, 280);
@@ -810,29 +810,29 @@ void MainWindow::showQuickAutomation() {
     headline->setObjectName("sectionTitle");
     layout->addWidget(headline);
     auto* form = new QFormLayout;
-    auto* connection = new navidog::ui::Select;
+    auto* connection = new quesail::ui::Select;
     connection->setObjectName("automationConnection");
     for (const auto& p : profiles_)
         if (p.driver == DatabaseKind::SQLite) {
-            connection->addItem(navidog::ui::connectionListIcon(p.driver), p.name, p.id);
+            connection->addItem(quesail::ui::connectionListIcon(p.driver), p.name, p.id);
             connection->setItemData(connection->count() - 1, p.database, Qt::UserRole + 1);
         }
     if (const auto index = connection->findData(quickBackupSchedule_["connection"].toString()); index >= 0)
         connection->setCurrentIndex(index);
     form->addRow("SQLite 连接", connection);
     auto* folderRow = new QHBoxLayout;
-    auto* folder = new navidog::ui::TextInput;
+    auto* folder = new quesail::ui::TextInput;
     folder->setObjectName("automationBackupFolder");
-    folder->setText(quickBackupSchedule_["directory"].toString(navidog::ui::exportDirectory(this)));
-    auto* choose = new navidog::ui::PushButton("选择");
+    folder->setText(quickBackupSchedule_["directory"].toString(quesail::ui::exportDirectory(this)));
+    auto* choose = new quesail::ui::PushButton("选择");
     folderRow->addWidget(folder, 1); folderRow->addWidget(choose);
     form->addRow("备份目录", folderRow);
-    auto* interval = new navidog::ui::NumberInput;
+    auto* interval = new quesail::ui::NumberInput;
     interval->setRange(1, 1440);
     interval->setValue(quickBackupSchedule_["interval"].toInt(60));
     interval->setSuffix(" 分钟");
     form->addRow("执行间隔", interval);
-    auto* enabled = new navidog::ui::CheckBox("在 Navidog 运行时自动备份");
+    auto* enabled = new quesail::ui::CheckBox("在 Quesail 运行时自动备份");
     enabled->setChecked(quickBackupSchedule_["enabled"].toBool());
     form->addRow({}, enabled);
     layout->addLayout(form);
@@ -841,7 +841,7 @@ void MainWindow::showQuickAutomation() {
     last->setWordWrap(true);
     last->setObjectName("muted");
     layout->addWidget(last);
-    auto* buttons = new navidog::ui::FormButtons;
+    auto* buttons = new quesail::ui::FormButtons;
     buttons->setStandardButtons(QDialogButtonBox::Save | QDialogButtonBox::Cancel);
     auto* run = buttons->addButton("保存并运行一次", QDialogButtonBox::ActionRole);
     run->setEnabled(quickBackup_.isEmpty());
@@ -854,7 +854,7 @@ void MainWindow::showQuickAutomation() {
     const auto save = [&](bool now) {
         const auto output = QFileInfo(folder->text()).canonicalFilePath();
         if (connection->currentIndex() < 0 || output.isEmpty() || !QFileInfo(output).isDir()) {
-            navidog::ui::MessageDialog::warning(&dialog, "备份配置未保存", "请选择 SQLite 连接和现有的备份目录。"); return;
+            quesail::ui::MessageDialog::warning(&dialog, "备份配置未保存", "请选择 SQLite 连接和现有的备份目录。"); return;
         }
         auto state = quickBackupSchedule_;
         state["connection"] = connection->currentData().toString();

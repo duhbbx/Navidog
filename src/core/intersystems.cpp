@@ -1,7 +1,7 @@
-#include "navidog/intersystems.hpp"
-#include "navidog/database_sql.hpp"
-#include "navidog/data_edit.hpp"
-#include "navidog/database_tools.hpp"
+#include "quesail/intersystems.hpp"
+#include "quesail/database_sql.hpp"
+#include "quesail/data_edit.hpp"
+#include "quesail/database_tools.hpp"
 #include "jdbc_catalog.hpp"
 #include "table_design_internal.hpp"
 
@@ -13,7 +13,7 @@
 #include <algorithm>
 #include <stdexcept>
 
-namespace navidog {
+namespace quesail {
 namespace {
 using K = DatabaseKind;
 [[noreturn]] void fail(const QString& message) {
@@ -814,4 +814,4 @@ SourceDefinition readInterSystemsView(Database& db,const ConnectionProfile& prof
     }
     return result;
 }
-} // namespace navidog
+} // namespace quesail

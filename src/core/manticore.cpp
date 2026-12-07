@@ -1,5 +1,5 @@
-#include "navidog/manticore.hpp"
-#include "navidog/sql.hpp"
+#include "quesail/manticore.hpp"
+#include "quesail/sql.hpp"
 
 #include <QJsonDocument>
 #include <QDateTime>
@@ -10,7 +10,7 @@
 #include <limits>
 #include <stdexcept>
 
-namespace navidog {
+namespace quesail {
 namespace {
 [[noreturn]] void fail(const QString& message) { throw std::runtime_error(message.toStdString()); }
 

@@ -1,4 +1,4 @@
-# Navidog 0.54.38
+# Quesail 0.54.38
 
 - Add SQL execution safety preferences for risky writes, editor warnings, confirmation, bounded impact preview, and row-count and percentage thresholds.
 - Flag unfiltered updates and deletes, provably true predicates, and destructive statements. Explain risky statements and their measured impact before execution.

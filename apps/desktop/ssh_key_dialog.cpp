@@ -1,6 +1,6 @@
 #include "ssh_key_dialog.hpp"
 #include "components.hpp"
-#include "navidog/ssh_session.hpp"
+#include "quesail/ssh_session.hpp"
 #include <QClipboard>
 #include <QDir>
 #include <QFileDialog>
@@ -15,7 +15,7 @@
 #include <QThread>
 
 namespace {
-using namespace navidog::ui;
+using namespace quesail::ui;
 using Icon = QuickActionIcon;
 constexpr auto entriesKey = "ssh/localKeyFiles";
 
@@ -23,7 +23,7 @@ QString fingerprint(const QString &path) {
     if (!QFileInfo(path).isFile()) return {};
     QFile key(path + ".pub");
     if (!key.open(QIODevice::ReadOnly) || key.size() > 16384) return {};
-    return navidog::sshPublicKeyFingerprint(key.read(16385));
+    return quesail::sshPublicKeyFingerprint(key.read(16385));
 }
 
 class KeyDialog final : public Dialog {
@@ -53,7 +53,7 @@ public:
         feedback_->setWordWrap(true);
         layout->addWidget(feedback_);
         auto *tools = new QHBoxLayout;
-        navidog::ui::compactToolbarRow(tools, 0, 0, 0);
+        quesail::ui::compactToolbarRow(tools, 0, 0, 0);
         generate_ = add(tools, "生成 Ed25519", "sshGenerateKey", Icon::Add, [this] { generate(); });
         add(tools, "导入已有密钥", "sshImportKey", Icon::Import, [this] {
             const auto path = QFileDialog::getOpenFileName(this, "选择已有私钥", QDir::home().filePath(".ssh"));
@@ -130,7 +130,7 @@ private:
         copy_->setEnabled(!key.isEmpty());
 #ifdef Q_OS_MACOS
         keychain_->setEnabled(!key.isEmpty() && !keychainBusy_);
-        forget_->setEnabled(!keychainBusy_ && navidog::hasSshKeychainPassphrase(key));
+        forget_->setEnabled(!keychainBusy_ && quesail::hasSshKeychainPassphrase(key));
 #endif
     }
 
@@ -156,7 +156,7 @@ private:
             return;
         }
         if (QMessageBox::question(this, "生成 Ed25519 密钥",
-                "生成一对本机密钥，私钥存于 Navidog 的私有目录。此方式生成的私钥未设口令。继续？",
+                "生成一对本机密钥，私钥存于 Quesail 的私有目录。此方式生成的私钥未设口令。继续？",
                 QMessageBox::Yes | QMessageBox::Cancel, QMessageBox::Cancel) != QMessageBox::Yes) return;
         const auto root = QDir(QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation)).filePath("ssh-keys");
         if (!QDir().mkpath(root) || QFileInfo(root).isSymLink() ||
@@ -186,7 +186,7 @@ private:
             } else feedback_->setText("未能生成密钥，请检查本机目录权限和 OpenSSH 安装。");
             process->deleteLater();
         });
-        process->start(binary, {"-q", "-t", "ed25519", "-C", "Navidog", "-N", QString{}, "-f", path});
+        process->start(binary, {"-q", "-t", "ed25519", "-C", "Quesail", "-N", QString{}, "-f", path});
         process->closeWriteChannel();
     }
 
@@ -197,7 +197,7 @@ private:
         auto result = std::make_shared<QString>();
         const auto saving = !phrase.isEmpty();
         auto *thread = QThread::create([path, phrase = std::move(phrase), result] () mutable {
-            try { navidog::setSshKeychainPassphrase(path, phrase); }
+            try { quesail::setSshKeychainPassphrase(path, phrase); }
             catch (const std::exception &e) { *result = QString::fromUtf8(e.what()); }
             phrase.fill(QChar(0));
         });

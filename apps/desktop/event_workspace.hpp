@@ -1,11 +1,11 @@
 #pragma once
 
 #include "workspace_pane.hpp"
-#include "navidog/catalog.hpp"
+#include "quesail/catalog.hpp"
 #include <functional>
 #include <optional>
 
-using EventProfileProvider = std::function<std::optional<navidog::ConnectionProfile>()>;
+using EventProfileProvider = std::function<std::optional<quesail::ConnectionProfile>()>;
 
 class EventEditorPane : public WorkspacePane {
 public:

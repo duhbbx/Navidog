@@ -28,24 +28,24 @@ def portable(build_dir, package_dir, label):
     xcb = qt_plugins / "platforms/libqxcb.so"
     if not xcb.is_file():
         raise SystemExit(f"Linux Qt package needs the XCB platform plugin: {xcb}")
-    with TemporaryDirectory(prefix="navidog-portable-") as work:
-        app = Path(work) / "Navidog"
+    with TemporaryDirectory(prefix="quesail-portable-") as work:
+        app = Path(work) / "Quesail"
         for name in ("bin", "lib", "plugins/platforms", "translations"):
             (app / name).mkdir(parents=True, exist_ok=True)
         source_root = Path(__file__).resolve().parents[1]
         for name in ("LICENSE", "NOTICE"):
             shutil.copy2(source_root / name, app / name)
-        shutil.copy2(source_root / "resources/branding/navidog-256.png", app / "navidog.png")
-        executable = build_dir / "navidog"
-        shutil.copy2(executable, app / "bin/navidog")
-        service_bus_worker = build_dir / "navidog-servicebus-worker"
+        shutil.copy2(source_root / "resources/branding/quesail-256.png", app / "quesail.png")
+        executable = build_dir / "quesail"
+        shutil.copy2(executable, app / "bin/quesail")
+        service_bus_worker = build_dir / "quesail-servicebus-worker"
         if service_bus_worker.is_file():
             shutil.copy2(service_bus_worker, app / "bin" / service_bus_worker.name)
         jdbc = build_dir / "jdbc"
-        if "NAVIDOG_WITH_JDBC:BOOL=ON" in (build_dir / "CMakeCache.txt").read_text():
-            target = app / "lib/navidog/jdbc"
+        if "QUESAIL_WITH_JDBC:BOOL=ON" in (build_dir / "CMakeCache.txt").read_text():
+            target = app / "lib/quesail/jdbc"
             target.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(jdbc / "navidog-jdbc-bridge.jar", target)
+            shutil.copy2(jdbc / "quesail-jdbc-bridge.jar", target)
         libraries = set(linked_libraries(executable))
         for name in ("libqxcb.so", "libqoffscreen.so", "libqwayland-egl.so", "libqwayland-generic.so", "libqwayland.so"):
             plugin = qt_plugins / "platforms" / name
@@ -66,33 +66,33 @@ def portable(build_dir, package_dir, label):
             if not re.match(r"^(?:ld-linux|ld64|lib(?:c|m|mvec|dl|pthread|rt|resolv|util|anl|nss_[^.]*)\.so)", library.name):
                 shutil.copy2(library, app / "lib" / library.name)
         (app / "bin/qt.conf").write_text("[Paths]\nPrefix=..\n")
-        launcher = app / "Navidog"
+        launcher = app / "Quesail"
         launcher.write_text(
             '#!/bin/sh\n'
             'root=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)\n'
             'export LD_LIBRARY_PATH="$root/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"\n'
-            'exec "$root/bin/navidog" "$@"\n'
+            'exec "$root/bin/quesail" "$@"\n'
         )
         launcher.chmod(0o755)
         subprocess.run([launcher, "--version"], env=dict(os.environ, QT_QPA_PLATFORM="offscreen"), check=True)
-        subprocess.run(["tar", "-czf", package_dir / f"Navidog-{label}-Portable.tar.gz", "-C", work, "Navidog"], check=True)
+        subprocess.run(["tar", "-czf", package_dir / f"Quesail-{label}-Portable.tar.gz", "-C", work, "Quesail"], check=True)
 
 
 def arch_package(build_dir, package_dir, version):
     arch = checked_output("uname", "-m")
-    with TemporaryDirectory(prefix="navidog-arch-") as work:
+    with TemporaryDirectory(prefix="quesail-arch-") as work:
         stage = Path(work)
         subprocess.run(["cmake", "--install", build_dir, "--prefix", stage / "root/usr"], check=True)
         depends = sorted({checked_output("pacman", "-Qqo", str(path.resolve()))
-                          for path in linked_libraries(build_dir / "navidog")})
+                          for path in linked_libraries(build_dir / "quesail")})
         metadata = [
-            "pkgname = navidog", "pkgbase = navidog", f"pkgver = {version}-1",
+            "pkgname = quesail", "pkgbase = quesail", f"pkgver = {version}-1",
             "pkgdesc = Database workbench", f"arch = {arch}",
-            "packager = Navidog", "license = Apache-2.0", f"size = {(stage / 'root/usr/bin/navidog').stat().st_size}",
+            "packager = Quesail", "license = Apache-2.0", f"size = {(stage / 'root/usr/bin/quesail').stat().st_size}",
         ]
         metadata.extend(f"depend = {package}" for package in depends)
         (stage / "root/.PKGINFO").write_text("\n".join(metadata) + "\n")
-        package = package_dir / f"navidog-{version}-1-{arch}.pkg.tar.zst"
+        package = package_dir / f"quesail-{version}-1-{arch}.pkg.tar.zst"
         subprocess.run(["bsdtar", "--uid", "0", "--gid", "0", "--zstd", "-cf", package,
                         "-C", stage / "root", ".PKGINFO", "usr"], check=True)
         subprocess.run(["pacman", "-Qip", package], check=True)

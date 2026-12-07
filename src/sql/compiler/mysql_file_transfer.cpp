@@ -3,7 +3,7 @@
 #include "parser.hpp"
 #include <charconv>
 
-namespace navidog::sql::compiler {
+namespace quesail::sql::compiler {
 std::string_view mySqlFileDelimiterName(MySqlFileDelimiterKind kind) {
   switch (kind) {
   case MySqlFileDelimiterKind::FieldTerminated:
@@ -183,4 +183,4 @@ Statement Parser::mysqlLoadStatement() {
   statement.mysqlLoadData = std::move(load);
   return statement;
 }
-} // namespace navidog::sql::compiler
+} // namespace quesail::sql::compiler

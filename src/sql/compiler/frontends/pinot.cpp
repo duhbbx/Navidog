@@ -4,7 +4,7 @@
 #include <limits>
 #include <map>
 
-namespace navidog::sql::compiler {
+namespace quesail::sql::compiler {
 
 PinotQueryOption PinotParser::queryOption(bool legacy, bool tableOption) {
   PinotQueryOption option;
@@ -182,4 +182,4 @@ void validatePinotRequest(Compilation &c, QueryId id) {
   }
 }
 
-} // namespace navidog::sql::compiler
+} // namespace quesail::sql::compiler

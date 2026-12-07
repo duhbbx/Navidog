@@ -1,7 +1,7 @@
 #include "frontends.hpp"
 #include <limits>
 
-namespace navidog::sql::compiler {
+namespace quesail::sql::compiler {
 namespace {
 BasicLakehouseLayout<NamePart> &layoutFor(DdlSyntax &ddl, std::size_t start) {
   if (!ddl.lakehouseLayout) {
@@ -179,4 +179,4 @@ ExprId DatabendParser::postfix(ExprId base) {
   return base;
 }
 
-} // namespace navidog::sql::compiler
+} // namespace quesail::sql::compiler

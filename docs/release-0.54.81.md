@@ -1,4 +1,4 @@
-# Navidog 0.54.81
+# Quesail 0.54.81
 
 - Parse SQL Server table variable declarations and use them as local relations in SELECT, INSERT, UPDATE, DELETE, and OUTPUT INTO.
 - Complete table variable names and declared columns in the current batch or procedure. Check missing and duplicate declarations and unknown columns against the local definition.

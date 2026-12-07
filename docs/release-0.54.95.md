@@ -1,4 +1,4 @@
-# Navidog 0.54.95
+# Quesail 0.54.95
 
 - Parse SQL Server `ALTER INDEX` with rebuild, reorganize, disable, configuration and resumable operations. Preserve partition selectors, compression ranges and low-priority lock waits in the AST and SQL model.
 - Complete index names for the target table or view, schema-qualified relations after `ON`, supported actions and options, and tables, columns and functions inside scalar partition subqueries.

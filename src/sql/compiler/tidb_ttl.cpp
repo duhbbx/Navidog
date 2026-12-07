@@ -1,8 +1,8 @@
 #include "parser.hpp"
-#include "navidog/sql/compiler/dialect_features.hpp"
+#include "quesail/sql/compiler/dialect_features.hpp"
 #include <algorithm>
 
-namespace navidog::sql::compiler {
+namespace quesail::sql::compiler {
 namespace {
 bool validJobInterval(std::string_view value) {
   if (value == "0") return true;
@@ -174,4 +174,4 @@ void validateTiDbTtlAmount(Compilation &compilation, const ModelStatement &state
     compilation.report(DiagnosticCode::InvalidQueryShape, value.origin, "TTL INTERVAL requires a numeric amount for this unit");
   }
 }
-} // namespace navidog::sql::compiler
+} // namespace quesail::sql::compiler

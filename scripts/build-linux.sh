@@ -17,19 +17,19 @@ esac
 shift
 version_tag="${VERSION_ID:-rolling}"
 arch="$(uname -m)"
-build_dir="${NAVIDOG_BUILD_DIR:-$root/build-$target}"
-package_dir="${NAVIDOG_PACKAGE_DIR:-$root/dist/$target}"
+build_dir="${QUESAIL_BUILD_DIR:-$root/build-$target}"
+package_dir="${QUESAIL_PACKAGE_DIR:-$root/dist/$target}"
 mkdir -p "$package_dir"
 cmake -S "$root" -B "$build_dir" -G Ninja -DCMAKE_BUILD_TYPE=Release "$@"
-cmake --build "$build_dir" --parallel "${NAVIDOG_JOBS:-4}"
-QT_QPA_PLATFORM=offscreen "$build_dir/navidog" --version
-QT_QPA_PLATFORM=offscreen ctest --test-dir "$build_dir" --parallel "${NAVIDOG_JOBS:-4}" --output-on-failure
+cmake --build "$build_dir" --parallel "${QUESAIL_JOBS:-4}"
+QT_QPA_PLATFORM=offscreen "$build_dir/quesail" --version
+QT_QPA_PLATFORM=offscreen ctest --test-dir "$build_dir" --parallel "${QUESAIL_JOBS:-4}" --output-on-failure
 version="$(sed -n 's/^CMAKE_PROJECT_VERSION:STATIC=//p' "$build_dir/CMakeCache.txt")"
 if [[ "$target" == ubuntu && "$arch" == x86_64 ]]; then
   python3 "$root/scripts/package-driver-components.py" "$build_dir" "$package_dir" linux-x86_64
 fi
 label="$version-$target-$version_tag-$arch"
-if [[ "${NAVIDOG_RELEASE_BUILD:-false}" == true ]]; then
+if [[ "${QUESAIL_RELEASE_BUILD:-false}" == true ]]; then
   case "$target" in
     uos) family=UOS ;;
     kylin) family=Kylin ;;
@@ -39,12 +39,12 @@ if [[ "${NAVIDOG_RELEASE_BUILD:-false}" == true ]]; then
   label="$version-$family-$ID-$version_tag-$arch"
 fi
 python3 "$root/scripts/package-linux.py" portable "$build_dir" "$package_dir" "$label"
-if [[ "${NAVIDOG_RELEASE_BUILD:-false}" == true ]]; then
+if [[ "${QUESAIL_RELEASE_BUILD:-false}" == true ]]; then
   case "$generator" in
     DEB) extension=deb; name_var=CPACK_DEBIAN_FILE_NAME ;;
     RPM) extension=rpm; name_var=CPACK_RPM_FILE_NAME ;;
   esac
-  installer="Navidog-$label.$extension"
+  installer="Quesail-$label.$extension"
   cpack --config "$build_dir/CPackConfig.cmake" -G "$generator" -B "$package_dir" \
     -D "$name_var=$installer"
   test -s "$package_dir/$installer"

@@ -1,4 +1,4 @@
-# Navidog 0.58.81
+# Quesail 0.58.81
 
 - Browse active Ignite 2 accounts on the connected node. Manage accounts by exact name using the server's native create, password change and delete statements.
 

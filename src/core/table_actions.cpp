@@ -1,65 +1,65 @@
-#include "navidog/intersystems.hpp"
-#include "navidog/materialize.hpp"
+#include "quesail/intersystems.hpp"
+#include "quesail/materialize.hpp"
 #include "h2_objects.hpp"
 #include "hsql_objects.hpp"
 #include "derby_objects.hpp"
 #include "ignite3_objects.hpp"
 #include "ignite2_objects.hpp"
 #include "dremio.hpp"
-#include "navidog/informix.hpp"
-#include "navidog/kwdb.hpp"
-#include "navidog/questdb.hpp"
-#include "navidog/risingwave.hpp"
-#include "navidog/tdengine.hpp"
-#include "navidog/iotdb.hpp"
-#include "navidog/cnosdb.hpp"
-#include "navidog/analytical_jdbc.hpp"
-#include "navidog/olap_workbench.hpp"
+#include "quesail/informix.hpp"
+#include "quesail/kwdb.hpp"
+#include "quesail/questdb.hpp"
+#include "quesail/risingwave.hpp"
+#include "quesail/tdengine.hpp"
+#include "quesail/iotdb.hpp"
+#include "quesail/cnosdb.hpp"
+#include "quesail/analytical_jdbc.hpp"
+#include "quesail/olap_workbench.hpp"
 #include "clickhouse_table.hpp"
 #include "databend_table.hpp"
 #include "table_design_internal.hpp"
-#include "navidog/spanner.hpp"
-#include "navidog/hana.hpp"
-#include "navidog/bigquery.hpp"
-#include "navidog/result_export.hpp"
-#include "navidog/kylin_catalog.hpp"
-#include "navidog/ivorysql_identifiers.hpp"
-#include "navidog/database_tools.hpp"
+#include "quesail/spanner.hpp"
+#include "quesail/hana.hpp"
+#include "quesail/bigquery.hpp"
+#include "quesail/result_export.hpp"
+#include "quesail/kylin_catalog.hpp"
+#include "quesail/ivorysql_identifiers.hpp"
+#include "quesail/database_tools.hpp"
 #include "jdbc_catalog.hpp"
 #include "postgres_catalog_names.hpp"
 #include "table_design_internal.hpp"
-#include "navidog/view_design.hpp"
-#include "navidog/table_actions.hpp"
-#include "navidog/sqlserver_dependency_drop.hpp"
-#include "navidog/object_management.hpp"
+#include "quesail/view_design.hpp"
+#include "quesail/table_actions.hpp"
+#include "quesail/sqlserver_dependency_drop.hpp"
+#include "quesail/object_management.hpp"
 #include "data_generation_internal.hpp"
 #include "dolt_catalog.hpp"
 #include <QUuid>
-#include "navidog/tdsql_table.hpp"
-#include "navidog/database.hpp"
-#include "navidog/data_edit.hpp"
-#include "navidog/namespace_design.hpp"
-#include "navidog/sqlserver_schema_export.hpp"
-#include "navidog/timescale_design.hpp"
-#include "navidog/pgwire_export.hpp"
-#include "navidog/cockroach_schema_export.hpp"
-#include "navidog/cql_schema_export.hpp"
-#include "navidog/cql_indexes.hpp"
-#include "navidog/cql_views.hpp"
-#include "navidog/oracle_schema_export.hpp"
-#include "navidog/query_context.hpp"
-#include "navidog/query_data_source.hpp"
-#include "navidog/result_export.hpp"
-#include "navidog/snowflake_catalog.hpp"
-#include "navidog/databricks_catalog.hpp"
-#include "navidog/hive_catalog.hpp"
-#include "navidog/transwarp_catalog.hpp"
-#include "navidog/spark_catalog.hpp"
-#include "navidog/impala_catalog.hpp"
-#include "navidog/manticore.hpp"
-#include "navidog/access.hpp"
-#include "navidog/warehouse_data_edit.hpp"
-#include "navidog/sql.hpp"
+#include "quesail/tdsql_table.hpp"
+#include "quesail/database.hpp"
+#include "quesail/data_edit.hpp"
+#include "quesail/namespace_design.hpp"
+#include "quesail/sqlserver_schema_export.hpp"
+#include "quesail/timescale_design.hpp"
+#include "quesail/pgwire_export.hpp"
+#include "quesail/cockroach_schema_export.hpp"
+#include "quesail/cql_schema_export.hpp"
+#include "quesail/cql_indexes.hpp"
+#include "quesail/cql_views.hpp"
+#include "quesail/oracle_schema_export.hpp"
+#include "quesail/query_context.hpp"
+#include "quesail/query_data_source.hpp"
+#include "quesail/result_export.hpp"
+#include "quesail/snowflake_catalog.hpp"
+#include "quesail/databricks_catalog.hpp"
+#include "quesail/hive_catalog.hpp"
+#include "quesail/transwarp_catalog.hpp"
+#include "quesail/spark_catalog.hpp"
+#include "quesail/impala_catalog.hpp"
+#include "quesail/manticore.hpp"
+#include "quesail/access.hpp"
+#include "quesail/warehouse_data_edit.hpp"
+#include "quesail/sql.hpp"
 #include <QFile>
 #include <QSaveFile>
 #include <QRegularExpression>
@@ -80,11 +80,11 @@
 #include <algorithm>
 #include <cmath>
 
-namespace navidog {
+namespace quesail {
 namespace {
 using K=DatabaseKind;using A=TableAction;
 [[noreturn]] void fail(const QString& s){throw std::runtime_error(s.toStdString());}
-bool mysql(K k){return navidog::isMySqlFamily(k);}
+bool mysql(K k){return quesail::isMySqlFamily(k);}
 bool copiesCatalogTable(K kind) { return kind == K::OceanBaseOracle || kind == K::Db2 || usesSchemaOnlyJdbc(kind); }
 bool verifiesCopyIdentity(K kind) {
     return copiesCatalogTable(kind) || kind==K::OceanBase || kind==K::PolarDbMySql || kind==K::PolarDbX ||
@@ -140,15 +140,15 @@ QString literal(const QVariant& value,K k) {
     if(binary) {
         auto hex=QString::fromLatin1(bytes.toHex());
         if(k==K::SpannerPostgres)return "'\\x"+hex+"'::bytea";
-        if(navidog::usesNativePostgres(k))return "decode('"+hex+"','hex')";
+        if(quesail::usesNativePostgres(k))return "decode('"+hex+"','hex')";
         if(k==K::SQLServer)return "0x"+hex;
         if(k==K::Oracle){if(bytes.size()>2000)fail("Oracle 二进制单元格超过当前 SQL 字面量导出上限，请使用专用 LOB 工具。");return "HEXTORAW('"+hex+"')";}
         return "X'"+hex+"'";
     }
     if(bytes.contains('\0')){if(k==K::SQLite)return "CAST(X'"+QString::fromLatin1(bytes.toHex())+"' AS TEXT)";fail("该数据库文本不能包含空字符");}
     if(k==K::Oracle && bytes.size()>3000)fail("Oracle 文本超过当前 SQL 字面量长度上限，请使用专用 LOB 工具。");
-    auto text=QString::fromUtf8(bytes);text.replace("'","''");if(navidog::usesNativePostgres(k) || k==K::SpannerPostgres)text.replace("\\","\\\\");
-    return (navidog::usesNativePostgres(k) || k==K::SpannerPostgres?"E'":k==K::SQLServer?"N'":"'")+text+"'";
+    auto text=QString::fromUtf8(bytes);text.replace("'","''");if(quesail::usesNativePostgres(k) || k==K::SpannerPostgres)text.replace("\\","\\\\");
+    return (quesail::usesNativePostgres(k) || k==K::SpannerPostgres?"E'":k==K::SQLServer?"N'":"'")+text+"'";
 }
 void validName(const QString& name,K k) {
     if(name.trimmed().isEmpty() || name.contains(QChar::Null))fail("请填写有效表名");
@@ -469,7 +469,7 @@ QStringList definition(Database& db,const ConnectionProfile& p,const CatalogNode
             if (object.kind==TableObjectKind::Trigger || !object.protectedReason.isEmpty())
                 fail("此表包含触发器或高级约束，请使用 SQL 转储。");
             if (object.kind==TableObjectKind::Index)
-                object.name=QString("navidog_%1_%2").arg(QUuid::createUuid().toString(QUuid::Id128)).arg(++index);
+                object.name=QString("quesail_%1_%2").arg(QUuid::createUuid().toString(QUuid::Id128)).arg(++index);
             if (object.kind==TableObjectKind::Index && !object.sql.isEmpty()) object.sql.clear();
             if (object.kind==TableObjectKind::ForeignKey && object.referenceTable==node.object &&
                 (object.referenceSchema.isEmpty() || object.referenceSchema==node.schema))
@@ -480,7 +480,7 @@ QStringList definition(Database& db,const ConnectionProfile& p,const CatalogNode
         statements<<tableObjectCreates(p,{},definition);
         return statements;
     }
-    if ((navidog::usesNativePostgres(p.driver) || usesGaussJdbc(p.driver)) && !destination.isEmpty()) {
+    if ((quesail::usesNativePostgres(p.driver) || usesGaussJdbc(p.driver)) && !destination.isEmpty()) {
         QStringList statements{"CREATE TABLE " + tableQualifiedName(p,target) + " (LIKE " +
                                tableQualifiedName(p,node) + " INCLUDING ALL)"};
         if (p.driver==K::TimescaleDb) {
@@ -652,7 +652,7 @@ TableTaskResult postgresDump(const ConnectionProfile& p,const TableTask& task,co
     auto escape=[](QString s){if(s.contains(QChar::Null))fail("连接字段包含空字符");s.replace("\\","\\\\");s.replace("'","\\'");return "'"+s+"'";};
     auto connection="host="+escape(p.host)+" port="+QString::number(p.port)+" user="+escape(p.user)+" dbname="+escape(p.database)+" sslmode="+(p.tls?"require":"disable")+" connect_timeout=5";
     QStringList args={"--dbname",connection,"--table",tableQualifiedName(p,task.node),"--no-owner","--no-privileges","--column-inserts","--no-password"};if(!task.withData)args<<"--schema-only";
-    QProcess process;auto environment=QProcessEnvironment::systemEnvironment();environment.insert("PGPASSWORD",p.password);environment.insert("PGAPPNAME","Navidog table export");process.setProcessEnvironment(environment);process.start(executable,args);if(!process.waitForStarted(5000))fail(process.errorString());QByteArray errors;
+    QProcess process;auto environment=QProcessEnvironment::systemEnvironment();environment.insert("PGPASSWORD",p.password);environment.insert("PGAPPNAME","Quesail table export");process.setProcessEnvironment(environment);process.start(executable,args);if(!process.waitForStarted(5000))fail(process.errorString());QByteArray errors;
     auto drain=[&]{while(process.bytesAvailable()>0){auto bytes=process.read(64*1024);if(file.write(bytes)!=bytes.size()){process.kill();process.waitForFinished(2000);fail(file.errorString());}}auto error=process.readAllStandardError();errors=(errors+error).right(64*1024);if(progress)progress({file.pos(),0,TaskUnit::Bytes,"正在转储 SQL"});};
     while(process.state()!=QProcess::NotRunning){if(cancel->load()){process.kill();process.waitForFinished(2000);out.cancelled=true;fail("导出已停止，原文件未覆盖。");}process.waitForReadyRead(100);drain();}drain();
     if(process.exitStatus()!=QProcess::NormalExit || process.exitCode()!=0)fail(QString::fromUtf8(errors));if(cancel->load())fail("导出已停止");if(!file.commit())fail(file.errorString());out.applied=true;out.report="已使用 PostgreSQL 官方 pg_dump 保存完整表脚本。";return out;
@@ -947,9 +947,9 @@ bool supportsTableAction(K k,A a) {
     if(a==A::GenerateData)
         return k==K::SQLite || usesPostgresJdbcBindings(k) || usesNativePostgres(k) || mysql(k) || typedTableData(k) || k==K::SQLServer;
     if(a==A::GrantPrivileges || a==A::TablePrivileges)return k!=K::SQLite;
-    if(a==A::CopyData || a==A::CopyStructure)return k==K::SQLite || k==K::SQLServer || navidog::usesNativePostgres(k) || mysql(k) ||
+    if(a==A::CopyData || a==A::CopyStructure)return k==K::SQLite || k==K::SQLServer || quesail::usesNativePostgres(k) || mysql(k) ||
         copiesCatalogTable(k) || usesPostgresJdbcBindings(k);
-    if(a==A::ExportSql)return k==K::Firebird || k==K::SQLite || usesPostgresJdbcBindings(k) || k==K::SQLServer || navidog::usesNativePostgres(k) || typedTableData(k) || mysql(k);
+    if(a==A::ExportSql)return k==K::Firebird || k==K::SQLite || usesPostgresJdbcBindings(k) || k==K::SQLServer || quesail::usesNativePostgres(k) || typedTableData(k) || mysql(k);
     if ((k == K::CockroachDb || k==K::Doltgres) && a == A::Optimize) return false;
     if (k == K::Dolt && (a == A::Check || a == A::Repair || a == A::Optimize)) return false;
     if ((k == K::TdSql || k == K::GoldenDb) && a == A::Repair) return false;
@@ -958,7 +958,7 @@ bool supportsTableAction(K k,A a) {
     if ((k == K::OceanBase || k == K::PolarDbMySql || k == K::PolarDbX) && a == A::Repair) return false;
     if(a==A::Repair)return mysql(k);
     if(a==A::Check)return k==K::SQLite || mysql(k) || k==K::SQLServer;
-    if(a==A::Optimize)return k==K::SQLite || usesPostgresJdbcBindings(k) || navidog::usesNativePostgres(k) || mysql(k) || k==K::SQLServer;
+    if(a==A::Optimize)return k==K::SQLite || usesPostgresJdbcBindings(k) || quesail::usesNativePostgres(k) || mysql(k) || k==K::SQLServer;
     return true;
 }
 QString tableTaskSql(const ConnectionProfile& p,const TableTask& task) {
@@ -1073,7 +1073,7 @@ QString tableTaskSql(const ConnectionProfile& p,const TableTask& task) {
         fail("不能通过此菜单修改系统表。");
     if(task.action == A::GenerateData && !preview && p.http.enabled)
         fail("HTTP 隧道不支持整批写入事务，请使用直连或 SSH");
-    if((p.driver==K::SQLite && task.node.object.startsWith("sqlite_",Qt::CaseInsensitive)) || task.node.schema=="information_schema" || task.node.schema=="pg_catalog" || (navidog::usesNativePostgres(p.driver) && task.node.schema.startsWith("pg_")) || (p.driver==K::Oracle && (task.node.schema=="SYS" || task.node.schema=="SYSTEM")) || task.node.schema=="sys" || (mysql(p.driver) && QStringList{"mysql","sys","information_schema","performance_schema","oceanbase"}.contains(task.node.database,Qt::CaseInsensitive))) {if(tableActionWrites(task.action) && !preview)fail("不能通过此菜单修改系统表");}
+    if((p.driver==K::SQLite && task.node.object.startsWith("sqlite_",Qt::CaseInsensitive)) || task.node.schema=="information_schema" || task.node.schema=="pg_catalog" || (quesail::usesNativePostgres(p.driver) && task.node.schema.startsWith("pg_")) || (p.driver==K::Oracle && (task.node.schema=="SYS" || task.node.schema=="SYSTEM")) || task.node.schema=="sys" || (mysql(p.driver) && QStringList{"mysql","sys","information_schema","performance_schema","oceanbase"}.contains(task.node.database,Qt::CaseInsensitive))) {if(tableActionWrites(task.action) && !preview)fail("不能通过此菜单修改系统表");}
     if (k==K::Ignite3 && (task.cascade || task.node.schema.isEmpty() ||
         (tableActionWrites(task.action) && isSystemCatalogNode(k,task.node))))
         fail("请选择 Ignite 3 用户表。表删除使用原生 DROP TABLE。");
@@ -1725,13 +1725,13 @@ QString tableTaskSql(const ConnectionProfile& p,const TableTask& task) {
     case A::Truncate:
         if (k==K::Db2) return "TRUNCATE TABLE "+table+" RESTRICT WHEN DELETE TRIGGERS IMMEDIATE";
         if(k==K::Doltgres)return "TRUNCATE TABLE "+table;
-        return k==K::SQLite?"DELETE FROM "+table:"TRUNCATE TABLE "+table+(isDistributedPostgres(k) ? " RESTRICT" : navidog::usesNativePostgres(k) ? " RESTART IDENTITY" : "");
+        return k==K::SQLite?"DELETE FROM "+table:"TRUNCATE TABLE "+table+(isDistributedPostgres(k) ? " RESTRICT" : quesail::usesNativePostgres(k) ? " RESTART IDENTITY" : "");
     case A::CountRows:return QString(k==K::SQLServer?"SELECT COUNT_BIG(*) AS row_count FROM ":"SELECT COUNT(*) AS row_count FROM ")+table+
         (k==K::ScyllaDb ? " BYPASS CACHE" : "");
     case A::Analyze:
         if (k==K::KwDb) {
             if (kwdbTimeSeries(task.node)) fail("KWDB 时序表的统计信息通过服务器维护。");
-            return "CREATE STATISTICS navidog_statistics FROM "+table;
+            return "CREATE STATISTICS quesail_statistics FROM "+table;
         }
         if (k==K::Db2) return "CALL SYSPROC.ADMIN_CMD("+literal("RUNSTATS ON TABLE "+table+" AND INDEXES ALL",k)+")";
         if (k==K::Impala) return "COMPUTE STATS "+table;
@@ -1822,7 +1822,7 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
             out.report="已使用原生导出客户端保存表 SQL 脚本。";
             return out;
         }
-        if (a == A::ExportSql && navidog::usesNativePostgres(p.driver)) return postgresDump(p,task,cancel,backgroundProgress);
+        if (a == A::ExportSql && quesail::usesNativePostgres(p.driver)) return postgresDump(p,task,cancel,backgroundProgress);
         auto connection = (isTrinoFamily(p.driver) || p.driver==K::Db2 || p.driver==K::CnosDb || p.driver==K::KwDb || isStreamingSql(p.driver) || isInterSystems(p.driver)) ? scopeDatabase(p,task.node) : p;
         if (usesInformixObjectCatalog(p.driver)) connection=informixObjectProfile(p,task.node);
         if (p.driver==K::CnosDb || p.driver==K::KwDb || isStreamingSql(p.driver) || isInterSystems(p.driver)) connection.advanced.initialSql.clear();
@@ -3150,7 +3150,7 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
                 "JOIN pg_class t ON t.oid=c.confrelid JOIN pg_namespace n ON n.oid=t.relnamespace "
                 "WHERE c.contype='f' AND c.conrelid=(SELECT descriptor_id FROM kwdb_internal.create_statements WHERE schema_name="+
                 literal(task.node.schema,p.driver)+" AND descriptor_name="+literal(task.node.object,p.driver)+")";
-            else if(navidog::usesNativePostgres(p.driver))refSql="SELECT n.nspname||'.'||t.relname,pg_get_constraintdef(c.oid) FROM pg_constraint c JOIN pg_class t ON t.oid=c.confrelid JOIN pg_namespace n ON n.oid=t.relnamespace WHERE c.contype='f' AND c.conrelid="+literal(p.driver==K::IvorySql ? ivorySqlCatalogRelationName(task.node) : tableQualifiedName(p,task.node),p.driver)+"::regclass";
+            else if(quesail::usesNativePostgres(p.driver))refSql="SELECT n.nspname||'.'||t.relname,pg_get_constraintdef(c.oid) FROM pg_constraint c JOIN pg_class t ON t.oid=c.confrelid JOIN pg_namespace n ON n.oid=t.relnamespace WHERE c.contype='f' AND c.conrelid="+literal(p.driver==K::IvorySql ? ivorySqlCatalogRelationName(task.node) : tableQualifiedName(p,task.node),p.driver)+"::regclass";
             else if(mysql(p.driver))refSql="SELECT CONCAT(referenced_table_schema,'.',referenced_table_name),CONCAT(column_name,' → ',referenced_column_name) FROM information_schema.key_column_usage WHERE table_schema="+literal(task.node.database,p.driver)+" AND table_name="+literal(task.node.object,p.driver)+" AND referenced_table_name IS NOT NULL";
             else if(p.driver==K::SQLServer)refSql="SELECT OBJECT_SCHEMA_NAME(referenced_object_id)+'.'+OBJECT_NAME(referenced_object_id),name FROM sys.foreign_keys WHERE parent_object_id=OBJECT_ID("+literal(tableQualifiedName(p,task.node),p.driver)+")";
             else if(p.driver==K::Db2)refSql="SELECT REFTABSCHEMA||'.'||REFTABNAME,CONSTNAME FROM SYSCAT.REFERENCES WHERE TABSCHEMA="+
@@ -3307,7 +3307,7 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
             for (const auto& index : source.objects) {
                 const auto hash=QCryptographicHash::hash((source.node.schema+"/"+destination.object+"/"+index.name).toUtf8(),
                     QCryptographicHash::Sha256).toHex().left(20);
-                const auto indexName="navidog_idx_"+QString::fromLatin1(hash);
+                const auto indexName="quesail_idx_"+QString::fromLatin1(hash);
                 run(rising ? risingWaveIndexDefinition(index.sql,source.node,destination,indexName) :
                     materializeCopyIndexSql(source.node,index.sql,destination,indexName));
             }
@@ -3396,7 +3396,7 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
             if ((copiesCatalogTable(p.driver) || p.driver==K::SapHana) && queryEditTableIdentity(*db, task.node, cancel, p.driver).isEmpty())
                 fail("仅可复制普通用户表。");
             if(p.driver==K::SQLite || p.driver==K::DuckDb || usesPostgresJdbcBindings(p.driver) ||
-               (navidog::usesNativePostgres(p.driver) && p.driver!=K::YugabyteDb))begin();
+               (quesail::usesNativePostgres(p.driver) && p.driver!=K::YugabyteDb))begin();
             if (usesPostgresJdbcBindings(p.driver) || usesGaussWireCatalog(p.driver)) {
                 run("LOCK TABLE "+tableQualifiedName(p,task.node)+" IN ACCESS SHARE MODE");
                 if (queryEditTableIdentity(*db,task.node,cancel,p.driver).isEmpty())
@@ -3439,7 +3439,7 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
                 auto schema=readTableDefinition(*db,p,task.node,cancel,false);QStringList columns;
                 if(p.driver==K::Doltgres) {
                     for (const auto& column:schema.columns) columns<<quoteIdentifier(column.name,p.driver);
-                } else if(navidog::usesNativePostgres(p.driver) || (usesRenamedPostgresCatalog(p.driver))) {
+                } else if(quesail::usesNativePostgres(p.driver) || (usesRenamedPostgresCatalog(p.driver))) {
                     const PostgresCatalogNames names(p.driver);
                     const auto fields=run("SELECT a.attname FROM "+names.object("attribute")+" a "
                         "WHERE a.attrelid="+literal(p.driver==K::IvorySql ? ivorySqlCatalogRelationName(task.node) : tableQualifiedName(p,task.node),p.driver)+"::regclass "
@@ -3450,7 +3450,7 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
                     auto r=run("SELECT column_name FROM information_schema.columns WHERE table_schema="+literal(task.node.database,p.driver)+" AND table_name="+literal(task.node.object,p.driver)+" AND extra NOT LIKE '%VIRTUAL GENERATED%' AND extra NOT LIKE '%STORED GENERATED%' ORDER BY ordinal_position");for(auto row:r.rows)columns<<quoteIdentifier(row[0].toString(),p.driver);
                 }else for(const auto& c:schema.columns)if(c.protectedReason.isEmpty() && c.generatedExpression.isEmpty())columns<<quoteIdentifier(c.name,p.driver);
                 if(columns.isEmpty())fail("未读取到可复制字段");
-                auto insert="INSERT INTO "+tableQualifiedName(p,destination)+" ("+columns.join(", ")+")"+((navidog::usesNativePostgres(p.driver) || (usesRenamedPostgresCatalog(p.driver))) && p.driver!=K::CockroachDb && p.driver!=K::Doltgres && !usesGaussCatalog(p.driver)?" OVERRIDING SYSTEM VALUE":"")+" SELECT "+columns.join(", ")+" FROM "+tableQualifiedName(p,task.node);out.rows=run(insert).affectedRows;
+                auto insert="INSERT INTO "+tableQualifiedName(p,destination)+" ("+columns.join(", ")+")"+((quesail::usesNativePostgres(p.driver) || (usesRenamedPostgresCatalog(p.driver))) && p.driver!=K::CockroachDb && p.driver!=K::Doltgres && !usesGaussCatalog(p.driver)?" OVERRIDING SYSTEM VALUE":"")+" SELECT "+columns.join(", ")+" FROM "+tableQualifiedName(p,task.node);out.rows=run(insert).affectedRows;
                 if (usesGaussCatalog(p.driver) && out.rows>0) {
                     const auto sequences=run("SELECT a.attname,n.nspname,c.relname FROM pg_depend d "
                         "JOIN pg_class c ON c.oid=d.objid JOIN pg_namespace n ON n.oid=c.relnamespace "
@@ -3471,7 +3471,7 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
                             " HAVING COUNT("+column+")>0");
                     }
                 }
-                if((navidog::usesNativePostgres(p.driver) || (usesRenamedPostgresCatalog(p.driver))) && !usesGaussCatalog(p.driver) && p.driver!=K::Doltgres && out.rows>0) {
+                if((quesail::usesNativePostgres(p.driver) || (usesRenamedPostgresCatalog(p.driver))) && !usesGaussCatalog(p.driver) && p.driver!=K::Doltgres && out.rows>0) {
                     auto identity=run("SELECT column_name FROM information_schema.columns WHERE table_schema="+literal(destination.schema,p.driver)+" AND table_name="+literal(destination.object,p.driver)+" AND is_identity='YES'");
                     for(auto row:identity.rows){auto column=row[0].toString();const PostgresCatalogNames names(p.driver);auto seq=names.object("get_serial_sequence")+"("+literal(p.driver==K::IvorySql ? ivorySqlCatalogRelationName(destination) : tableQualifiedName(p,destination),p.driver)+", "+literal(column,p.driver)+")";run("SELECT setval("+seq+", (SELECT CASE WHEN (SELECT seqincrement FROM "+names.object("sequence")+" WHERE seqrelid=("+seq+")::regclass)>0 THEN MAX("+quoteIdentifier(column,p.driver)+") ELSE MIN("+quoteIdentifier(column,p.driver)+") END FROM "+tableQualifiedName(p,destination)+"), true)");}
                 }
@@ -3638,7 +3638,7 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
                 }
                 if (fields.isEmpty()) fail("没有可导出的字段。");
                 const auto list=fields.join(", ");
-                auto ordinal=QString("__NAVIDOG_EXPORT_ROW");
+                auto ordinal=QString("__QUESAIL_EXPORT_ROW");
                 while (names.contains(ordinal,Qt::CaseInsensitive)) ordinal+='_';
                 ordinal=quoteIdentifier(ordinal,p.driver);
                 const auto snapshot=checked(*db,"SELECT "+list+",ROW_NUMBER() OVER (ORDER BY 1) AS "+ordinal+
@@ -3695,7 +3695,7 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
                 run("BEGIN READ ONLY");
                 transaction=true;
             } else if(p.driver==K::Doltgres) begin();
-            else if(navidog::usesNativePostgres(p.driver)){
+            else if(quesail::usesNativePostgres(p.driver)){
                 run(p.driver==K::CockroachDb ? "BEGIN ISOLATION LEVEL SERIALIZABLE READ ONLY"
                                               : "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY");
                 transaction=true;
@@ -3747,7 +3747,7 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
                 }
             } else if (a == A::ExportSql && p.driver == K::Oracle) {
                 const auto& node = schema.node;
-                write("-- Navidog Oracle table export. Prepare referenced tables before restoring.\n"
+                write("-- Quesail Oracle table export. Prepare referenced tables before restoring.\n"
                       "-- SQL*Plus: run SET DEFINE OFF and SET SQLBLANKLINES ON before importing.\n");
                 for (auto ddl : definition(*db, p, node, cancel)) {
                     if (!ddl.endsWith(';')) ddl += ';';
@@ -3758,7 +3758,7 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
             } else {
                 QStringList derbyDelayedForeignKeys;
                 if (a == A::ExportSql) {
-                    write("-- Navidog table export; triggers and grants are not included.\n");
+                    write("-- Quesail table export; triggers and grants are not included.\n");
                     const auto statements=p.driver==K::Derby && task.withData
                         ? derbyTableStructure(*db,p,task.node,cancel,&derbyDelayedForeignKeys)
                         : definition(*db,p,task.node,cancel);
@@ -3908,7 +3908,7 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
                     }
                 }
                 if (tiDb && a == A::ExportSql && task.withData)
-                    write("SET @navidog_auto_random = @@SESSION.allow_auto_random_explicit_insert;\n"
+                    write("SET @quesail_auto_random = @@SESSION.allow_auto_random_explicit_insert;\n"
                           "SET SESSION allow_auto_random_explicit_insert=1;\n");
                 if (exactMySqlFiles && !tiDb) {
                     for (const auto& field : schema.columns)
@@ -4032,7 +4032,7 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
                 for (const auto& statement:derbyDelayedForeignKeys) write((statement+";\n").toUtf8());
                 if (!restoreQuestDedup.isEmpty()) write((restoreQuestDedup + ";\n").toUtf8());
                 if (tiDb && a == A::ExportSql && task.withData)
-                    write("SET SESSION allow_auto_random_explicit_insert=@navidog_auto_random;\n");
+                    write("SET SESSION allow_auto_random_explicit_insert=@quesail_auto_random;\n");
             }
             if (p.driver==K::Tdengine) {
                 const auto current=readTdengineTable(*db,schema.node,cancel,false);
@@ -4235,7 +4235,7 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
             if (p.driver==K::QuestDb && db->transactionState()!=TransactionState::Active)
                 fail("QuestDB 未开启插入事务");
             const auto header = "INSERT INTO "+tableQualifiedName(p,schema.node)+" ("+names.join(", ")+")"+
-                (navidog::usesNativePostgres(p.driver) && !usesGaussWireCatalog(p.driver) && p.driver!=K::Doltgres?" OVERRIDING SYSTEM VALUE":"")+
+                (quesail::usesNativePostgres(p.driver) && !usesGaussWireCatalog(p.driver) && p.driver!=K::Doltgres?" OVERRIDING SYSTEM VALUE":"")+
                 (snowflakeImport ? " SELECT " : " VALUES (");
             QStringList markers;
             if (bound && !typed)

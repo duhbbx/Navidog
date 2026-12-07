@@ -1,11 +1,11 @@
-#include "navidog/sundb.hpp"
-#include "navidog/database_tools.hpp"
-#include "navidog/view_design.hpp"
+#include "quesail/sundb.hpp"
+#include "quesail/database_tools.hpp"
+#include "quesail/view_design.hpp"
 #include "jdbc_catalog.hpp"
 #include <QJsonArray>
 #include <stdexcept>
 
-namespace navidog {
+namespace quesail {
 namespace {
 constexpr auto kind = DatabaseKind::SunDb;
 

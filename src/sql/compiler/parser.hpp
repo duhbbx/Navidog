@@ -1,11 +1,11 @@
 #pragma once
-#include "navidog/sql/compiler/compiler.hpp"
+#include "quesail/sql/compiler/compiler.hpp"
 #include <array>
 #include <map>
 #include <stdexcept>
 #include <unordered_set>
 
-namespace navidog::sql::compiler {
+namespace quesail::sql::compiler {
 struct SqlServerJsonSyntax;
 class ScriptContext;
 enum class SqlServerMethodOwner;
@@ -1050,4 +1050,4 @@ private:
 std::unique_ptr<Parser> createParser(Compilation &compilation);
 bool mysqlLoadableFunctionAhead(const std::vector<Token> &,std::size_t at);
 std::string asciiUpper(std::string_view value);
-} // namespace navidog::sql::compiler
+} // namespace quesail::sql::compiler

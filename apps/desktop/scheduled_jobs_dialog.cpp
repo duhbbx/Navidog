@@ -9,8 +9,8 @@
 #include <exception>
 #include <limits>
 
-using namespace navidog;
-namespace ui = navidog::ui;
+using namespace quesail;
+namespace ui = quesail::ui;
 namespace {
 using Action = ScheduledJobAction;
 using Kind = DatabaseKind;
@@ -176,7 +176,7 @@ void ScheduledJobsPane::requestControl(Action action) {
     if (job.key.isEmpty() || busy_ || profile_.readOnly)
         return;
     const QString label = action == Action::Remove ? "删除" : action == Action::Enable ? "启用" : "停用";
-    if (navidog::ui::MessageDialog::question(this, label + "任务", QString("确定%1任务「%2」？").arg(label, displayName(job)),
+    if (quesail::ui::MessageDialog::question(this, label + "任务", QString("确定%1任务「%2」？").arg(label, displayName(job)),
         QMessageBox::Yes | QMessageBox::Cancel, QMessageBox::Cancel) == QMessageBox::Yes) {
         submit({action, job, {}});
     }

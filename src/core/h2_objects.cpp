@@ -1,6 +1,6 @@
 #include "h2_objects.hpp"
-#include "navidog/database_sql.hpp"
-#include "navidog/database_tools.hpp"
+#include "quesail/database_sql.hpp"
+#include "quesail/database_tools.hpp"
 #include "table_design_internal.hpp"
 #include <QRegularExpression>
 #include <algorithm>
@@ -8,7 +8,7 @@
 #include <QVersionNumber>
 #include <stdexcept>
 
-namespace navidog {
+namespace quesail {
 namespace {
 [[noreturn]] void fail(const QString& message) { throw std::runtime_error(message.toStdString()); }
 constexpr auto materializedClass="org.h2.table.MaterializedView";

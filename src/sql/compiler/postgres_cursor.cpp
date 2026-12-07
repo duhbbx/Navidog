@@ -1,7 +1,7 @@
 #include "parser.hpp"
 #include <charconv>
 
-namespace navidog::sql::compiler {
+namespace quesail::sql::compiler {
 const char *pgCursorDirectionName(PgCursorDirection direction) {
   using Direction = PgCursorDirection;
   switch (direction) {

@@ -1,35 +1,35 @@
-#include "navidog/sql_file_task.hpp"
-#include "navidog/cql_indexes.hpp"
-#include "navidog/cql_views.hpp"
-#include "navidog/cql_table_design.hpp"
-#include "navidog/cql_schema_export.hpp"
-#include "navidog/clickhouse_database_export.hpp"
+#include "quesail/sql_file_task.hpp"
+#include "quesail/cql_indexes.hpp"
+#include "quesail/cql_views.hpp"
+#include "quesail/cql_table_design.hpp"
+#include "quesail/cql_schema_export.hpp"
+#include "quesail/clickhouse_database_export.hpp"
 #include <QUuid>
 #include <QScopeGuard>
-#include "navidog/query_context.hpp"
-#include "navidog/query_data_source.hpp"
-#include "navidog/catalog.hpp"
-#include "navidog/database.hpp"
-#include "navidog/database_sql.hpp"
-#include "navidog/data_edit.hpp"
-#include "navidog/tablespaces.hpp"
-#include "navidog/innodb_tablespace_transport.hpp"
-#include "navidog/server_accounts.hpp"
-#include "navidog/sqlserver_schema_export.hpp"
-#include "navidog/duckdb_schema_export.hpp"
-#include "navidog/firebird_schema_export.hpp"
-#include "navidog/db2_materialized_query.hpp"
-#include "navidog/db2_schema_export.hpp"
-#include "navidog/sql.hpp"
-#include "navidog/metadata_cache.hpp"
-#include "navidog/query_parameters.hpp"
-#include "navidog/query_service.hpp"
-#include "navidog/query_plan.hpp"
-#include "navidog/redis_commands.hpp"
-#include "navidog/sql/compiler/completion.hpp"
-#include "navidog/sql/compiler/conversion.hpp"
-#include "navidog/node_actions.hpp"
-#include "navidog/ssh_session.hpp"
+#include "quesail/query_context.hpp"
+#include "quesail/query_data_source.hpp"
+#include "quesail/catalog.hpp"
+#include "quesail/database.hpp"
+#include "quesail/database_sql.hpp"
+#include "quesail/data_edit.hpp"
+#include "quesail/tablespaces.hpp"
+#include "quesail/innodb_tablespace_transport.hpp"
+#include "quesail/server_accounts.hpp"
+#include "quesail/sqlserver_schema_export.hpp"
+#include "quesail/duckdb_schema_export.hpp"
+#include "quesail/firebird_schema_export.hpp"
+#include "quesail/db2_materialized_query.hpp"
+#include "quesail/db2_schema_export.hpp"
+#include "quesail/sql.hpp"
+#include "quesail/metadata_cache.hpp"
+#include "quesail/query_parameters.hpp"
+#include "quesail/query_service.hpp"
+#include "quesail/query_plan.hpp"
+#include "quesail/redis_commands.hpp"
+#include "quesail/sql/compiler/completion.hpp"
+#include "quesail/sql/compiler/conversion.hpp"
+#include "quesail/node_actions.hpp"
+#include "quesail/ssh_session.hpp"
 #include <QtTest>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -40,16 +40,16 @@
 #include <QTcpSocket>
 #include <QTimer>
 #include <future>
-#ifdef NAVIDOG_TEST_HAS_DUCKDB
+#ifdef QUESAIL_TEST_HAS_DUCKDB
 #include <duckdb.h>
 #endif
-#ifdef NAVIDOG_TEST_HAS_FIREBIRD
+#ifdef QUESAIL_TEST_HAS_FIREBIRD
 #include <ibase.h>
 #include <array>
 #endif
 
-using namespace navidog;
-#ifdef NAVIDOG_TEST_HAS_FIREBIRD
+using namespace quesail;
+#ifdef QUESAIL_TEST_HAS_FIREBIRD
 namespace {
 void writeFirebirdArrayFixture(const ConnectionProfile &profile, const QByteArray &table) {
     ISC_STATUS_ARRAY status{};
@@ -115,7 +115,7 @@ class NativeDriverTest final : public QObject {
     Q_OBJECT
 private slots:
     void redisLogicalDatabasesOwned() {
-        const int port = qEnvironmentVariableIntValue("NAVIDOG_TEST_REDIS_LOGICAL_DB_PORT");
+        const int port = qEnvironmentVariableIntValue("QUESAIL_TEST_REDIS_LOGICAL_DB_PORT");
         if (!port || !availableDrivers().contains(DatabaseKind::Redis)) QSKIP("需要临时 Redis 多库实例");
         ConnectionProfile profile;
         profile.driver = DatabaseKind::Redis;
@@ -163,7 +163,7 @@ private slots:
     }
 
     void redisBrowserFiltersAndEditsOwned() {
-        const int port = qEnvironmentVariableIntValue("NAVIDOG_TEST_REDIS_LOGICAL_DB_PORT");
+        const int port = qEnvironmentVariableIntValue("QUESAIL_TEST_REDIS_LOGICAL_DB_PORT");
         if (!port || !availableDrivers().contains(DatabaseKind::Redis)) QSKIP("需要临时 Redis 浏览实例");
         ConnectionProfile profile;
         profile.driver = DatabaseKind::Redis;
@@ -233,7 +233,7 @@ private slots:
     }
 
     void redisWorkspacePubSubAndSlowLogOwned() {
-        const int port = qEnvironmentVariableIntValue("NAVIDOG_TEST_REDIS_LOGICAL_DB_PORT");
+        const int port = qEnvironmentVariableIntValue("QUESAIL_TEST_REDIS_LOGICAL_DB_PORT");
         if (!port || !availableDrivers().contains(DatabaseKind::Redis)) QSKIP("需要临时 Redis 工作区实例");
         ConnectionProfile profile;
         profile.driver = DatabaseKind::Redis;
@@ -273,7 +273,7 @@ private slots:
     }
 
     void redisP123OwnedEditsBackupAndDiagnostics() {
-        const int port = qEnvironmentVariableIntValue("NAVIDOG_TEST_REDIS_P123_PORT");
+        const int port = qEnvironmentVariableIntValue("QUESAIL_TEST_REDIS_P123_PORT");
         if (!port || !availableDrivers().contains(DatabaseKind::Redis)) QSKIP("需要临时 Redis P1–P3 实例");
         ConnectionProfile profile;
         profile.id = "redis-p123-owned";
@@ -371,7 +371,7 @@ private slots:
     }
 
     void redisConsoleFlushRequiresConfirmationOwned() {
-        const int port = qEnvironmentVariableIntValue("NAVIDOG_TEST_REDIS_FLUSH_PORT");
+        const int port = qEnvironmentVariableIntValue("QUESAIL_TEST_REDIS_FLUSH_PORT");
         if (!port || !availableDrivers().contains(DatabaseKind::Redis)) QSKIP("需要专用临时 Redis 清库实例");
         ConnectionProfile profile;
         profile.driver = DatabaseKind::Redis;
@@ -427,9 +427,9 @@ private slots:
     }
 
     void redisP1OwnedCluster() {
-        const int port = qEnvironmentVariableIntValue("NAVIDOG_TEST_REDIS_CLUSTER_PORT");
-        const int destination = qEnvironmentVariableIntValue("NAVIDOG_TEST_REDIS_CLUSTER_PORT2");
-        const int third = qEnvironmentVariableIntValue("NAVIDOG_TEST_REDIS_CLUSTER_PORT3");
+        const int port = qEnvironmentVariableIntValue("QUESAIL_TEST_REDIS_CLUSTER_PORT");
+        const int destination = qEnvironmentVariableIntValue("QUESAIL_TEST_REDIS_CLUSTER_PORT2");
+        const int third = qEnvironmentVariableIntValue("QUESAIL_TEST_REDIS_CLUSTER_PORT3");
         if (!port || !destination || !third || !availableDrivers().contains(DatabaseKind::Redis))
             QSKIP("需要临时 Redis 三主 Cluster");
         ConnectionProfile profile;
@@ -504,7 +504,7 @@ private slots:
     }
 
     void redisP1OwnedSentinelFailover() {
-        const int port = qEnvironmentVariableIntValue("NAVIDOG_TEST_REDIS_SENTINEL_PORT");
+        const int port = qEnvironmentVariableIntValue("QUESAIL_TEST_REDIS_SENTINEL_PORT");
         if (!port || !availableDrivers().contains(DatabaseKind::Redis)) QSKIP("需要临时 Redis Sentinel");
         ConnectionProfile profile;
         profile.driver = DatabaseKind::Redis;
@@ -512,10 +512,10 @@ private slots:
         profile.host = "127.0.0.1";
         profile.port = port;
         profile.redis.mode = RedisMode::Sentinel;
-        profile.redis.sentinelMaster = "navidog-fixture";
+        profile.redis.sentinelMaster = "quesail-fixture";
         profile.redis.sentinelAuthentication = true;
-        profile.redis.sentinelPassword = qEnvironmentVariable("NAVIDOG_TEST_REDIS_SENTINEL_AUTH");
-        profile.password = qEnvironmentVariable("NAVIDOG_TEST_REDIS_SENTINEL_NODE_AUTH");
+        profile.redis.sentinelPassword = qEnvironmentVariable("QUESAIL_TEST_REDIS_SENTINEL_AUTH");
+        profile.password = qEnvironmentVariable("QUESAIL_TEST_REDIS_SENTINEL_NODE_AUTH");
         QVERIFY(!profile.redis.sentinelPassword.isEmpty() && !profile.password.isEmpty());
         auto db = connectDatabase(profile);
         const auto token = cancellation();
@@ -565,7 +565,7 @@ private slots:
     }
 
     void redisP0OwnedBrowserAndTls() {
-        const int port = qEnvironmentVariableIntValue("NAVIDOG_TEST_REDIS_P0_PORT");
+        const int port = qEnvironmentVariableIntValue("QUESAIL_TEST_REDIS_P0_PORT");
         if (!port || !availableDrivers().contains(DatabaseKind::Redis)) QSKIP("需要临时 Redis P0 测试实例");
         ConnectionProfile profile;
         profile.id = "redis-p0-owned";
@@ -678,11 +678,11 @@ private slots:
         acl.password += "-incorrect";
         QVERIFY_THROWS_EXCEPTION(std::runtime_error, connectDatabase(acl));
 
-        const auto tlsPort = qEnvironmentVariableIntValue("NAVIDOG_TEST_REDIS_P0_TLS_PORT");
+        const auto tlsPort = qEnvironmentVariableIntValue("QUESAIL_TEST_REDIS_P0_TLS_PORT");
         if (!tlsPort) return;
         profile.port = tlsPort;
         profile.tls = true;
-        profile.ssl.caFile = qEnvironmentVariable("NAVIDOG_TEST_REDIS_P0_CA");
+        profile.ssl.caFile = qEnvironmentVariable("QUESAIL_TEST_REDIS_P0_CA");
         profile.ssl.serverName = "localhost";
         auto secure = connectDatabase(profile);
         QCOMPARE(secure->execute("PING", {}, token).rows.first().last().toString(), QString("PONG"));
@@ -694,14 +694,14 @@ private slots:
     }
 
     void valkeyOwnedAcl() {
-        const auto port = qEnvironmentVariableIntValue("NAVIDOG_TEST_VALKEY_PORT");
+        const auto port = qEnvironmentVariableIntValue("QUESAIL_TEST_VALKEY_PORT");
         if (!port || !availableDrivers().contains(DatabaseKind::Valkey)) QSKIP("需要自建 Valkey ACL 测试实例");
         ConnectionProfile profile;
         profile.driver = DatabaseKind::Valkey;
         profile.host = "127.0.0.1";
         profile.port = port;
         profile.user = "viewer";
-        profile.password = qEnvironmentVariable("NAVIDOG_TEST_VALKEY_PASSWORD");
+        profile.password = qEnvironmentVariable("QUESAIL_TEST_VALKEY_PASSWORD");
         profile.tls = false;
         const auto cancel = cancellation();
         auto db = connectDatabase(profile);
@@ -712,20 +712,20 @@ private slots:
         QCOMPARE(folders.nodes.size(), 1);
         const auto keys = loadCatalog(*db, profile, folders.nodes.first(), cancel);
         QVERIFY(!keys.nodes.isEmpty());
-        const auto data = db->redisPreview("navidog:owned", {}, cancel);
+        const auto data = db->redisPreview("quesail:owned", {}, cancel);
         QVERIFY2(data.error.isEmpty(), qPrintable(data.error));
         QVERIFY(!data.rows.isEmpty());
         QCOMPARE(data.rows.first().last().toString(), QString("fixture"));
-        const auto ttl = db->execute("TTL navidog:owned", {}, cancel);
+        const auto ttl = db->execute("TTL quesail:owned", {}, cancel);
         QVERIFY(ttl.error.isEmpty() && !ttl.rows.isEmpty());
         QVERIFY(ttl.rows.first().last().toLongLong() > 0);
-        QVERIFY(!db->execute("SET navidog:owned changed", {}, cancel).error.isEmpty());
+        QVERIFY(!db->execute("SET quesail:owned changed", {}, cancel).error.isEmpty());
         profile.password += "wrong";
         QVERIFY_THROWS_EXCEPTION(std::runtime_error, connectDatabase(profile));
     }
 
     void openSearchOwnedCatalogAndPaging() {
-        const auto port = qEnvironmentVariableIntValue("NAVIDOG_TEST_OPENSEARCH_PORT");
+        const auto port = qEnvironmentVariableIntValue("QUESAIL_TEST_OPENSEARCH_PORT");
         if (!port) QSKIP("需要自建 OpenSearch 测试实例");
         ConnectionProfile profile;
         profile.driver = DatabaseKind::OpenSearch;
@@ -761,7 +761,7 @@ private slots:
     }
 
     void natsOwnedPreviewKeepsConsumerPosition() {
-        const auto port = qEnvironmentVariableIntValue("NAVIDOG_TEST_NATS_PORT");
+        const auto port = qEnvironmentVariableIntValue("QUESAIL_TEST_NATS_PORT");
         if (!port || !availableDrivers().contains(DatabaseKind::Nats)) QSKIP("需要自建 NATS JetStream 测试实例");
         ConnectionProfile profile;
         profile.driver = DatabaseKind::Nats;
@@ -789,15 +789,15 @@ private slots:
     }
 
     void couchbaseOwnedDocuments() {
-        const auto port = qEnvironmentVariableIntValue("NAVIDOG_TEST_COUCHBASE_PORT");
+        const auto port = qEnvironmentVariableIntValue("QUESAIL_TEST_COUCHBASE_PORT");
         if (!port) QSKIP("需要自建 Couchbase Query Service");
         ConnectionProfile profile;
         profile.driver = DatabaseKind::Couchbase;
         profile.host = "127.0.0.1";
         profile.port = port;
         profile.tls = false;
-        profile.user = "navidog";
-        profile.password = qEnvironmentVariable("NAVIDOG_TEST_COUCHBASE_PASSWORD");
+        profile.user = "quesail";
+        profile.password = qEnvironmentVariable("QUESAIL_TEST_COUCHBASE_PASSWORD");
         const auto cancel = cancellation();
         auto db = connectDatabase(profile);
         CatalogNode root;
@@ -825,13 +825,13 @@ private slots:
     void additionalHttpBrowsersUseBoundedReadPaths();
 
     void timescaleOwnedHypertable() {
-        const auto port = qEnvironmentVariableIntValue("NAVIDOG_TEST_TIMESCALE_PORT");
+        const auto port = qEnvironmentVariableIntValue("QUESAIL_TEST_TIMESCALE_PORT");
         if (!port || !availableDrivers().contains(DatabaseKind::TimescaleDb)) QSKIP("需要自建 TimescaleDB 实例");
         ConnectionProfile profile;
         profile.driver = DatabaseKind::TimescaleDb;
         profile.host = "127.0.0.1";
         profile.port = port;
-        profile.database = "navidog";
+        profile.database = "quesail";
         profile.user = "postgres";
         profile.tls = false;
         auto db = connectDatabase(profile);
@@ -841,10 +841,10 @@ private slots:
         root.kind = "connection";
         const auto databases = loadCatalog(*db, profile, root, cancel);
         QCOMPARE(databases.nodes.size(), 1);
-        QCOMPARE(databases.nodes.first().name, QString("navidog"));
+        QCOMPARE(databases.nodes.first().name, QString("quesail"));
         CatalogNode schema;
         schema.kind = "schema";
-        schema.database = "navidog";
+        schema.database = "quesail";
         schema.schema = "public";
         const auto folders = loadCatalog(*db, profile, schema, cancel);
         const auto types = std::find_if(folders.nodes.cbegin(), folders.nodes.cend(),
@@ -859,7 +859,7 @@ private slots:
     }
 
     void documentDbOwnedCompatibleWireReadOnly() {
-        const auto port = qEnvironmentVariableIntValue("NAVIDOG_TEST_DOCUMENTDB_COMPAT_PORT");
+        const auto port = qEnvironmentVariableIntValue("QUESAIL_TEST_DOCUMENTDB_COMPAT_PORT");
         if (!port || !availableDrivers().contains(DatabaseKind::DocumentDb)) QSKIP("需要自建 MongoDB 兼容路径测试实例");
         ConnectionProfile profile;
         profile.driver = DatabaseKind::DocumentDb;
@@ -884,7 +884,7 @@ private slots:
     }
 
     void scyllaOwnedCql() {
-        const auto port = qEnvironmentVariableIntValue("NAVIDOG_TEST_SCYLLA_PORT");
+        const auto port = qEnvironmentVariableIntValue("QUESAIL_TEST_SCYLLA_PORT");
         if (!port || !availableDrivers().contains(DatabaseKind::ScyllaDb)) QSKIP("需要自建 ScyllaDB 实例");
         ConnectionProfile profile;
         profile.driver = DatabaseKind::ScyllaDb;
@@ -902,25 +902,25 @@ private slots:
     }
 
     void sshTwoJumpRoute() {
-        const int port = qEnvironmentVariableIntValue("NAVIDOG_TEST_STANDALONE_SSH_PORT");
-        const auto secondKey = qEnvironmentVariable("NAVIDOG_TEST_SSH_SECOND_KEY");
-        const auto targetKey = qEnvironmentVariable("NAVIDOG_TEST_SSH_TARGET_KEY");
+        const int port = qEnvironmentVariableIntValue("QUESAIL_TEST_STANDALONE_SSH_PORT");
+        const auto secondKey = qEnvironmentVariable("QUESAIL_TEST_SSH_SECOND_KEY");
+        const auto targetKey = qEnvironmentVariable("QUESAIL_TEST_SSH_TARGET_KEY");
         if (!port || secondKey.isEmpty() || targetKey.isEmpty() || !sshAvailable())
             QSKIP("需要隔离的两级 OpenSSH 跳板环境");
         SshConnectionOptions first;
         first.enabled = true;
         first.host = "127.0.0.1";
         first.port = port;
-        first.user = "navidog";
-        first.hostKey = qEnvironmentVariable("NAVIDOG_TEST_STANDALONE_SSH_HOST_KEY");
+        first.user = "quesail";
+        first.hostKey = qEnvironmentVariable("QUESAIL_TEST_STANDALONE_SSH_HOST_KEY");
         first.authentication = SshAuthentication::PublicKey;
-        first.keyFile = qEnvironmentVariable("NAVIDOG_TEST_STANDALONE_SSH_PRIVATE_KEY");
+        first.keyFile = qEnvironmentVariable("QUESAIL_TEST_STANDALONE_SSH_PRIVATE_KEY");
         auto second = first;
         second.host = "second";
         second.port = 2222;
         second.hostKey = secondKey;
         second.authentication = SshAuthentication::Password;
-        second.password = qEnvironmentVariable("NAVIDOG_TEST_STANDALONE_SSH_PASSWORD");
+        second.password = qEnvironmentVariable("QUESAIL_TEST_STANDALONE_SSH_PASSWORD");
         ConnectionProfile target;
         target.driver = DatabaseKind::Ssh;
         target.ssh = second;
@@ -931,7 +931,7 @@ private slots:
         QVector<int> progress;
         const auto session = openSshSession(target, {}, [&](int index) { progress.append(index); });
         QCOMPARE(progress, QVector<int>({0, 1, 2}));
-        QCOMPARE(session->list(".").path, QString("/home/navidog"));
+        QCOMPARE(session->list(".").path, QString("/home/quesail"));
         target.sshJumps[1].hostKey = "ssh-ed25519 invalid";
         try {
             openSshSession(target);
@@ -961,7 +961,7 @@ private slots:
     }
 
     void sshP1SftpRecoveryAndEdits() {
-        const int port = qEnvironmentVariableIntValue("NAVIDOG_TEST_STANDALONE_SSH_PORT");
+        const int port = qEnvironmentVariableIntValue("QUESAIL_TEST_STANDALONE_SSH_PORT");
         if (!port || !sshAvailable()) QSKIP("需要临时 OpenSSH 服务器");
         ConnectionProfile profile;
         profile.id = "ssh-p1-files";
@@ -969,9 +969,9 @@ private slots:
         profile.ssh.enabled = true;
         profile.ssh.host = "127.0.0.1";
         profile.ssh.port = port;
-        profile.ssh.user = "navidog";
-        profile.ssh.password = qEnvironmentVariable("NAVIDOG_TEST_STANDALONE_SSH_PASSWORD");
-        profile.ssh.hostKey = qEnvironmentVariable("NAVIDOG_TEST_STANDALONE_SSH_HOST_KEY");
+        profile.ssh.user = "quesail";
+        profile.ssh.password = qEnvironmentVariable("QUESAIL_TEST_STANDALONE_SSH_PASSWORD");
+        profile.ssh.hostKey = qEnvironmentVariable("QUESAIL_TEST_STANDALONE_SSH_HOST_KEY");
         QTemporaryDir local;
         QVERIFY(local.isValid());
         auto session = openSshSession(profile);
@@ -995,7 +995,7 @@ private slots:
         QVERIFY_THROWS_EXCEPTION(std::runtime_error, session->setPermissions(original, 0600, 0777));
         before = session->readFile(original);
         QCOMPARE(before.permissions, 0640);
-        navidog::SftpFileSnapshot saved;
+        quesail::SftpFileSnapshot saved;
         QVERIFY(!session->saveFile(original, "two\n", before, &saved));
         QCOMPARE(saved.permissions, 0640);
         const auto conflict = session->saveFile(original, "mine\n", before);
@@ -1058,9 +1058,9 @@ private slots:
     }
 
     void sshP1DeployOwnedKey() {
-        if (!qEnvironmentVariableIntValue("NAVIDOG_TEST_SSH_DEPLOY_OWNED"))
+        if (!qEnvironmentVariableIntValue("QUESAIL_TEST_SSH_DEPLOY_OWNED"))
             QSKIP("仅对本次测试创建的 OpenSSH 账号部署公钥");
-        const int port = qEnvironmentVariableIntValue("NAVIDOG_TEST_STANDALONE_SSH_PORT");
+        const int port = qEnvironmentVariableIntValue("QUESAIL_TEST_STANDALONE_SSH_PORT");
         const auto keygen = QStandardPaths::findExecutable("ssh-keygen");
         if (!port || !sshAvailable() || keygen.isEmpty()) QSKIP("需要隔离 OpenSSH 和 ssh-keygen");
         QTemporaryDir local;
@@ -1077,9 +1077,9 @@ private slots:
         profile.ssh.enabled = true;
         profile.ssh.host = "127.0.0.1";
         profile.ssh.port = port;
-        profile.ssh.user = "navidog";
-        profile.ssh.password = qEnvironmentVariable("NAVIDOG_TEST_STANDALONE_SSH_PASSWORD");
-        profile.ssh.hostKey = qEnvironmentVariable("NAVIDOG_TEST_STANDALONE_SSH_HOST_KEY");
+        profile.ssh.user = "quesail";
+        profile.ssh.password = qEnvironmentVariable("QUESAIL_TEST_STANDALONE_SSH_PASSWORD");
+        profile.ssh.hostKey = qEnvironmentVariable("QUESAIL_TEST_STANDALONE_SSH_HOST_KEY");
         auto session = openSshSession(profile);
         const auto authorized = session->list(".").path + "/.ssh/authorized_keys";
         const auto before = session->readFile(authorized);
@@ -1096,7 +1096,7 @@ private slots:
     }
 
     void sshStandaloneOwnedServer() {
-        const int port = qEnvironmentVariableIntValue("NAVIDOG_TEST_STANDALONE_SSH_PORT");
+        const int port = qEnvironmentVariableIntValue("QUESAIL_TEST_STANDALONE_SSH_PORT");
         if (!port || !sshAvailable()) QSKIP("需要临时 OpenSSH 服务器");
         QTemporaryDir local;
         QVERIFY(local.isValid());
@@ -1105,8 +1105,8 @@ private slots:
         profile.ssh.enabled = true;
         profile.ssh.host = "127.0.0.1";
         profile.ssh.port = port;
-        profile.ssh.user = "navidog";
-        profile.ssh.password = qEnvironmentVariable("NAVIDOG_TEST_STANDALONE_SSH_PASSWORD");
+        profile.ssh.user = "quesail";
+        profile.ssh.password = qEnvironmentVariable("QUESAIL_TEST_STANDALONE_SSH_PASSWORD");
         profile.ssh.knownHostsFile = local.filePath("empty-known_hosts");
         QVERIFY_THROWS_EXCEPTION(SshHostKeyError, openSshSession(profile));
         profile.ssh.hostKey = "ssh-ed25519 invalid";
@@ -1117,7 +1117,7 @@ private slots:
             QVERIFY(error.mismatch);
             QVERIFY(error.fingerprint.startsWith("SHA256:"));
         }
-        profile.ssh.hostKey = qEnvironmentVariable("NAVIDOG_TEST_STANDALONE_SSH_HOST_KEY");
+        profile.ssh.hostKey = qEnvironmentVariable("QUESAIL_TEST_STANDALONE_SSH_HOST_KEY");
         auto session = openSshSession(profile);
         QVERIFY(session->serverBanner().contains("OpenSSH"));
         auto shell = openSshSession(profile);
@@ -1161,7 +1161,7 @@ private slots:
         QVERIFY(received.contains(QStringLiteral("\r\n中文输入\r\n").toUtf8()));
 
         const auto home = session->list(".");
-        const auto directory = home.path + "/navidog-" + QUuid::createUuid().toString(QUuid::Id128);
+        const auto directory = home.path + "/quesail-" + QUuid::createUuid().toString(QUuid::Id128);
         session->mkdir(directory);
         const auto cleanup = qScopeGuard([&] {
             try {
@@ -1200,7 +1200,7 @@ private slots:
         QVERIFY(session->list(directory).entries.isEmpty());
 
         profile.host = "127.0.0.1";
-        const auto remotePort = qEnvironmentVariableIntValue("NAVIDOG_TEST_STANDALONE_SSH_REMOTE_PORT");
+        const auto remotePort = qEnvironmentVariableIntValue("QUESAIL_TEST_STANDALONE_SSH_REMOTE_PORT");
         profile.port = remotePort ? remotePort : port;
         auto tunnel = openSshTunnel(profile);
         QVERIFY(tunnel->active());
@@ -1214,8 +1214,8 @@ private slots:
         profile.ssh.password += "incorrect";
         QVERIFY_THROWS_EXCEPTION(std::runtime_error, openSshSession(profile));
         profile.ssh.authentication = SshAuthentication::PublicKey;
-        profile.ssh.keyFile = qEnvironmentVariable("NAVIDOG_TEST_STANDALONE_SSH_PRIVATE_KEY");
-        profile.ssh.passphrase = qEnvironmentVariable("NAVIDOG_TEST_STANDALONE_SSH_KEY_PASSPHRASE");
+        profile.ssh.keyFile = qEnvironmentVariable("QUESAIL_TEST_STANDALONE_SSH_PRIVATE_KEY");
+        profile.ssh.passphrase = qEnvironmentVariable("QUESAIL_TEST_STANDALONE_SSH_KEY_PASSPHRASE");
         QVERIFY(openSshSession(profile)->serverBanner().contains("OpenSSH"));
         if (!qEnvironmentVariableIsEmpty("SSH_AUTH_SOCK")) {
             profile.ssh.authentication = SshAuthentication::Agent;
@@ -1224,21 +1224,21 @@ private slots:
     }
 
     void sqliteSshOwnedWorker() {
-        const auto port = qEnvironmentVariableIntValue("NAVIDOG_TEST_SQLITE_SSH_PORT");
+        const auto port = qEnvironmentVariableIntValue("QUESAIL_TEST_SQLITE_SSH_PORT");
         if (!port || !sshAvailable()) QSKIP("需要临时 SSH 服务器及 SQLite Worker");
         ConnectionProfile profile;
         profile.driver=DatabaseKind::SQLite;
-        profile.database=qEnvironmentVariable("NAVIDOG_TEST_SQLITE_SSH_PATH");
+        profile.database=qEnvironmentVariable("QUESAIL_TEST_SQLITE_SSH_PATH");
         profile.ssh.enabled=true;
         profile.ssh.host="127.0.0.1";
         profile.ssh.port=port;
         profile.ssh.user="owned";
-        profile.ssh.password=qEnvironmentVariable("NAVIDOG_TEST_SQLITE_SSH_PASSWORD");
+        profile.ssh.password=qEnvironmentVariable("QUESAIL_TEST_SQLITE_SSH_PASSWORD");
         profile.ssh.knownHostsFile=profile.database+".known_hosts";
         profile.tls=false;
         const auto token=cancellation();
         QVERIFY_THROWS_EXCEPTION(SshHostKeyError,connectDatabase(profile));
-        profile.ssh.hostKey=qEnvironmentVariable("NAVIDOG_TEST_SQLITE_SSH_HOST_KEY");
+        profile.ssh.hostKey=qEnvironmentVariable("QUESAIL_TEST_SQLITE_SSH_HOST_KEY");
         try {
             const auto db=connectDatabase(profile);
             QVERIFY(!db->serverVersion().isEmpty());
@@ -1271,7 +1271,7 @@ private slots:
             QVERIFY2(readOnlyError.error.contains("readonly",Qt::CaseInsensitive),qPrintable(readOnlyError.error));
             QVERIFY(!viewer->execute("ATTACH DATABASE ':memory:' AS extra",{},token).error.isEmpty());
             auto outside=profile;
-            outside.database=qEnvironmentVariable("NAVIDOG_TEST_SQLITE_SSH_OUTSIDE");
+            outside.database=qEnvironmentVariable("QUESAIL_TEST_SQLITE_SSH_OUTSIDE");
             QVERIFY_THROWS_EXCEPTION(std::runtime_error,connectDatabase(outside));
             auto unavailable=profile;
             unavailable.database+=".missing";
@@ -1309,8 +1309,8 @@ private slots:
 
     void iotDbOwnedModels() {
         QFETCH(bool, tableModel);
-        const int port = qEnvironmentVariableIntValue("NAVIDOG_TEST_IOTDB_PORT");
-        const auto password = qEnvironmentVariable("NAVIDOG_TEST_IOTDB_PASSWORD");
+        const int port = qEnvironmentVariableIntValue("QUESAIL_TEST_IOTDB_PORT");
+        const auto password = qEnvironmentVariable("QUESAIL_TEST_IOTDB_PASSWORD");
         if (!port || password.isEmpty()) QSKIP("需要 IoTDB 2 自建环回 RPC 服务");
         ConnectionProfile p;
         p.driver = DatabaseKind::IoTDb;
@@ -1325,7 +1325,7 @@ private slots:
             const auto db = connectDatabase(p);
             QCOMPARE(detectVersion(p.driver,db->serverVersion()),DatabaseVersion::IoTDb2);
             QCOMPARE(db->transactionState(),TransactionState::Unavailable);
-            const auto database = QString(tableModel ? "" : "root.") + "navidog_owned_" + QUuid::createUuid().toString(QUuid::Id128).left(12);
+            const auto database = QString(tableModel ? "" : "root.") + "quesail_owned_" + QUuid::createUuid().toString(QUuid::Id128).left(12);
             const auto checked = [&](const QString &sql, QueryLimits limits={}) {
                 const auto result = db->execute(sql,limits,token);
                 if (!result.error.isEmpty()) throw std::runtime_error((sql + ": " + result.error).toStdString());
@@ -1380,10 +1380,10 @@ private slots:
     }
 
     void cassandraOwnedTlsAndAuthentication() {
-        const int port = qEnvironmentVariableIntValue("NAVIDOG_TEST_CASSANDRA_TLS_PORT");
-        const auto ca = qEnvironmentVariable("NAVIDOG_TEST_CASSANDRA_CA");
-        const auto untrusted = qEnvironmentVariable("NAVIDOG_TEST_CASSANDRA_UNTRUSTED_CA");
-        const auto password = qEnvironmentVariable("NAVIDOG_TEST_CASSANDRA_PASSWORD");
+        const int port = qEnvironmentVariableIntValue("QUESAIL_TEST_CASSANDRA_TLS_PORT");
+        const auto ca = qEnvironmentVariable("QUESAIL_TEST_CASSANDRA_CA");
+        const auto untrusted = qEnvironmentVariable("QUESAIL_TEST_CASSANDRA_UNTRUSTED_CA");
+        const auto password = qEnvironmentVariable("QUESAIL_TEST_CASSANDRA_PASSWORD");
         if (!port || ca.isEmpty() || untrusted.isEmpty() || password.isEmpty())
             QSKIP("需要 Cassandra TLS 夹具的 CA 和临时账号");
         ConnectionProfile p;
@@ -1407,7 +1407,7 @@ private slots:
     }
 
     void cassandraOwnedFixture() {
-        const int port = qEnvironmentVariableIntValue("NAVIDOG_TEST_CASSANDRA_PORT");
+        const int port = qEnvironmentVariableIntValue("QUESAIL_TEST_CASSANDRA_PORT");
         if (!port) QSKIP("需要 C/C++ SDK 和环回 Cassandra 自建实例");
         ConnectionProfile p;
         p.driver = DatabaseKind::Cassandra;
@@ -1420,7 +1420,7 @@ private slots:
             const auto db = connectDatabase(p);
             QCOMPARE(detectVersion(p.driver,db->serverVersion()),DatabaseVersion::Cassandra4);
             QCOMPARE(db->transactionState(),TransactionState::Unavailable);
-            const auto schema = "navidog_owned_" + QUuid::createUuid().toString(QUuid::Id128).left(12);
+            const auto schema = "quesail_owned_" + QUuid::createUuid().toString(QUuid::Id128).left(12);
             const auto checked = [&](const QString &cql, const QVector<QVariant> &params = {}, QueryLimits limits={}) {
                 try {
                     const auto result = db->executeBound(cql,params,limits,token);
@@ -1484,7 +1484,7 @@ private slots:
     }
 
     void ignite3OwnedFixture() {
-        const auto port=qEnvironmentVariableIntValue("NAVIDOG_TEST_IGNITE3_PORT");
+        const auto port=qEnvironmentVariableIntValue("QUESAIL_TEST_IGNITE3_PORT");
         if (!port || !availableDrivers().contains(DatabaseKind::Ignite3))
             QSKIP("需要 Ignite 3 C++ SDK 和独立集群");
         ConnectionProfile profile;
@@ -1502,17 +1502,17 @@ private slots:
                 if (!result.error.isEmpty()) throw std::runtime_error(result.error.toStdString());
                 return result;
             };
-            check("CREATE TABLE IF NOT EXISTS NAVIDOG_NATIVE (ID INTEGER PRIMARY KEY, COST DECIMAL(28,2), RAW VARBINARY, MOMENT TIMESTAMP(9))");
-            check("DELETE FROM NAVIDOG_NATIVE");
+            check("CREATE TABLE IF NOT EXISTS QUESAIL_NATIVE (ID INTEGER PRIMARY KEY, COST DECIMAL(28,2), RAW VARBINARY, MOMENT TIMESTAMP(9))");
+            check("DELETE FROM QUESAIL_NATIVE");
             const auto inserted=db->executeBound(
-                "INSERT INTO NAVIDOG_NATIVE VALUES (?,12345678901234567890.12,?,TIMESTAMP '2026-01-01 00:00:00.123')",
+                "INSERT INTO QUESAIL_NATIVE VALUES (?,12345678901234567890.12,?,TIMESTAMP '2026-01-01 00:00:00.123')",
                 {7,QByteArray::fromHex("00ff")},{},token);
             QVERIFY2(inserted.error.isEmpty(),qPrintable(inserted.error));
             QCOMPARE(inserted.affectedRows,1);
             QCOMPARE(db->transactionState(),TransactionState::Idle);
             QVERIFY(db->transaction(TransactionAction::Begin,token).error.isEmpty());
-            check("INSERT INTO NAVIDOG_NATIVE (ID) VALUES (9)");
-            QCOMPARE(check("SELECT COUNT(*) FROM NAVIDOG_NATIVE").rows.value(0).value(0).toInt(),2);
+            check("INSERT INTO QUESAIL_NATIVE (ID) VALUES (9)");
+            QCOMPARE(check("SELECT COUNT(*) FROM QUESAIL_NATIVE").rows.value(0).value(0).toInt(),2);
             QVERIFY(db->transaction(TransactionAction::Rollback,token).error.isEmpty());
             const auto schemas=loadCatalog(*db,profile,{},token);
             QVERIFY2(schemas.error.isEmpty(),qPrintable(schemas.error));
@@ -1525,7 +1525,7 @@ private slots:
             const auto tables=loadCatalog(*db,profile,folder,token);
             QVERIFY2(tables.error.isEmpty(),qPrintable(tables.error));
             const auto table=std::find_if(tables.nodes.cbegin(),tables.nodes.cend(),
-                [](const auto &node){return node.name=="NAVIDOG_NATIVE";});
+                [](const auto &node){return node.name=="QUESAIL_NATIVE";});
             QVERIFY(table!=tables.nodes.cend());
             const auto preview=check(previewSql(profile,*table));
             QCOMPARE(preview.rows.size(),1);
@@ -1557,8 +1557,8 @@ private slots:
     }
 
     void tdengineOwnedFixture() {
-        const auto port=qEnvironmentVariableIntValue("NAVIDOG_TEST_TDENGINE_PORT");
-        const auto library=qEnvironmentVariable("NAVIDOG_TEST_TDENGINE_LIB");
+        const auto port=qEnvironmentVariableIntValue("QUESAIL_TEST_TDENGINE_PORT");
+        const auto library=qEnvironmentVariable("QUESAIL_TEST_TDENGINE_LIB");
         if (!port || library.isEmpty() || !availableDrivers().contains(DatabaseKind::Tdengine))
             QSKIP("需要官方 TDengine WebSocket C 客户端和独立测试实例");
         ConnectionProfile profile;
@@ -1566,7 +1566,7 @@ private slots:
         profile.host="127.0.0.1";
         profile.port=port;
         profile.user="root";
-        profile.password=qEnvironmentVariable("NAVIDOG_TEST_TDENGINE_PASSWORD");
+        profile.password=qEnvironmentVariable("QUESAIL_TEST_TDENGINE_PASSWORD");
         profile.tdWsLibrary=library;
         profile.tls=false;
         const auto token=cancellation();
@@ -1578,11 +1578,11 @@ private slots:
             };
             const auto root=connectDatabase(profile);
             QCOMPARE(detectVersion(profile.driver,root->serverVersion()),DatabaseVersion::Tdengine3);
-            check(*root,"CREATE DATABASE IF NOT EXISTS navidog_fixture PRECISION 'ns'");
+            check(*root,"CREATE DATABASE IF NOT EXISTS quesail_fixture PRECISION 'ns'");
             const auto databases=loadCatalog(*root,profile,{},token);
             QVERIFY2(databases.error.isEmpty(),qPrintable(databases.error));
             const auto owned=std::find_if(databases.nodes.cbegin(),databases.nodes.cend(),
-                [](const auto &node) {return node.name=="navidog_fixture";});
+                [](const auto &node) {return node.name=="quesail_fixture";});
             QVERIFY(owned!=databases.nodes.cend());
             profile.database=owned->name;
             const auto db=connectDatabase(profile);
@@ -1686,7 +1686,7 @@ private slots:
     }
 
     void cnosDbOwnedFixture() {
-        const auto port = qEnvironmentVariableIntValue("NAVIDOG_TEST_CNOSDB_PORT");
+        const auto port = qEnvironmentVariableIntValue("QUESAIL_TEST_CNOSDB_PORT");
         if (!port) QSKIP("需要自建 CnosDB HTTP 服务");
         ConnectionProfile profile;
         profile.driver = DatabaseKind::CnosDb;
@@ -1694,7 +1694,7 @@ private slots:
         profile.port = port;
         profile.user = "root";
         profile.database = "public";
-        profile.ssl.caFile = qEnvironmentVariable("NAVIDOG_TEST_CNOSDB_CA");
+        profile.ssl.caFile = qEnvironmentVariable("QUESAIL_TEST_CNOSDB_CA");
         profile.tls = !profile.ssl.caFile.isEmpty();
         const auto token = cancellation();
         try {
@@ -1710,11 +1710,11 @@ private slots:
                 mismatched.ssl.serverName="wrong.invalid";
                 QVERIFY_THROWS_EXCEPTION(std::runtime_error,connectDatabase(mismatched));
             }
-            check(*root,"CREATE DATABASE IF NOT EXISTS navidog_fixture");
+            check(*root,"CREATE DATABASE IF NOT EXISTS quesail_fixture");
             const auto databases=loadCatalog(*root,profile,{},token);
             QVERIFY2(databases.error.isEmpty(),qPrintable(databases.error));
             const auto owned=std::find_if(databases.nodes.cbegin(),databases.nodes.cend(),
-                [](const auto &node) { return node.name=="navidog_fixture"; });
+                [](const auto &node) { return node.name=="quesail_fixture"; });
             QVERIFY(owned!=databases.nodes.cend());
             profile.database=owned->name;
             const auto db=connectDatabase(profile);
@@ -1741,7 +1741,7 @@ private slots:
     }
 
     void databendOwnedFixture() {
-        const auto port = qEnvironmentVariableIntValue("NAVIDOG_TEST_DATABEND_PORT");
+        const auto port = qEnvironmentVariableIntValue("QUESAIL_TEST_DATABEND_PORT");
         if (!port) QSKIP("需要项目自建 Databend HTTP 服务");
         ConnectionProfile profile;
         profile.driver = DatabaseKind::Databend;
@@ -1760,9 +1760,9 @@ private slots:
                 if (!result.error.isEmpty()) throw std::runtime_error(result.error.toStdString());
                 return result;
             };
-            check("CREATE DATABASE IF NOT EXISTS navidog_fixture");
-            check("USE navidog_fixture");
-            QCOMPARE(check("SELECT current_database()").rows.value(0).value(0).toString(),QString("navidog_fixture"));
+            check("CREATE DATABASE IF NOT EXISTS quesail_fixture");
+            check("USE quesail_fixture");
+            QCOMPARE(check("SELECT current_database()").rows.value(0).value(0).toString(),QString("quesail_fixture"));
             check("CREATE TABLE IF NOT EXISTS owned (id INT, amount DECIMAL(22,2))");
             check("CREATE OR REPLACE VIEW owned_view AS SELECT * FROM owned");
             const auto version = check("SELECT CAST(12345678901234567890.12 AS DECIMAL(22,2)), NULL, '中文'");
@@ -1779,7 +1779,7 @@ private slots:
             const auto contains = [](const auto &nodes,const QString &name) {
                 return std::find_if(nodes.cbegin(),nodes.cend(),[&](const auto &node) { return node.name == name; });
             };
-            const auto schema = contains(root.nodes,"navidog_fixture");
+            const auto schema = contains(root.nodes,"quesail_fixture");
             QVERIFY(schema != root.nodes.cend());
             const auto folders = loadCatalog(*db,profile,*schema,token);
             QVERIFY2(folders.error.isEmpty(),qPrintable(folders.error));
@@ -1809,16 +1809,16 @@ private slots:
     }
 
     void zooKeeperOwnedFixture() {
-        const auto port = qEnvironmentVariableIntValue("NAVIDOG_TEST_ZOOKEEPER_PORT");
-        const auto password = qEnvironmentVariable("NAVIDOG_TEST_ZOOKEEPER_PASSWORD");
+        const auto port = qEnvironmentVariableIntValue("QUESAIL_TEST_ZOOKEEPER_PORT");
+        const auto password = qEnvironmentVariable("QUESAIL_TEST_ZOOKEEPER_PASSWORD");
         if (!port || password.isEmpty() || !availableDrivers().contains(DatabaseKind::ZooKeeper))
             QSKIP("需要 ZooKeeper C SDK 及独立服务和 Digest 测试凭据");
         ConnectionProfile profile;
         profile.driver = DatabaseKind::ZooKeeper;
         profile.host = "127.0.0.1";
         profile.port = port;
-        profile.database = "/navidog";
-        profile.user = "navidog_fixture";
+        profile.database = "/quesail";
+        profile.user = "quesail_fixture";
         profile.password = password;
         profile.tls = false;
         profile.advanced.readTimeout = 3;
@@ -1845,7 +1845,7 @@ private slots:
             const auto limited = db->execute(previewSql(profile,*binaryNode),{1,4096,2},token);
             QVERIFY(limited.cellTruncated);
             QCOMPARE(limited.rows.value(0).value(1).toByteArray(),QByteArray::fromHex("00ff"));
-            const auto acl = db->execute(R"({"operation":"acl","path":"/navidog/binary"})",{},token);
+            const auto acl = db->execute(R"({"operation":"acl","path":"/quesail/binary"})",{},token);
             QVERIFY2(acl.error.isEmpty(),qPrintable(acl.error));
             QCOMPARE(acl.rows.value(0).value(0).toString(),QString("digest"));
             auto denied = profile;
@@ -1853,7 +1853,7 @@ private slots:
             const auto other = connectDatabase(denied);
             QVERIFY(!other->execute(previewSql(profile,*binaryNode),{},token).error.isEmpty());
 
-            const auto event = db->execute(R"({"operation":"watch","path":"/navidog/watched"})",{},token);
+            const auto event = db->execute(R"({"operation":"watch","path":"/quesail/watched"})",{},token);
             QVERIFY2(event.error.isEmpty(),qPrintable(event.error));
             QCOMPARE(event.rows.value(0).value(1).toString(),QString("CHANGED"));
             const auto stop = cancellation();
@@ -1861,7 +1861,7 @@ private slots:
                 std::this_thread::sleep_for(std::chrono::milliseconds(200));
                 stop->store(true);
             });
-            const auto stopped = db->execute(R"({"operation":"watch","path":"/navidog/binary"})",{},stop);
+            const auto stopped = db->execute(R"({"operation":"watch","path":"/quesail/binary"})",{},stop);
             shutdown.get();
             QVERIFY2(stopped.cancelled,qPrintable(stopped.error));
             QCOMPARE(db->execute(previewSql(profile,*binaryNode),{},token).rows.value(0).value(1).toByteArray(),
@@ -1927,8 +1927,8 @@ private slots:
     }
 
     void tidbOwnedTableGridEditing() {
-        const auto port = qEnvironmentVariableIntValue("NAVIDOG_TEST_TIDB_EDIT_PORT");
-        if (qEnvironmentVariableIntValue("NAVIDOG_TEST_TIDB_EDIT_OWNED") != 1 || port <= 0 ||
+        const auto port = qEnvironmentVariableIntValue("QUESAIL_TEST_TIDB_EDIT_PORT");
+        if (qEnvironmentVariableIntValue("QUESAIL_TEST_TIDB_EDIT_OWNED") != 1 || port <= 0 ||
             !availableDrivers().contains(DatabaseKind::TiDB))
             QSKIP("需要单独创建的可写 TiDB 实例");
         ConnectionProfile p;
@@ -1937,7 +1937,7 @@ private slots:
         p.host = "127.0.0.1";
         p.port = port;
         p.user = "root";
-        p.database = "navidog_owned";
+        p.database = "quesail_owned";
         p.tls = false;
         const auto token = cancellation();
         auto db = connectDatabase(p);
@@ -2021,9 +2021,9 @@ private slots:
     }
 
     void ownedQuerySourceTables() {
-        const auto kind = qEnvironmentVariable("NAVIDOG_TEST_TABLESPACE_KIND");
-        const auto port = qEnvironmentVariableIntValue("NAVIDOG_TEST_TABLESPACE_PORT");
-        if (qEnvironmentVariableIntValue("NAVIDOG_TEST_TABLESPACE_OWNED") != 1 ||
+        const auto kind = qEnvironmentVariable("QUESAIL_TEST_TABLESPACE_KIND");
+        const auto port = qEnvironmentVariableIntValue("QUESAIL_TEST_TABLESPACE_PORT");
+        if (qEnvironmentVariableIntValue("QUESAIL_TEST_TABLESPACE_OWNED") != 1 ||
             port <= 0 || (kind != "postgres" && kind != "mysql" && kind != "mariadb"))
             QSKIP("需要专用 PostgreSQL、MySQL 或 MariaDB 测试服务");
         ConnectionProfile profile;
@@ -2032,9 +2032,9 @@ private slots:
         profile.id = "owned-query-source";
         profile.host = "127.0.0.1";
         profile.port = port;
-        profile.user = qEnvironmentVariable("NAVIDOG_TEST_TABLESPACE_USER");
-        profile.password = qEnvironmentVariable("NAVIDOG_TEST_TABLESPACE_PASSWORD");
-        profile.database = qEnvironmentVariable("NAVIDOG_TEST_TABLESPACE_DATABASE");
+        profile.user = qEnvironmentVariable("QUESAIL_TEST_TABLESPACE_USER");
+        profile.password = qEnvironmentVariable("QUESAIL_TEST_TABLESPACE_PASSWORD");
+        profile.database = qEnvironmentVariable("QUESAIL_TEST_TABLESPACE_DATABASE");
         profile.tls = kind == "mysql";
         profile.ssl.verification = SslVerification::Encryption;
         auto db = connectDatabase(profile);
@@ -2076,9 +2076,9 @@ private slots:
     }
 
     void ownedCqlKeyspaceLifecycle() {
-        const auto kind = qEnvironmentVariable("NAVIDOG_TEST_CQL_ACCOUNTS_KIND");
-        const auto port = qEnvironmentVariableIntValue("NAVIDOG_TEST_CQL_ACCOUNTS_PORT");
-        if (qEnvironmentVariableIntValue("NAVIDOG_TEST_CQL_ACCOUNTS_OWNED") != 1 ||
+        const auto kind = qEnvironmentVariable("QUESAIL_TEST_CQL_ACCOUNTS_KIND");
+        const auto port = qEnvironmentVariableIntValue("QUESAIL_TEST_CQL_ACCOUNTS_PORT");
+        if (qEnvironmentVariableIntValue("QUESAIL_TEST_CQL_ACCOUNTS_OWNED") != 1 ||
             port <= 0 || (kind != "cassandra" && kind != "scylla"))
             QSKIP("需要独立的 Cassandra 或 ScyllaDB 实例");
         ConnectionProfile profile;
@@ -2086,7 +2086,7 @@ private slots:
         profile.host = "127.0.0.1";
         profile.port = port;
         profile.user = "cassandra";
-        profile.password = qEnvironmentVariable("NAVIDOG_TEST_CQL_ACCOUNTS_PASSWORD");
+        profile.password = qEnvironmentVariable("QUESAIL_TEST_CQL_ACCOUNTS_PASSWORD");
         profile.tls = false;
         const auto db = connectDatabase(profile);
         const auto token = cancellation();
@@ -2141,9 +2141,9 @@ private slots:
     }
 
     void ownedCqlIndexLifecycle() {
-        const auto kind = qEnvironmentVariable("NAVIDOG_TEST_CQL_ACCOUNTS_KIND");
-        const auto port = qEnvironmentVariableIntValue("NAVIDOG_TEST_CQL_ACCOUNTS_PORT");
-        if (qEnvironmentVariableIntValue("NAVIDOG_TEST_CQL_ACCOUNTS_OWNED") != 1 ||
+        const auto kind = qEnvironmentVariable("QUESAIL_TEST_CQL_ACCOUNTS_KIND");
+        const auto port = qEnvironmentVariableIntValue("QUESAIL_TEST_CQL_ACCOUNTS_PORT");
+        if (qEnvironmentVariableIntValue("QUESAIL_TEST_CQL_ACCOUNTS_OWNED") != 1 ||
             port <= 0 || (kind != "cassandra" && kind != "scylla"))
             QSKIP("需要独立、已启用认证的 Cassandra 或 ScyllaDB 测试实例");
         ConnectionProfile profile;
@@ -2151,7 +2151,7 @@ private slots:
         profile.host = "127.0.0.1";
         profile.port = port;
         profile.user = "cassandra";
-        profile.password = qEnvironmentVariable("NAVIDOG_TEST_CQL_ACCOUNTS_PASSWORD");
+        profile.password = qEnvironmentVariable("QUESAIL_TEST_CQL_ACCOUNTS_PASSWORD");
         profile.tls = false;
         const auto db = connectDatabase(profile);
         const auto token = cancellation();
@@ -2229,9 +2229,9 @@ private slots:
     }
 
     void ownedCqlDataBrowsing() {
-        const auto kind = qEnvironmentVariable("NAVIDOG_TEST_CQL_ACCOUNTS_KIND");
-        const auto port = qEnvironmentVariableIntValue("NAVIDOG_TEST_CQL_ACCOUNTS_PORT");
-        if (qEnvironmentVariableIntValue("NAVIDOG_TEST_CQL_ACCOUNTS_OWNED") != 1 ||
+        const auto kind = qEnvironmentVariable("QUESAIL_TEST_CQL_ACCOUNTS_KIND");
+        const auto port = qEnvironmentVariableIntValue("QUESAIL_TEST_CQL_ACCOUNTS_PORT");
+        if (qEnvironmentVariableIntValue("QUESAIL_TEST_CQL_ACCOUNTS_OWNED") != 1 ||
             port <= 0 || (kind != "cassandra" && kind != "scylla"))
             QSKIP("需要独立的 Cassandra 或 ScyllaDB 测试实例");
         ConnectionProfile profile;
@@ -2240,7 +2240,7 @@ private slots:
         profile.host = "127.0.0.1";
         profile.port = port;
         profile.user = "cassandra";
-        profile.password = qEnvironmentVariable("NAVIDOG_TEST_CQL_ACCOUNTS_PASSWORD");
+        profile.password = qEnvironmentVariable("QUESAIL_TEST_CQL_ACCOUNTS_PASSWORD");
         profile.tls = false;
         const auto db = connectDatabase(profile);
         const auto cancel = cancellation();
@@ -2338,9 +2338,9 @@ private slots:
     }
 
     void ownedCqlGridInsert() {
-        const auto kind = qEnvironmentVariable("NAVIDOG_TEST_CQL_ACCOUNTS_KIND");
-        const auto port = qEnvironmentVariableIntValue("NAVIDOG_TEST_CQL_ACCOUNTS_PORT");
-        if (qEnvironmentVariableIntValue("NAVIDOG_TEST_CQL_ACCOUNTS_OWNED") != 1 ||
+        const auto kind = qEnvironmentVariable("QUESAIL_TEST_CQL_ACCOUNTS_KIND");
+        const auto port = qEnvironmentVariableIntValue("QUESAIL_TEST_CQL_ACCOUNTS_PORT");
+        if (qEnvironmentVariableIntValue("QUESAIL_TEST_CQL_ACCOUNTS_OWNED") != 1 ||
             port <= 0 || (kind != "cassandra" && kind != "scylla"))
             QSKIP("需要独立的 Cassandra 或 ScyllaDB 测试实例");
         ConnectionProfile profile;
@@ -2348,7 +2348,7 @@ private slots:
         profile.host = "127.0.0.1";
         profile.port = port;
         profile.user = "cassandra";
-        profile.password = qEnvironmentVariable("NAVIDOG_TEST_CQL_ACCOUNTS_PASSWORD");
+        profile.password = qEnvironmentVariable("QUESAIL_TEST_CQL_ACCOUNTS_PASSWORD");
         profile.tls = false;
         const auto db = connectDatabase(profile);
         const auto token = cancellation();
@@ -2427,9 +2427,9 @@ private slots:
     }
 
     void ownedCqlGridMutations() {
-        const auto kind = qEnvironmentVariable("NAVIDOG_TEST_CQL_ACCOUNTS_KIND");
-        const auto port = qEnvironmentVariableIntValue("NAVIDOG_TEST_CQL_ACCOUNTS_PORT");
-        if (qEnvironmentVariableIntValue("NAVIDOG_TEST_CQL_ACCOUNTS_OWNED") != 1 ||
+        const auto kind = qEnvironmentVariable("QUESAIL_TEST_CQL_ACCOUNTS_KIND");
+        const auto port = qEnvironmentVariableIntValue("QUESAIL_TEST_CQL_ACCOUNTS_PORT");
+        if (qEnvironmentVariableIntValue("QUESAIL_TEST_CQL_ACCOUNTS_OWNED") != 1 ||
             port <= 0 || (kind != "cassandra" && kind != "scylla"))
             QSKIP("需要独立的 Cassandra 或 ScyllaDB 测试实例");
         ConnectionProfile profile;
@@ -2437,7 +2437,7 @@ private slots:
         profile.host = "127.0.0.1";
         profile.port = port;
         profile.user = "cassandra";
-        profile.password = qEnvironmentVariable("NAVIDOG_TEST_CQL_ACCOUNTS_PASSWORD");
+        profile.password = qEnvironmentVariable("QUESAIL_TEST_CQL_ACCOUNTS_PASSWORD");
         profile.tls = false;
         const auto db = connectDatabase(profile);
         const auto token = cancellation();
@@ -2602,9 +2602,9 @@ private slots:
     }
 
     void ownedCqlSchemaExport() {
-        const auto kind = qEnvironmentVariable("NAVIDOG_TEST_CQL_ACCOUNTS_KIND");
-        const auto port = qEnvironmentVariableIntValue("NAVIDOG_TEST_CQL_ACCOUNTS_PORT");
-        if (qEnvironmentVariableIntValue("NAVIDOG_TEST_CQL_ACCOUNTS_OWNED") != 1 ||
+        const auto kind = qEnvironmentVariable("QUESAIL_TEST_CQL_ACCOUNTS_KIND");
+        const auto port = qEnvironmentVariableIntValue("QUESAIL_TEST_CQL_ACCOUNTS_PORT");
+        if (qEnvironmentVariableIntValue("QUESAIL_TEST_CQL_ACCOUNTS_OWNED") != 1 ||
             port <= 0 || (kind != "cassandra" && kind != "scylla"))
             QSKIP("需要独立的 Cassandra 或 ScyllaDB 测试实例");
         ConnectionProfile profile;
@@ -2612,7 +2612,7 @@ private slots:
         profile.host = "127.0.0.1";
         profile.port = port;
         profile.user = "cassandra";
-        profile.password = qEnvironmentVariable("NAVIDOG_TEST_CQL_ACCOUNTS_PASSWORD");
+        profile.password = qEnvironmentVariable("QUESAIL_TEST_CQL_ACCOUNTS_PASSWORD");
         profile.tls = false;
         const auto db = connectDatabase(profile);
         const auto token = cancellation();
@@ -2621,7 +2621,7 @@ private slots:
         const auto keyspace = quoteIdentifier(name, profile.driver);
         const auto other = "ndg_other" + suffix;
         const auto readerRole = "ndg_export_role" + suffix;
-        const auto readerSecret = "NavidogExport" + QUuid::createUuid().toString(QUuid::Id128);
+        const auto readerSecret = "QuesailExport" + QUuid::createUuid().toString(QUuid::Id128);
         const auto relation = keyspace + ".records";
         const auto view = keyspace + ".by_label";
         const auto run = [&](const QString& sql) {
@@ -2691,9 +2691,9 @@ private slots:
     }
 
     void ownedCqlTableCsvTools() {
-        const auto kind = qEnvironmentVariable("NAVIDOG_TEST_CQL_ACCOUNTS_KIND");
-        const auto port = qEnvironmentVariableIntValue("NAVIDOG_TEST_CQL_ACCOUNTS_PORT");
-        if (qEnvironmentVariableIntValue("NAVIDOG_TEST_CQL_ACCOUNTS_OWNED") != 1 || !port ||
+        const auto kind = qEnvironmentVariable("QUESAIL_TEST_CQL_ACCOUNTS_KIND");
+        const auto port = qEnvironmentVariableIntValue("QUESAIL_TEST_CQL_ACCOUNTS_PORT");
+        if (qEnvironmentVariableIntValue("QUESAIL_TEST_CQL_ACCOUNTS_OWNED") != 1 || !port ||
             (kind != "cassandra" && kind != "scylla"))
             QSKIP("需要独立 Cassandra 或 ScyllaDB CSV 测试实例");
         ConnectionProfile profile;
@@ -2701,7 +2701,7 @@ private slots:
         profile.host = "127.0.0.1";
         profile.port = port;
         profile.user = "cassandra";
-        profile.password = qEnvironmentVariable("NAVIDOG_TEST_CQL_ACCOUNTS_PASSWORD");
+        profile.password = qEnvironmentVariable("QUESAIL_TEST_CQL_ACCOUNTS_PASSWORD");
         profile.tls = false;
         auto db = connectDatabase(profile);
         const auto token = cancellation();
@@ -2782,9 +2782,9 @@ private slots:
     }
 
     void ownedCqlTableDesign() {
-        const auto kind = qEnvironmentVariable("NAVIDOG_TEST_CQL_ACCOUNTS_KIND");
-        const auto port = qEnvironmentVariableIntValue("NAVIDOG_TEST_CQL_ACCOUNTS_PORT");
-        if (qEnvironmentVariableIntValue("NAVIDOG_TEST_CQL_ACCOUNTS_OWNED") != 1 ||
+        const auto kind = qEnvironmentVariable("QUESAIL_TEST_CQL_ACCOUNTS_KIND");
+        const auto port = qEnvironmentVariableIntValue("QUESAIL_TEST_CQL_ACCOUNTS_PORT");
+        if (qEnvironmentVariableIntValue("QUESAIL_TEST_CQL_ACCOUNTS_OWNED") != 1 ||
             port <= 0 || (kind != "cassandra" && kind != "scylla"))
             QSKIP("需要独立 Cassandra 或 ScyllaDB 测试实例");
         ConnectionProfile profile;
@@ -2792,7 +2792,7 @@ private slots:
         profile.host = "127.0.0.1";
         profile.port = port;
         profile.user = "cassandra";
-        profile.password = qEnvironmentVariable("NAVIDOG_TEST_CQL_ACCOUNTS_PASSWORD");
+        profile.password = qEnvironmentVariable("QUESAIL_TEST_CQL_ACCOUNTS_PASSWORD");
         profile.tls = false;
         const auto db = connectDatabase(profile);
         const auto cancel = cancellation();
@@ -2878,9 +2878,9 @@ private slots:
     }
 
     void ownedCqlRelationDetails() {
-        const auto kind = qEnvironmentVariable("NAVIDOG_TEST_CQL_ACCOUNTS_KIND");
-        const auto port = qEnvironmentVariableIntValue("NAVIDOG_TEST_CQL_ACCOUNTS_PORT");
-        if (qEnvironmentVariableIntValue("NAVIDOG_TEST_CQL_ACCOUNTS_OWNED") != 1 ||
+        const auto kind = qEnvironmentVariable("QUESAIL_TEST_CQL_ACCOUNTS_KIND");
+        const auto port = qEnvironmentVariableIntValue("QUESAIL_TEST_CQL_ACCOUNTS_PORT");
+        if (qEnvironmentVariableIntValue("QUESAIL_TEST_CQL_ACCOUNTS_OWNED") != 1 ||
             port <= 0 || (kind != "cassandra" && kind != "scylla"))
             QSKIP("需要独立、启用物化视图的 Cassandra 或 ScyllaDB 测试实例");
         ConnectionProfile profile;
@@ -2888,7 +2888,7 @@ private slots:
         profile.host = "127.0.0.1";
         profile.port = port;
         profile.user = "cassandra";
-        profile.password = qEnvironmentVariable("NAVIDOG_TEST_CQL_ACCOUNTS_PASSWORD");
+        profile.password = qEnvironmentVariable("QUESAIL_TEST_CQL_ACCOUNTS_PASSWORD");
         profile.tls = false;
         const auto db = connectDatabase(profile);
         const auto cancel = cancellation();
@@ -3023,9 +3023,9 @@ private slots:
     void ownedCqlRoleLifecycle() {
         using Action = AccountAction;
         using Scope = AccountScope;
-        const auto kind = qEnvironmentVariable("NAVIDOG_TEST_CQL_ACCOUNTS_KIND");
-        const auto port = qEnvironmentVariableIntValue("NAVIDOG_TEST_CQL_ACCOUNTS_PORT");
-        if (qEnvironmentVariableIntValue("NAVIDOG_TEST_CQL_ACCOUNTS_OWNED") != 1 ||
+        const auto kind = qEnvironmentVariable("QUESAIL_TEST_CQL_ACCOUNTS_KIND");
+        const auto port = qEnvironmentVariableIntValue("QUESAIL_TEST_CQL_ACCOUNTS_PORT");
+        if (qEnvironmentVariableIntValue("QUESAIL_TEST_CQL_ACCOUNTS_OWNED") != 1 ||
             port <= 0 || (kind != "cassandra" && kind != "scylla"))
             QSKIP("需要单独创建且启用账号认证的 Cassandra 或 ScyllaDB 实例");
         ConnectionProfile profile;
@@ -3034,7 +3034,7 @@ private slots:
         profile.host = "127.0.0.1";
         profile.port = port;
         profile.user = "cassandra";
-        profile.password = qEnvironmentVariable("NAVIDOG_TEST_CQL_ACCOUNTS_PASSWORD");
+        profile.password = qEnvironmentVariable("QUESAIL_TEST_CQL_ACCOUNTS_PASSWORD");
         profile.tls = false;
         auto db = connectDatabase(profile);
         const auto token = cancellation();
@@ -3139,17 +3139,17 @@ private slots:
     }
 
     void ownedClickHouseViewRenameAndTableProperties() {
-        const auto port = qEnvironmentVariableIntValue("NAVIDOG_TEST_ANALYTICAL_DATA_PORT");
-        if (qEnvironmentVariableIntValue("NAVIDOG_TEST_ANALYTICAL_DATA_OWNED") != 1 || port <= 0 ||
-            qEnvironmentVariable("NAVIDOG_TEST_ANALYTICAL_DATA_KIND") != "clickhouse")
+        const auto port = qEnvironmentVariableIntValue("QUESAIL_TEST_ANALYTICAL_DATA_PORT");
+        if (qEnvironmentVariableIntValue("QUESAIL_TEST_ANALYTICAL_DATA_OWNED") != 1 || port <= 0 ||
+            qEnvironmentVariable("QUESAIL_TEST_ANALYTICAL_DATA_KIND") != "clickhouse")
             QSKIP("需要专用 ClickHouse 测试实例");
         ConnectionProfile profile;
         profile.driver = DatabaseKind::ClickHouse;
         profile.host = "127.0.0.1";
         profile.port = port;
-        profile.database = "navidog_owned";
-        profile.user = "navidog";
-        profile.password = qEnvironmentVariable("NAVIDOG_TEST_ANALYTICAL_DATA_PASSWORD");
+        profile.database = "quesail_owned";
+        profile.user = "quesail";
+        profile.password = qEnvironmentVariable("QUESAIL_TEST_ANALYTICAL_DATA_PASSWORD");
         profile.tls = false;
         auto db = connectDatabase(profile);
         const auto token = cancellation();
@@ -3234,17 +3234,17 @@ private slots:
     }
 
     void ownedClickHouseDatabaseStructureExport() {
-        const auto port = qEnvironmentVariableIntValue("NAVIDOG_TEST_ANALYTICAL_DATA_PORT");
-        if (qEnvironmentVariableIntValue("NAVIDOG_TEST_ANALYTICAL_DATA_OWNED") != 1 || port <= 0 ||
-            qEnvironmentVariable("NAVIDOG_TEST_ANALYTICAL_DATA_KIND") != "clickhouse")
+        const auto port = qEnvironmentVariableIntValue("QUESAIL_TEST_ANALYTICAL_DATA_PORT");
+        if (qEnvironmentVariableIntValue("QUESAIL_TEST_ANALYTICAL_DATA_OWNED") != 1 || port <= 0 ||
+            qEnvironmentVariable("QUESAIL_TEST_ANALYTICAL_DATA_KIND") != "clickhouse")
             QSKIP("需要专用 ClickHouse 测试实例");
         ConnectionProfile profile;
         profile.driver = DatabaseKind::ClickHouse;
         profile.host = "127.0.0.1";
         profile.port = port;
-        profile.database = "navidog_owned";
-        profile.user = "navidog";
-        profile.password = qEnvironmentVariable("NAVIDOG_TEST_ANALYTICAL_DATA_PASSWORD");
+        profile.database = "quesail_owned";
+        profile.user = "quesail";
+        profile.password = qEnvironmentVariable("QUESAIL_TEST_ANALYTICAL_DATA_PASSWORD");
         profile.tls = false;
         auto db = connectDatabase(profile);
         const auto token = cancellation();
@@ -3363,17 +3363,17 @@ private slots:
 
     void ownedClickHouseMaterializedViews() {
         using Change = CatalogObjectChange;
-        const auto port = qEnvironmentVariableIntValue("NAVIDOG_TEST_ANALYTICAL_DATA_PORT");
-        if (qEnvironmentVariableIntValue("NAVIDOG_TEST_ANALYTICAL_DATA_OWNED") != 1 || port <= 0 ||
-            qEnvironmentVariable("NAVIDOG_TEST_ANALYTICAL_DATA_KIND") != "clickhouse")
+        const auto port = qEnvironmentVariableIntValue("QUESAIL_TEST_ANALYTICAL_DATA_PORT");
+        if (qEnvironmentVariableIntValue("QUESAIL_TEST_ANALYTICAL_DATA_OWNED") != 1 || port <= 0 ||
+            qEnvironmentVariable("QUESAIL_TEST_ANALYTICAL_DATA_KIND") != "clickhouse")
             QSKIP("需要专用 ClickHouse 测试实例");
         ConnectionProfile profile;
         profile.driver = DatabaseKind::ClickHouse;
         profile.host = "127.0.0.1";
         profile.port = port;
-        profile.database = "navidog_owned";
-        profile.user = "navidog";
-        profile.password = qEnvironmentVariable("NAVIDOG_TEST_ANALYTICAL_DATA_PASSWORD");
+        profile.database = "quesail_owned";
+        profile.user = "quesail";
+        profile.password = qEnvironmentVariable("QUESAIL_TEST_ANALYTICAL_DATA_PASSWORD");
         profile.tls = false;
         profile.advanced.readTimeout = 10;
         auto db = connectDatabase(profile);
@@ -3492,9 +3492,9 @@ private slots:
     }
 
     void ownedAnalyticalDataBrowsing() {
-        const auto kind = qEnvironmentVariable("NAVIDOG_TEST_ANALYTICAL_DATA_KIND");
-        const auto port = qEnvironmentVariableIntValue("NAVIDOG_TEST_ANALYTICAL_DATA_PORT");
-        if (qEnvironmentVariableIntValue("NAVIDOG_TEST_ANALYTICAL_DATA_OWNED") != 1 ||
+        const auto kind = qEnvironmentVariable("QUESAIL_TEST_ANALYTICAL_DATA_KIND");
+        const auto port = qEnvironmentVariableIntValue("QUESAIL_TEST_ANALYTICAL_DATA_PORT");
+        if (qEnvironmentVariableIntValue("QUESAIL_TEST_ANALYTICAL_DATA_OWNED") != 1 ||
             port <= 0 || (kind != "clickhouse" && kind != "trino"))
             QSKIP("需要单独创建的 ClickHouse 或 Trino 实例");
         const bool clickhouse = kind == "clickhouse";
@@ -3502,10 +3502,10 @@ private slots:
         p.driver = clickhouse ? DatabaseKind::ClickHouse : DatabaseKind::Trino;
         p.host = "127.0.0.1";
         p.port = port;
-        p.database = clickhouse ? "navidog_owned" : "memory";
-        p.user = "navidog";
-        p.password = qEnvironmentVariable("NAVIDOG_TEST_ANALYTICAL_DATA_PASSWORD");
-        p.jdbcDriverJar = qEnvironmentVariable("NAVIDOG_TEST_ANALYTICAL_DATA_JAR");
+        p.database = clickhouse ? "quesail_owned" : "memory";
+        p.user = "quesail";
+        p.password = qEnvironmentVariable("QUESAIL_TEST_ANALYTICAL_DATA_PASSWORD");
+        p.jdbcDriverJar = qEnvironmentVariable("QUESAIL_TEST_ANALYTICAL_DATA_JAR");
         p.tls = false;
         p.advanced.readTimeout = 20;
         auto db = connectDatabase(p);
@@ -3571,9 +3571,9 @@ private slots:
 
     void ownedMaterializedViewSettings() {
         using Change = CatalogObjectChange;
-        const auto kind = qEnvironmentVariable("NAVIDOG_TEST_TABLESPACE_KIND");
-        const auto port = qEnvironmentVariableIntValue("NAVIDOG_TEST_TABLESPACE_PORT");
-        if (qEnvironmentVariableIntValue("NAVIDOG_TEST_TABLESPACE_OWNED") != 1 ||
+        const auto kind = qEnvironmentVariable("QUESAIL_TEST_TABLESPACE_KIND");
+        const auto port = qEnvironmentVariableIntValue("QUESAIL_TEST_TABLESPACE_PORT");
+        if (qEnvironmentVariableIntValue("QUESAIL_TEST_TABLESPACE_OWNED") != 1 ||
             port <= 0 || (kind != "postgres" && kind != "oracle"))
             QSKIP("需要单独创建的 PostgreSQL 或 Oracle 实例");
         const bool oracle = kind == "oracle";
@@ -3581,15 +3581,15 @@ private slots:
         admin.driver = oracle ? DatabaseKind::Oracle : DatabaseKind::PostgreSQL;
         admin.host = "127.0.0.1";
         admin.port = port;
-        admin.user = qEnvironmentVariable("NAVIDOG_TEST_TABLESPACE_USER");
-        admin.password = qEnvironmentVariable("NAVIDOG_TEST_TABLESPACE_PASSWORD");
-        admin.database = qEnvironmentVariable("NAVIDOG_TEST_TABLESPACE_DATABASE");
+        admin.user = qEnvironmentVariable("QUESAIL_TEST_TABLESPACE_USER");
+        admin.password = qEnvironmentVariable("QUESAIL_TEST_TABLESPACE_PASSWORD");
+        admin.database = qEnvironmentVariable("QUESAIL_TEST_TABLESPACE_DATABASE");
         admin.tls = false;
         auto instance = connectDatabase(admin);
         const auto token = cancellation();
         const auto suffix = QUuid::createUuid().toString(QUuid::Id128).left(10);
         const auto role = "NDG_MV_" + suffix.toUpper();
-        const auto serverPath = qEnvironmentVariable("NAVIDOG_TEST_TABLESPACE_PATH");
+        const auto serverPath = qEnvironmentVariable("QUESAIL_TEST_TABLESPACE_PATH");
         const auto space = "ndg_mat_" + suffix;
         const auto adminRun = [&](const QString& sql) { return instance->execute(sql, {}, token); };
 
@@ -3680,18 +3680,18 @@ private slots:
 
     void ownedOpenGaussMaterializedViews() {
         using Change = CatalogObjectChange;
-        const auto port = qEnvironmentVariableIntValue("NAVIDOG_TEST_JDBC_GRID_PORT");
-        const auto jar = qEnvironmentVariable("NAVIDOG_TEST_JDBC_GRID_JAR");
-        if (qEnvironmentVariableIntValue("NAVIDOG_TEST_JDBC_GRID_OWNED") != 1 || !port || jar.isEmpty() ||
-            qEnvironmentVariable("NAVIDOG_TEST_JDBC_GRID_KIND") != "opengauss")
+        const auto port = qEnvironmentVariableIntValue("QUESAIL_TEST_JDBC_GRID_PORT");
+        const auto jar = qEnvironmentVariable("QUESAIL_TEST_JDBC_GRID_JAR");
+        if (qEnvironmentVariableIntValue("QUESAIL_TEST_JDBC_GRID_OWNED") != 1 || !port || jar.isEmpty() ||
+            qEnvironmentVariable("QUESAIL_TEST_JDBC_GRID_KIND") != "opengauss")
             QSKIP("需要专用 openGauss 测试实例及官方 JDBC 驱动");
         ConnectionProfile p;
         p.driver = DatabaseKind::OpenGauss;
         p.host = "127.0.0.1";
         p.port = port;
-        p.database = qEnvironmentVariable("NAVIDOG_TEST_JDBC_GRID_DATABASE");
-        p.user = qEnvironmentVariable("NAVIDOG_TEST_JDBC_GRID_USER");
-        p.password = qEnvironmentVariable("NAVIDOG_TEST_JDBC_GRID_PASSWORD");
+        p.database = qEnvironmentVariable("QUESAIL_TEST_JDBC_GRID_DATABASE");
+        p.user = qEnvironmentVariable("QUESAIL_TEST_JDBC_GRID_USER");
+        p.password = qEnvironmentVariable("QUESAIL_TEST_JDBC_GRID_PASSWORD");
         p.jdbcDriverJar = jar;
         p.tls = false;
         auto db = connectDatabase(p);
@@ -3786,18 +3786,18 @@ private slots:
 
     void ownedOpenGaussTablespaces() {
         using Action = TablespaceAction;
-        const auto port = qEnvironmentVariableIntValue("NAVIDOG_TEST_JDBC_GRID_PORT");
-        const auto jar = qEnvironmentVariable("NAVIDOG_TEST_JDBC_GRID_JAR");
-        if (qEnvironmentVariableIntValue("NAVIDOG_TEST_JDBC_GRID_OWNED") != 1 || !port || jar.isEmpty() ||
-            qEnvironmentVariable("NAVIDOG_TEST_JDBC_GRID_KIND") != "opengauss")
+        const auto port = qEnvironmentVariableIntValue("QUESAIL_TEST_JDBC_GRID_PORT");
+        const auto jar = qEnvironmentVariable("QUESAIL_TEST_JDBC_GRID_JAR");
+        if (qEnvironmentVariableIntValue("QUESAIL_TEST_JDBC_GRID_OWNED") != 1 || !port || jar.isEmpty() ||
+            qEnvironmentVariable("QUESAIL_TEST_JDBC_GRID_KIND") != "opengauss")
             QSKIP("需要单独创建的 openGauss 实例及官方 JDBC 驱动");
         ConnectionProfile p;
         p.driver = DatabaseKind::OpenGauss;
         p.host = "127.0.0.1";
         p.port = port;
-        p.database = qEnvironmentVariable("NAVIDOG_TEST_JDBC_GRID_DATABASE");
-        p.user = qEnvironmentVariable("NAVIDOG_TEST_JDBC_GRID_USER");
-        p.password = qEnvironmentVariable("NAVIDOG_TEST_JDBC_GRID_PASSWORD");
+        p.database = qEnvironmentVariable("QUESAIL_TEST_JDBC_GRID_DATABASE");
+        p.user = qEnvironmentVariable("QUESAIL_TEST_JDBC_GRID_USER");
+        p.password = qEnvironmentVariable("QUESAIL_TEST_JDBC_GRID_PASSWORD");
         p.jdbcDriverJar = jar;
         p.tls = false;
         auto db = connectDatabase(p);
@@ -3831,7 +3831,7 @@ private slots:
         TablespaceRequest request;
         request.action = Action::Create;
         request.name = name;
-        request.location = "navidog_owned/" + name;
+        request.location = "quesail_owned/" + name;
         request.relative = true;
         const auto created = applyTablespace(p, folder, request, token);
         QVERIFY2(created.applied, qPrintable(created.error));
@@ -3899,19 +3899,19 @@ private slots:
     }
 
     void ownedDb2SchemaExport() {
-        const auto port = qEnvironmentVariableIntValue("NAVIDOG_TEST_JDBC_GRID_PORT");
-        const auto jar = qEnvironmentVariable("NAVIDOG_TEST_JDBC_GRID_JAR");
-        const auto destinationDatabase = qEnvironmentVariable("NAVIDOG_TEST_DB2_SCHEMA_EXPORT_TARGET");
-        if (qEnvironmentVariableIntValue("NAVIDOG_TEST_JDBC_GRID_OWNED") != 1 || !port || jar.isEmpty() ||
-            qEnvironmentVariable("NAVIDOG_TEST_JDBC_GRID_KIND") != "db2" || destinationDatabase.isEmpty())
+        const auto port = qEnvironmentVariableIntValue("QUESAIL_TEST_JDBC_GRID_PORT");
+        const auto jar = qEnvironmentVariable("QUESAIL_TEST_JDBC_GRID_JAR");
+        const auto destinationDatabase = qEnvironmentVariable("QUESAIL_TEST_DB2_SCHEMA_EXPORT_TARGET");
+        if (qEnvironmentVariableIntValue("QUESAIL_TEST_JDBC_GRID_OWNED") != 1 || !port || jar.isEmpty() ||
+            qEnvironmentVariable("QUESAIL_TEST_JDBC_GRID_KIND") != "db2" || destinationDatabase.isEmpty())
             QSKIP("需要专用 Db2 LUW 源数据库和空的恢复数据库");
         ConnectionProfile profile;
         profile.driver = DatabaseKind::Db2;
         profile.host = "127.0.0.1";
         profile.port = port;
-        profile.database = qEnvironmentVariable("NAVIDOG_TEST_JDBC_GRID_DATABASE");
-        profile.user = qEnvironmentVariable("NAVIDOG_TEST_JDBC_GRID_USER");
-        profile.password = qEnvironmentVariable("NAVIDOG_TEST_JDBC_GRID_PASSWORD");
+        profile.database = qEnvironmentVariable("QUESAIL_TEST_JDBC_GRID_DATABASE");
+        profile.user = qEnvironmentVariable("QUESAIL_TEST_JDBC_GRID_USER");
+        profile.password = qEnvironmentVariable("QUESAIL_TEST_JDBC_GRID_PASSWORD");
         profile.jdbcDriverJar = jar;
         profile.tls = false;
         QVERIFY(profile.database.compare(destinationDatabase, Qt::CaseInsensitive) != 0);
@@ -4020,18 +4020,18 @@ private slots:
     }
 
     void ownedDb2TableAndIndexRename() {
-        const auto port = qEnvironmentVariableIntValue("NAVIDOG_TEST_JDBC_GRID_PORT");
-        const auto jar = qEnvironmentVariable("NAVIDOG_TEST_JDBC_GRID_JAR");
-        if (qEnvironmentVariableIntValue("NAVIDOG_TEST_JDBC_GRID_OWNED") != 1 || !port || jar.isEmpty() ||
-            qEnvironmentVariable("NAVIDOG_TEST_JDBC_GRID_KIND") != "db2")
+        const auto port = qEnvironmentVariableIntValue("QUESAIL_TEST_JDBC_GRID_PORT");
+        const auto jar = qEnvironmentVariable("QUESAIL_TEST_JDBC_GRID_JAR");
+        if (qEnvironmentVariableIntValue("QUESAIL_TEST_JDBC_GRID_OWNED") != 1 || !port || jar.isEmpty() ||
+            qEnvironmentVariable("QUESAIL_TEST_JDBC_GRID_KIND") != "db2")
             QSKIP("需要专用 Db2 LUW 测试实例及官方 JDBC 驱动");
         ConnectionProfile profile;
         profile.driver = DatabaseKind::Db2;
         profile.host = "127.0.0.1";
         profile.port = port;
-        profile.database = qEnvironmentVariable("NAVIDOG_TEST_JDBC_GRID_DATABASE");
-        profile.user = qEnvironmentVariable("NAVIDOG_TEST_JDBC_GRID_USER");
-        profile.password = qEnvironmentVariable("NAVIDOG_TEST_JDBC_GRID_PASSWORD");
+        profile.database = qEnvironmentVariable("QUESAIL_TEST_JDBC_GRID_DATABASE");
+        profile.user = qEnvironmentVariable("QUESAIL_TEST_JDBC_GRID_USER");
+        profile.password = qEnvironmentVariable("QUESAIL_TEST_JDBC_GRID_PASSWORD");
         profile.jdbcDriverJar = jar;
         profile.tls = false;
         const auto db = connectDatabase(profile);
@@ -4093,18 +4093,18 @@ private slots:
     }
 
     void ownedDb2MaterializedQueryTables() {
-        const auto port = qEnvironmentVariableIntValue("NAVIDOG_TEST_JDBC_GRID_PORT");
-        const auto jar = qEnvironmentVariable("NAVIDOG_TEST_JDBC_GRID_JAR");
-        if (qEnvironmentVariableIntValue("NAVIDOG_TEST_JDBC_GRID_OWNED") != 1 || !port || jar.isEmpty() ||
-            qEnvironmentVariable("NAVIDOG_TEST_JDBC_GRID_KIND") != "db2")
+        const auto port = qEnvironmentVariableIntValue("QUESAIL_TEST_JDBC_GRID_PORT");
+        const auto jar = qEnvironmentVariable("QUESAIL_TEST_JDBC_GRID_JAR");
+        if (qEnvironmentVariableIntValue("QUESAIL_TEST_JDBC_GRID_OWNED") != 1 || !port || jar.isEmpty() ||
+            qEnvironmentVariable("QUESAIL_TEST_JDBC_GRID_KIND") != "db2")
             QSKIP("需要专用 Db2 LUW 测试实例及官方 JDBC 驱动");
         ConnectionProfile profile;
         profile.driver = DatabaseKind::Db2;
         profile.host = "127.0.0.1";
         profile.port = port;
-        profile.database = qEnvironmentVariable("NAVIDOG_TEST_JDBC_GRID_DATABASE");
-        profile.user = qEnvironmentVariable("NAVIDOG_TEST_JDBC_GRID_USER");
-        profile.password = qEnvironmentVariable("NAVIDOG_TEST_JDBC_GRID_PASSWORD");
+        profile.database = qEnvironmentVariable("QUESAIL_TEST_JDBC_GRID_DATABASE");
+        profile.user = qEnvironmentVariable("QUESAIL_TEST_JDBC_GRID_USER");
+        profile.password = qEnvironmentVariable("QUESAIL_TEST_JDBC_GRID_PASSWORD");
         profile.jdbcDriverJar = jar;
         profile.tls = false;
         const auto db = connectDatabase(profile);
@@ -4217,17 +4217,17 @@ private slots:
     }
 
     void ownedDb2SchemaCascade() {
-        if (qEnvironmentVariableIntValue("NAVIDOG_TEST_JDBC_GRID_OWNED") != 1 ||
-            qEnvironmentVariable("NAVIDOG_TEST_JDBC_GRID_KIND") != "db2")
+        if (qEnvironmentVariableIntValue("QUESAIL_TEST_JDBC_GRID_OWNED") != 1 ||
+            qEnvironmentVariable("QUESAIL_TEST_JDBC_GRID_KIND") != "db2")
             QSKIP("需要专用 Db2 LUW 测试实例及官方 JDBC 驱动");
         ConnectionProfile profile;
         profile.driver = DatabaseKind::Db2;
         profile.host = "127.0.0.1";
-        profile.port = qEnvironmentVariableIntValue("NAVIDOG_TEST_JDBC_GRID_PORT");
-        profile.database = qEnvironmentVariable("NAVIDOG_TEST_JDBC_GRID_DATABASE");
-        profile.user = qEnvironmentVariable("NAVIDOG_TEST_JDBC_GRID_USER");
-        profile.password = qEnvironmentVariable("NAVIDOG_TEST_JDBC_GRID_PASSWORD");
-        profile.jdbcDriverJar = qEnvironmentVariable("NAVIDOG_TEST_JDBC_GRID_JAR");
+        profile.port = qEnvironmentVariableIntValue("QUESAIL_TEST_JDBC_GRID_PORT");
+        profile.database = qEnvironmentVariable("QUESAIL_TEST_JDBC_GRID_DATABASE");
+        profile.user = qEnvironmentVariable("QUESAIL_TEST_JDBC_GRID_USER");
+        profile.password = qEnvironmentVariable("QUESAIL_TEST_JDBC_GRID_PASSWORD");
+        profile.jdbcDriverJar = qEnvironmentVariable("QUESAIL_TEST_JDBC_GRID_JAR");
         profile.tls = false;
         auto db = connectDatabase(profile);
         const auto cancel = cancellation();
@@ -4312,7 +4312,7 @@ private slots:
         QCOMPARE(scopeExists(locked),1);
         QCOMPARE(run("SELECT ID FROM " + locked + ".A_MARKER").rows.value(0).value(0).toInt(),7);
         QCOMPARE(run("SELECT COUNT(*) FROM " + locked + ".Z_LOCKED").rows.value(0).value(0).toInt(),0);
-        QCOMPARE(run("SELECT COUNT(*) FROM SYSCAT.TABLES WHERE TABNAME LIKE 'NAVIDOG_DROP_%'")
+        QCOMPARE(run("SELECT COUNT(*) FROM SYSCAT.TABLES WHERE TABNAME LIKE 'QUESAIL_DROP_%'")
                      .rows.value(0).value(0).toInt(),0);
 
         const auto mixed = "Ndg Case " + suffix;
@@ -4336,18 +4336,18 @@ private slots:
     }
 
     void ownedDb2TableMove() {
-        const auto port = qEnvironmentVariableIntValue("NAVIDOG_TEST_JDBC_GRID_PORT");
-        const auto jar = qEnvironmentVariable("NAVIDOG_TEST_JDBC_GRID_JAR");
-        if (qEnvironmentVariableIntValue("NAVIDOG_TEST_JDBC_GRID_OWNED") != 1 || !port || jar.isEmpty() ||
-            qEnvironmentVariable("NAVIDOG_TEST_JDBC_GRID_KIND") != "db2")
+        const auto port = qEnvironmentVariableIntValue("QUESAIL_TEST_JDBC_GRID_PORT");
+        const auto jar = qEnvironmentVariable("QUESAIL_TEST_JDBC_GRID_JAR");
+        if (qEnvironmentVariableIntValue("QUESAIL_TEST_JDBC_GRID_OWNED") != 1 || !port || jar.isEmpty() ||
+            qEnvironmentVariable("QUESAIL_TEST_JDBC_GRID_KIND") != "db2")
             QSKIP("需要专用 Db2 LUW 测试实例及官方 JDBC 驱动");
         ConnectionProfile profile;
         profile.driver = DatabaseKind::Db2;
         profile.host = "127.0.0.1";
         profile.port = port;
-        profile.database = qEnvironmentVariable("NAVIDOG_TEST_JDBC_GRID_DATABASE");
-        profile.user = qEnvironmentVariable("NAVIDOG_TEST_JDBC_GRID_USER");
-        profile.password = qEnvironmentVariable("NAVIDOG_TEST_JDBC_GRID_PASSWORD");
+        profile.database = qEnvironmentVariable("QUESAIL_TEST_JDBC_GRID_DATABASE");
+        profile.user = qEnvironmentVariable("QUESAIL_TEST_JDBC_GRID_USER");
+        profile.password = qEnvironmentVariable("QUESAIL_TEST_JDBC_GRID_PASSWORD");
         profile.jdbcDriverJar = jar;
         profile.tls = false;
         auto db = connectDatabase(profile);
@@ -4394,7 +4394,7 @@ private slots:
                 if (entry.object == name) return entry;
             return CatalogNode{};
         };
-        const navidog::Db2TableMoveRequest request{before.placement, find(dataSpace), find(indexSpace), find(lobSpace), true};
+        const quesail::Db2TableMoveRequest request{before.placement, find(dataSpace), find(indexSpace), find(lobSpace), true};
         QVERIFY2(db2TableMoveSql(profile, node, request).contains("'KEEP', 'MOVE'"), "Expected a native move preview");
         auto stale = request;
         stale.data.key += "-stale";
@@ -4459,18 +4459,18 @@ private slots:
 
     void ownedDb2Tablespaces() {
         using Action = TablespaceAction;
-        const auto port = qEnvironmentVariableIntValue("NAVIDOG_TEST_JDBC_GRID_PORT");
-        const auto jar = qEnvironmentVariable("NAVIDOG_TEST_JDBC_GRID_JAR");
-        if (qEnvironmentVariableIntValue("NAVIDOG_TEST_JDBC_GRID_OWNED") != 1 || !port || jar.isEmpty() ||
-            qEnvironmentVariable("NAVIDOG_TEST_JDBC_GRID_KIND") != "db2")
+        const auto port = qEnvironmentVariableIntValue("QUESAIL_TEST_JDBC_GRID_PORT");
+        const auto jar = qEnvironmentVariable("QUESAIL_TEST_JDBC_GRID_JAR");
+        if (qEnvironmentVariableIntValue("QUESAIL_TEST_JDBC_GRID_OWNED") != 1 || !port || jar.isEmpty() ||
+            qEnvironmentVariable("QUESAIL_TEST_JDBC_GRID_KIND") != "db2")
             QSKIP("需要专用 Db2 LUW 测试实例及官方 JDBC 驱动");
         ConnectionProfile p;
         p.driver = DatabaseKind::Db2;
         p.host = "127.0.0.1";
         p.port = port;
-        p.database = qEnvironmentVariable("NAVIDOG_TEST_JDBC_GRID_DATABASE");
-        p.user = qEnvironmentVariable("NAVIDOG_TEST_JDBC_GRID_USER");
-        p.password = qEnvironmentVariable("NAVIDOG_TEST_JDBC_GRID_PASSWORD");
+        p.database = qEnvironmentVariable("QUESAIL_TEST_JDBC_GRID_DATABASE");
+        p.user = qEnvironmentVariable("QUESAIL_TEST_JDBC_GRID_USER");
+        p.password = qEnvironmentVariable("QUESAIL_TEST_JDBC_GRID_PASSWORD");
         p.jdbcDriverJar = jar;
         p.tls = false;
         auto db = connectDatabase(p);
@@ -4602,18 +4602,18 @@ private:
 private slots:
     void ownedDamengTablespaces() {
         using Action = TablespaceAction;
-        const auto port = qEnvironmentVariableIntValue("NAVIDOG_TEST_JDBC_GRID_PORT");
-        const auto jar = qEnvironmentVariable("NAVIDOG_TEST_JDBC_GRID_JAR");
-        if (qEnvironmentVariableIntValue("NAVIDOG_TEST_JDBC_GRID_OWNED") != 1 || !port || jar.isEmpty() ||
-            qEnvironmentVariable("NAVIDOG_TEST_JDBC_GRID_KIND") != "dameng")
+        const auto port = qEnvironmentVariableIntValue("QUESAIL_TEST_JDBC_GRID_PORT");
+        const auto jar = qEnvironmentVariable("QUESAIL_TEST_JDBC_GRID_JAR");
+        if (qEnvironmentVariableIntValue("QUESAIL_TEST_JDBC_GRID_OWNED") != 1 || !port || jar.isEmpty() ||
+            qEnvironmentVariable("QUESAIL_TEST_JDBC_GRID_KIND") != "dameng")
             QSKIP("需要单独创建的达梦实例及官方 JDBC 驱动");
         ConnectionProfile profile;
         profile.driver = DatabaseKind::Dameng;
         profile.host = "127.0.0.1";
         profile.port = port;
-        profile.database = qEnvironmentVariable("NAVIDOG_TEST_JDBC_GRID_DATABASE");
-        profile.user = qEnvironmentVariable("NAVIDOG_TEST_JDBC_GRID_USER");
-        profile.password = qEnvironmentVariable("NAVIDOG_TEST_JDBC_GRID_PASSWORD");
+        profile.database = qEnvironmentVariable("QUESAIL_TEST_JDBC_GRID_DATABASE");
+        profile.user = qEnvironmentVariable("QUESAIL_TEST_JDBC_GRID_USER");
+        profile.password = qEnvironmentVariable("QUESAIL_TEST_JDBC_GRID_PASSWORD");
         profile.jdbcDriverJar = jar;
         profile.tls = false;
         const auto db = connectDatabase(profile);
@@ -4714,20 +4714,20 @@ private slots:
 
     void ownedServerTablespaces() {
         using Action = TablespaceAction;
-        const auto kind = qEnvironmentVariable("NAVIDOG_TEST_TABLESPACE_KIND");
-        const auto port = qEnvironmentVariableIntValue("NAVIDOG_TEST_TABLESPACE_PORT");
-        if (qEnvironmentVariableIntValue("NAVIDOG_TEST_TABLESPACE_OWNED") != 1 || kind.isEmpty() || port <= 0)
+        const auto kind = qEnvironmentVariable("QUESAIL_TEST_TABLESPACE_KIND");
+        const auto port = qEnvironmentVariableIntValue("QUESAIL_TEST_TABLESPACE_PORT");
+        if (qEnvironmentVariableIntValue("QUESAIL_TEST_TABLESPACE_OWNED") != 1 || kind.isEmpty() || port <= 0)
             QSKIP("需要单独创建、有表空间管理权限的测试服务");
-        const bool timescale = kind == "postgres" && qEnvironmentVariableIntValue("NAVIDOG_TEST_TABLESPACE_TIMESCALE") == 1;
+        const bool timescale = kind == "postgres" && qEnvironmentVariableIntValue("QUESAIL_TEST_TABLESPACE_TIMESCALE") == 1;
         ConnectionProfile profile;
         profile.driver = kind == "oracle" ? DatabaseKind::Oracle : kind == "mysql" ? DatabaseKind::MySQL
             : timescale ? DatabaseKind::TimescaleDb : DatabaseKind::PostgreSQL;
         profile.id = "owned-tablespace-test";
         profile.host = "127.0.0.1";
         profile.port = port;
-        profile.user = qEnvironmentVariable("NAVIDOG_TEST_TABLESPACE_USER");
-        profile.password = qEnvironmentVariable("NAVIDOG_TEST_TABLESPACE_PASSWORD");
-        profile.database = qEnvironmentVariable("NAVIDOG_TEST_TABLESPACE_DATABASE");
+        profile.user = qEnvironmentVariable("QUESAIL_TEST_TABLESPACE_USER");
+        profile.password = qEnvironmentVariable("QUESAIL_TEST_TABLESPACE_PASSWORD");
+        profile.database = qEnvironmentVariable("QUESAIL_TEST_TABLESPACE_DATABASE");
         profile.tls = kind == "mysql";
         profile.ssl.verification = SslVerification::Encryption;
         auto db = connectDatabase(profile);
@@ -4767,7 +4767,7 @@ private slots:
         });
         TablespaceRequest create;
         create.name = name;
-        create.location = qEnvironmentVariable("NAVIDOG_TEST_TABLESPACE_PATH");
+        create.location = qEnvironmentVariable("QUESAIL_TEST_TABLESPACE_PATH");
         create.sizeMiB = 16;
         if (kind == "mysql") create.location = name + ".ibd";
         if (kind == "oracle") create.location += "/" + name + ".dbf";
@@ -4805,7 +4805,7 @@ private slots:
         } else if (kind == "oracle") {
             TablespaceRequest file;
             file.action = Action::AddFile;
-            file.location = qEnvironmentVariable("NAVIDOG_TEST_TABLESPACE_PATH") + "/" + name + "_second.dbf";
+            file.location = qEnvironmentVariable("QUESAIL_TEST_TABLESPACE_PATH") + "/" + name + "_second.dbf";
             file.sizeMiB = 12;
             result = applyTablespace(profile, node, file, token);
             QVERIFY2(result.applied, qPrintable(result.error));
@@ -4816,7 +4816,7 @@ private slots:
             verifyTablespaceFileGrowth(*db, profile, node, file.location.section('/', -1), token);
             auto bigfile = create;
             bigfile.name += "_big";
-            bigfile.location = qEnvironmentVariable("NAVIDOG_TEST_TABLESPACE_PATH") + "/" + bigfile.name + ".dbf";
+            bigfile.location = qEnvironmentVariable("QUESAIL_TEST_TABLESPACE_PATH") + "/" + bigfile.name + ".dbf";
             bigfile.bigfile = true;
             result = applyTablespace(profile, folder, bigfile, token);
             QVERIFY2(result.applied, qPrintable(result.error));
@@ -4866,7 +4866,7 @@ private slots:
         }
         const auto used = db->execute("INSERT INTO " + table + " VALUES (1)", {}, token);
         QVERIFY2(used.error.isEmpty(), qPrintable(used.error));
-        if (kind == "mysql" && qEnvironmentVariableIntValue("NAVIDOG_TEST_TABLESPACE_KEYRING") == 1) {
+        if (kind == "mysql" && qEnvironmentVariableIntValue("QUESAIL_TEST_TABLESPACE_KEYRING") == 1) {
             const auto status = db->execute("SELECT STATUS_VALUE FROM performance_schema.keyring_component_status "
                 "WHERE STATUS_KEY='Component_status'", {}, token);
             QVERIFY2(status.error.isEmpty(), qPrintable(status.error));
@@ -5019,8 +5019,8 @@ private slots:
 
     void sqlServerOwnedOdbcSelections() {
         QFETCH(bool,driver17);
-        const auto port = qEnvironmentVariableIntValue("NAVIDOG_TEST_SQLSERVER_ODBC_PORT");
-        const auto password = qEnvironmentVariable("NAVIDOG_TEST_SQLSERVER_ODBC_PASSWORD");
+        const auto port = qEnvironmentVariableIntValue("QUESAIL_TEST_SQLSERVER_ODBC_PORT");
+        const auto password = qEnvironmentVariable("QUESAIL_TEST_SQLSERVER_ODBC_PASSWORD");
         if (!port || password.isEmpty() || !availableDrivers().contains(DatabaseKind::SQLServer))
             QSKIP("需要自建 SQL Server 服务和本机两个 Microsoft ODBC 驱动");
         ConnectionProfile p;
@@ -5059,9 +5059,9 @@ private slots:
     }
 
     void sqlServerOwnedSchemaExport() {
-        const auto port = qEnvironmentVariableIntValue("NAVIDOG_TEST_SQLSERVER_ODBC_PORT");
-        const auto password = qEnvironmentVariable("NAVIDOG_TEST_SQLSERVER_ODBC_PASSWORD");
-        if (qEnvironmentVariableIntValue("NAVIDOG_TEST_SQLSERVER_EDIT_OWNED") != 1 ||
+        const auto port = qEnvironmentVariableIntValue("QUESAIL_TEST_SQLSERVER_ODBC_PORT");
+        const auto password = qEnvironmentVariable("QUESAIL_TEST_SQLSERVER_ODBC_PASSWORD");
+        if (qEnvironmentVariableIntValue("QUESAIL_TEST_SQLSERVER_EDIT_OWNED") != 1 ||
             !port || password.isEmpty() || !availableDrivers().contains(DatabaseKind::SQLServer))
             QSKIP("需要专用 SQL Server 实例和 Microsoft ODBC 18");
         ConnectionProfile profile;
@@ -5174,9 +5174,9 @@ private slots:
     }
 
     void sqlServerOwnedIndexedViews() {
-        const auto port = qEnvironmentVariableIntValue("NAVIDOG_TEST_SQLSERVER_ODBC_PORT");
-        const auto password = qEnvironmentVariable("NAVIDOG_TEST_SQLSERVER_ODBC_PASSWORD");
-        if (qEnvironmentVariableIntValue("NAVIDOG_TEST_SQLSERVER_EDIT_OWNED") != 1 ||
+        const auto port = qEnvironmentVariableIntValue("QUESAIL_TEST_SQLSERVER_ODBC_PORT");
+        const auto password = qEnvironmentVariable("QUESAIL_TEST_SQLSERVER_ODBC_PASSWORD");
+        if (qEnvironmentVariableIntValue("QUESAIL_TEST_SQLSERVER_EDIT_OWNED") != 1 ||
             !port || password.isEmpty() || !availableDrivers().contains(DatabaseKind::SQLServer))
             QSKIP("需要专用 SQL Server 实例和 Microsoft ODBC 18");
         ConnectionProfile profile;
@@ -5276,9 +5276,9 @@ private slots:
     }
 
     void sqlServerOwnedViewRename() {
-        const auto port = qEnvironmentVariableIntValue("NAVIDOG_TEST_SQLSERVER_ODBC_PORT");
-        const auto password = qEnvironmentVariable("NAVIDOG_TEST_SQLSERVER_ODBC_PASSWORD");
-        if (qEnvironmentVariableIntValue("NAVIDOG_TEST_SQLSERVER_EDIT_OWNED") != 1 ||
+        const auto port = qEnvironmentVariableIntValue("QUESAIL_TEST_SQLSERVER_ODBC_PORT");
+        const auto password = qEnvironmentVariable("QUESAIL_TEST_SQLSERVER_ODBC_PASSWORD");
+        if (qEnvironmentVariableIntValue("QUESAIL_TEST_SQLSERVER_EDIT_OWNED") != 1 ||
             !port || password.isEmpty() || !availableDrivers().contains(DatabaseKind::SQLServer))
             QSKIP("需要专用 SQL Server 测试实例和 Microsoft ODBC 18");
         ConnectionProfile profile;
@@ -5387,9 +5387,9 @@ private slots:
     }
 
     void sqlServerOwnedTableGridEditing() {
-        const auto port = qEnvironmentVariableIntValue("NAVIDOG_TEST_SQLSERVER_ODBC_PORT");
-        const auto password = qEnvironmentVariable("NAVIDOG_TEST_SQLSERVER_ODBC_PASSWORD");
-        if (qEnvironmentVariableIntValue("NAVIDOG_TEST_SQLSERVER_EDIT_OWNED") != 1 ||
+        const auto port = qEnvironmentVariableIntValue("QUESAIL_TEST_SQLSERVER_ODBC_PORT");
+        const auto password = qEnvironmentVariable("QUESAIL_TEST_SQLSERVER_ODBC_PASSWORD");
+        if (qEnvironmentVariableIntValue("QUESAIL_TEST_SQLSERVER_EDIT_OWNED") != 1 ||
             !port || password.isEmpty() || !availableDrivers().contains(DatabaseKind::SQLServer))
             QSKIP("需要专用的、可写入的 SQL Server 测试实例和 Microsoft ODBC 18");
         ConnectionProfile p;
@@ -5419,7 +5419,7 @@ private slots:
         });
         auto result = execute("CREATE TABLE " + table + " (id BIGINT IDENTITY PRIMARY KEY, "
             "note NVARCHAR(80) NOT NULL UNIQUE DEFAULT N'未填写', payload VARBINARY(8) NULL, "
-            "rv ROWVERSION, [__navidog_page_row] INT NULL)");
+            "rv ROWVERSION, [__quesail_page_row] INT NULL)");
         QVERIFY2(result.error.isEmpty(), qPrintable(result.error));
         result = execute("INSERT INTO " + table + " (note,payload) "
             "VALUES (N'第一[行]',0x00FF), (N'第二行',0xCAFE), (N'第三行',NULL)");
@@ -5529,14 +5529,14 @@ private slots:
     }
 
     void bigQueryRestProtocol() {
-        const auto port = qEnvironmentVariableIntValue("NAVIDOG_TEST_BIGQUERY_PROTOCOL_PORT");
+        const auto port = qEnvironmentVariableIntValue("QUESAIL_TEST_BIGQUERY_PROTOCOL_PORT");
         if (!port) QSKIP("需要自建 BigQuery Jobs REST 协议夹具");
         ConnectionProfile p;
         p.driver = DatabaseKind::BigQuery;
         p.id = "bigquery-owned";
         p.host = "127.0.0.1";
         p.port = port;
-        p.database = "navidog-owned.owned";
+        p.database = "quesail-owned.owned";
         p.bigQueryLocation = "US";
         p.bigQueryMaxBilled = "549755813888";
         p.credentialSource = CredentialSource::Passwordless;
@@ -5583,7 +5583,7 @@ private slots:
                 std::this_thread::sleep_for(std::chrono::milliseconds(250));
                 stop->store(true);
             });
-            const auto interrupted = db->execute("SELECT 1 AS NavidogSlowQuery",{},stop);
+            const auto interrupted = db->execute("SELECT 1 AS QuesailSlowQuery",{},stop);
             interrupt.get();
             QVERIFY(interrupted.cancelled);
             QVERIFY(db->execute("SELECT 1",{},token).error.isEmpty());
@@ -5593,14 +5593,14 @@ private slots:
     }
 
     void bigQueryOwnedEmulator() {
-        const auto port = qEnvironmentVariableIntValue("NAVIDOG_TEST_BIGQUERY_EMULATOR_PORT");
+        const auto port = qEnvironmentVariableIntValue("QUESAIL_TEST_BIGQUERY_EMULATOR_PORT");
         if (!port) QSKIP("需要自建 BigQuery 模拟器和 batches 测试表");
         ConnectionProfile profile;
         profile.driver = DatabaseKind::BigQuery;
         profile.id = "bigquery-owned-emulator";
         profile.host = "127.0.0.1";
         profile.port = port;
-        profile.database = "navidog-owned.owned";
+        profile.database = "quesail-owned.owned";
         profile.bigQueryLocation = "US";
         profile.credentialSource = CredentialSource::Passwordless;
         profile.tls = false;
@@ -5626,7 +5626,7 @@ private slots:
             QVERIFY2(columns.error.isEmpty(),qPrintable(columns.error));
             QCOMPARE(columns.nodes.size(),4);
             QCOMPARE(columns.nodes[1].detail,QString("NUMERIC"));
-            const auto result = db->execute("SELECT * FROM `navidog-owned.owned.batches` ORDER BY id",{3,4096,128},token);
+            const auto result = db->execute("SELECT * FROM `quesail-owned.owned.batches` ORDER BY id",{3,4096,128},token);
             QVERIFY2(result.error.isEmpty(),qPrintable(result.error));
             QCOMPARE(result.rows.size(),2);
             QCOMPARE(result.rows[0][1].toString(),QString("123.456"));
@@ -5654,7 +5654,7 @@ private slots:
     void ownedNativeWireProfiles() {
         QFETCH(DatabaseKind,driver);
         QFETCH(QByteArray,fixture);
-        const auto key = QByteArray("NAVIDOG_TEST_WIRE_") + fixture;
+        const auto key = QByteArray("QUESAIL_TEST_WIRE_") + fixture;
         const int port = qEnvironmentVariableIntValue(key+"_PORT");
         if (!port || !availableDrivers().contains(driver)) QSKIP("需要对应客户端库及自建实例");
         ConnectionProfile profile;
@@ -5720,7 +5720,7 @@ private slots:
     void ownedHttpServiceConnections() {
         QFETCH(DatabaseKind,driver);
         QFETCH(QString,fixture);
-        const auto key = "NAVIDOG_TEST_HTTP_" + fixture.toLatin1();
+        const auto key = "QUESAIL_TEST_HTTP_" + fixture.toLatin1();
         const auto port = qEnvironmentVariableIntValue(key+"_PORT");
         if (!port) QSKIP("需要本项目自建的 HTTP 服务");
         ConnectionProfile profile;
@@ -5764,7 +5764,7 @@ private slots:
     }
 
     void mqttOwnedBroker() {
-        const int port = qEnvironmentVariableIntValue("NAVIDOG_TEST_MQTT_PORT");
+        const int port = qEnvironmentVariableIntValue("QUESAIL_TEST_MQTT_PORT");
         if (!port) QSKIP("需要自建 MQTT Broker");
         ConnectionProfile profile;
         profile.id = "owned-mqtt";
@@ -5772,8 +5772,8 @@ private slots:
         profile.host = "127.0.0.1";
         profile.port = port;
         profile.tls = false;
-        profile.user = qEnvironmentVariable("NAVIDOG_TEST_MQTT_USER");
-        profile.password = qEnvironmentVariable("NAVIDOG_TEST_MQTT_PASSWORD");
+        profile.user = qEnvironmentVariable("QUESAIL_TEST_MQTT_USER");
+        profile.password = qEnvironmentVariable("QUESAIL_TEST_MQTT_PASSWORD");
         const auto token = cancellation();
         try {
             const auto db = connectDatabase(profile);
@@ -5795,8 +5795,8 @@ private slots:
     }
 
     void mqttOwnedTls() {
-        const int port = qEnvironmentVariableIntValue("NAVIDOG_TEST_MQTT_TLS_PORT");
-        const auto ca = qEnvironmentVariable("NAVIDOG_TEST_MQTT_CA");
+        const int port = qEnvironmentVariableIntValue("QUESAIL_TEST_MQTT_TLS_PORT");
+        const auto ca = qEnvironmentVariable("QUESAIL_TEST_MQTT_CA");
         if (!port || ca.isEmpty()) QSKIP("需要带自建 CA 的 MQTT Broker");
         ConnectionProfile profile;
         profile.id = "owned-mqtt-tls";
@@ -5819,8 +5819,8 @@ private slots:
     }
 
     void nebulaOwnedGraph() {
-        const auto port = qEnvironmentVariableIntValue("NAVIDOG_TEST_NEBULA_PORT");
-        const auto password = qEnvironmentVariable("NAVIDOG_TEST_NEBULA_PASSWORD");
+        const auto port = qEnvironmentVariableIntValue("QUESAIL_TEST_NEBULA_PORT");
+        const auto password = qEnvironmentVariable("QUESAIL_TEST_NEBULA_PASSWORD");
         if (!port || password.isEmpty() || !availableDrivers().contains(DatabaseKind::NebulaGraph))
             QSKIP("需要自建 NebulaGraph 3.8 集群及图测试数据");
         ConnectionProfile profile;
@@ -5875,7 +5875,7 @@ private slots:
             const auto node = QJsonDocument::fromJson(row[0].toString().toUtf8()).object();
             const auto path = QJsonDocument::fromJson(row[2].toString().toUtf8()).object();
             QCOMPARE(node.value("properties").toObject().value("person").toObject().value("name").toString(),
-                     QString("Navidog 中文"));
+                     QString("Quesail 中文"));
             QCOMPARE(path.value("nodes").toArray().size(),2);
             QCOMPARE(path.value("relationships").toArray().size(),1);
             QCOMPARE(row[3].toLongLong(),9007199254740993LL);
@@ -5884,10 +5884,10 @@ private slots:
             QVERIFY(db->execute("YIELD 1",{},cancelled).cancelled);
             QVERIFY(db->execute("YIELD 1",{},token).error.isEmpty());
 
-            const auto guestPassword = qEnvironmentVariable("NAVIDOG_TEST_NEBULA_GUEST_PASSWORD");
+            const auto guestPassword = qEnvironmentVariable("QUESAIL_TEST_NEBULA_GUEST_PASSWORD");
             if (!guestPassword.isEmpty()) {
                 auto guest = profile;
-                guest.user = "navidog_guest";
+                guest.user = "quesail_guest";
                 guest.password = guestPassword;
                 const auto readOnly = connectDatabase(guest);
                 QVERIFY(readOnly->execute(previewSql(guest,tags.nodes[0]),{},token).error.isEmpty());
@@ -5908,10 +5908,10 @@ private slots:
     }
 
     void nebulaOwnedTlsAndCancellation() {
-        const auto port = qEnvironmentVariableIntValue("NAVIDOG_TEST_NEBULA_TLS_PORT");
-        const auto blockedPort = qEnvironmentVariableIntValue("NAVIDOG_TEST_NEBULA_BLOCKED_PORT");
-        const auto ca = qEnvironmentVariable("NAVIDOG_TEST_NEBULA_CA");
-        const auto password = qEnvironmentVariable("NAVIDOG_TEST_NEBULA_PASSWORD");
+        const auto port = qEnvironmentVariableIntValue("QUESAIL_TEST_NEBULA_TLS_PORT");
+        const auto blockedPort = qEnvironmentVariableIntValue("QUESAIL_TEST_NEBULA_BLOCKED_PORT");
+        const auto ca = qEnvironmentVariable("QUESAIL_TEST_NEBULA_CA");
+        const auto password = qEnvironmentVariable("QUESAIL_TEST_NEBULA_PASSWORD");
         if (!port || !blockedPort || ca.isEmpty() || password.isEmpty() ||
             !availableDrivers().contains(DatabaseKind::NebulaGraph))
             QSKIP("需要自建 NebulaGraph TLS 服务和延迟响应夹具");
@@ -5954,7 +5954,7 @@ private slots:
     }
 
     void rocketMqOwnedRemoting() {
-        const auto port = qEnvironmentVariableIntValue("NAVIDOG_TEST_ROCKETMQ_PORT");
+        const auto port = qEnvironmentVariableIntValue("QUESAIL_TEST_ROCKETMQ_PORT");
         if (!port || !availableDrivers().contains(DatabaseKind::RocketMq))
             QSKIP("需要自建 RocketMQ 5.3.2 NameServer 与 Broker");
         ConnectionProfile profile;
@@ -5981,7 +5981,7 @@ private slots:
             const auto topics = loadCatalog(*db,profile,root.nodes[1],token);
             QVERIFY2(topics.error.isEmpty(),qPrintable(topics.error));
             const auto topic = std::find_if(topics.nodes.cbegin(),topics.nodes.cend(),[](const auto &n) {
-                return n.object == "NavidogOwnedEvents";
+                return n.object == "QuesailOwnedEvents";
             });
             QVERIFY(topic != topics.nodes.cend());
             const auto queues = loadCatalog(*db,profile,*topic,token);
@@ -5995,25 +5995,25 @@ private slots:
             const auto groups = loadCatalog(*db,profile,root.nodes[2],token);
             QVERIFY2(groups.error.isEmpty(),qPrintable(groups.error));
             QVERIFY(std::any_of(groups.nodes.cbegin(),groups.nodes.cend(),[](const auto &n) {
-                return n.object=="NavidogOwnedReaders";
+                return n.object=="QuesailOwnedReaders";
             }));
-            const auto lag = R"({"op":"offsets","topic":"NavidogOwnedEvents","group":"NavidogOwnedReaders"})";
+            const auto lag = R"({"op":"offsets","topic":"QuesailOwnedEvents","group":"QuesailOwnedReaders"})";
             const auto before = checked(lag);
             QCOMPARE(before.rows.size(),3);
             QVERIFY(std::any_of(before.rows.cbegin(),before.rows.cend(),[](const auto &row) {
                 return row.value(5).toLongLong() > 0;
             }));
-            const auto find = R"({"op":"messages","topic":"NavidogOwnedEvents","key":"NavidogOwnedKey"})";
+            const auto find = R"({"op":"messages","topic":"QuesailOwnedEvents","key":"QuesailOwnedKey"})";
             const auto messages = checked(find);
             QVERIFY(!messages.rows.isEmpty());
-            QCOMPARE(messages.rows.first().value(7).toByteArray(),QString("Navidog 自建消息").toUtf8());
-            QCOMPARE(messages.rows.first().value(5).toString(),QString("navidog"));
+            QCOMPARE(messages.rows.first().value(7).toByteArray(),QString("Quesail 自建消息").toUtf8());
+            QCOMPARE(messages.rows.first().value(5).toString(),QString("quesail"));
             const auto clipped = checked(find,{1,4096,7});
             QVERIFY(clipped.cellTruncated);
             QCOMPARE(clipped.rows.first().value(7).toByteArray().size(),7);
             QCOMPARE(checked(lag).rows,before.rows);
-            QVERIFY(checked(R"({"op":"messages","topic":"NavidogOwnedEvents","key":"NavidogMissingMessage"})").rows.isEmpty());
-            QVERIFY(!db->execute(R"({"op":"publish","topic":"NavidogOwnedEvents"})",{},token).error.isEmpty());
+            QVERIFY(checked(R"({"op":"messages","topic":"QuesailOwnedEvents","key":"QuesailMissingMessage"})").rows.isEmpty());
+            QVERIFY(!db->execute(R"({"op":"publish","topic":"QuesailOwnedEvents"})",{},token).error.isEmpty());
             const auto stopped = cancellation();
             stopped->store(true);
             QVERIFY(db->execute(R"({"op":"topics"})",{},stopped).cancelled);
@@ -6029,7 +6029,7 @@ private slots:
     }
 
     void kafkaOwnedFixture() {
-        const auto port = qEnvironmentVariableIntValue("NAVIDOG_TEST_KAFKA_PORT");
+        const auto port = qEnvironmentVariableIntValue("QUESAIL_TEST_KAFKA_PORT");
         if (!port || !availableDrivers().contains(DatabaseKind::Kafka)) QSKIP("需要 Kafka C SDK 和自建 Broker");
         ConnectionProfile profile;
         profile.driver = DatabaseKind::Kafka;
@@ -6054,7 +6054,7 @@ private slots:
             const auto topics = loadCatalog(*db,profile,root.nodes[1],token);
             QVERIFY2(topics.error.isEmpty(),qPrintable(topics.error));
             const auto topic = std::find_if(topics.nodes.cbegin(), topics.nodes.cend(),
-                [](const auto &node) { return node.name=="navidog-fixture"; });
+                [](const auto &node) { return node.name=="quesail-fixture"; });
             QVERIFY(topic != topics.nodes.cend());
             const auto partitions = loadCatalog(*db,profile,*topic,token);
             QVERIFY2(partitions.error.isEmpty(),qPrintable(partitions.error));
@@ -6063,7 +6063,7 @@ private slots:
             const auto groups = loadCatalog(*db,profile,root.nodes[2],token);
             QVERIFY2(groups.error.isEmpty(),qPrintable(groups.error));
             const auto group = std::find_if(groups.nodes.cbegin(), groups.nodes.cend(),
-                [](const auto &node) { return node.name=="navidog-fixture-group"; });
+                [](const auto &node) { return node.name=="quesail-fixture-group"; });
             QVERIFY(group != groups.nodes.cend());
             const auto lag = db->execute(previewSql(profile,*group),{},token);
             QVERIFY2(lag.error.isEmpty(),qPrintable(lag.error));
@@ -6071,7 +6071,7 @@ private slots:
             QCOMPARE(lag.rows[0][2].toLongLong(),1);
             QCOMPARE(lag.rows[0][3].toLongLong(),3);
             QCOMPARE(lag.rows[0][4].toLongLong(),2);
-            const auto preview = db->execute(R"({"operation":"preview","topic":"navidog-fixture","partition":0,"offset":"0"})",{2},token);
+            const auto preview = db->execute(R"({"operation":"preview","topic":"quesail-fixture","partition":0,"offset":"0"})",{2},token);
             QVERIFY2(preview.error.isEmpty(),qPrintable(preview.error));
             QCOMPARE(preview.rows.size(),2);
             QCOMPARE(preview.rows[0][1].toLongLong(),0);
@@ -6084,25 +6084,25 @@ private slots:
             const auto updatedGroups = loadCatalog(*db,profile,root.nodes[2],token);
             QVERIFY2(updatedGroups.error.isEmpty(),qPrintable(updatedGroups.error));
             QCOMPARE(updatedGroups.nodes.size(),groups.nodes.size());
-            QVERIFY(!db->execute(R"({"operation":"preview","topic":"navidog-fixture","partition":0,"offset":"999999"})",{},token).error.isEmpty());
+            QVERIFY(!db->execute(R"({"operation":"preview","topic":"quesail-fixture","partition":0,"offset":"999999"})",{},token).error.isEmpty());
         } catch (const std::exception &error) {
             QFAIL(error.what());
         }
     }
 
     void etcdOwnedFixtures() {
-        const auto v3Port = qEnvironmentVariableIntValue("NAVIDOG_TEST_ETCD_PORT");
-        const auto v2Port = qEnvironmentVariableIntValue("NAVIDOG_TEST_ETCD_V2_PORT");
+        const auto v3Port = qEnvironmentVariableIntValue("QUESAIL_TEST_ETCD_PORT");
+        const auto v2Port = qEnvironmentVariableIntValue("QUESAIL_TEST_ETCD_V2_PORT");
         if (!v3Port || !v2Port) QSKIP("需要独立 etcd 3.x 和 2.x 测试实例");
         ConnectionProfile profile;
         profile.driver = DatabaseKind::Etcd;
         profile.host = "127.0.0.1";
         profile.port = v3Port;
         profile.tls = true;
-        profile.ssl.caFile = qEnvironmentVariable("NAVIDOG_TEST_ETCD_CA");
-        profile.user = "navidog";
-        profile.password = qEnvironmentVariable("NAVIDOG_TEST_ETCD_PASSWORD");
-        profile.database = "/navidog/";
+        profile.ssl.caFile = qEnvironmentVariable("QUESAIL_TEST_ETCD_CA");
+        profile.user = "quesail";
+        profile.password = qEnvironmentVariable("QUESAIL_TEST_ETCD_PASSWORD");
+        profile.database = "/quesail/";
         const auto token = cancellation();
         const auto db = connectDatabase(profile);
         QVERIFY(db->serverVersion().startsWith("3.6."));
@@ -6116,7 +6116,7 @@ private slots:
         const auto limited = db->execute(R"({"operation":"prefix"})", {1}, token);
         QCOMPARE(limited.rows.size(), 1);
         QVERIFY(limited.truncated);
-        const auto earlier = db->execute(R"({"operation":"get","key":"/navidog/alpha","revision":"2"})", {}, token);
+        const auto earlier = db->execute(R"({"operation":"get","key":"/quesail/alpha","revision":"2"})", {}, token);
         QVERIFY2(earlier.error.isEmpty(), qPrintable(earlier.error));
         QCOMPARE(earlier.rows.value(0).value(1).toString(), QString("before"));
         const auto root = loadCatalog(*db, profile, {}, token);
@@ -6137,7 +6137,7 @@ private slots:
         rejected.password = "wrong-" + QUuid::createUuid().toString(QUuid::Id128);
         QVERIFY_THROWS_EXCEPTION(std::runtime_error,connectDatabase(rejected));
 
-        const auto watched = db->execute(R"({"operation":"watch","prefix":"/navidog/","revision":"2"})",{2},token);
+        const auto watched = db->execute(R"({"operation":"watch","prefix":"/quesail/","revision":"2"})",{2},token);
         QVERIFY2(watched.error.isEmpty(),qPrintable(watched.error));
         QCOMPARE(watched.rows.size(),2);
         QCOMPARE(watched.rows.value(0).value(0).toString(),QString("PUT"));
@@ -6147,7 +6147,7 @@ private slots:
             std::this_thread::sleep_for(std::chrono::milliseconds(150));
             shouldStop->store(true);
         });
-        const auto stopped = db->execute(R"({"operation":"watch","prefix":"/navidog/"})",{},shouldStop);
+        const auto stopped = db->execute(R"({"operation":"watch","prefix":"/quesail/"})",{},shouldStop);
         cancelWatch.get();
         QVERIFY(stopped.cancelled);
         QVERIFY(stopped.error.isEmpty());
@@ -6164,7 +6164,7 @@ private slots:
         const auto directories = loadCatalog(*old,profile,oldRoot.nodes.value(1),token);
         QVERIFY2(directories.error.isEmpty(),qPrintable(directories.error));
         const auto folder = std::find_if(directories.nodes.cbegin(),directories.nodes.cend(),[](const auto &node) {
-            return node.kind == "etcdDirectory" && node.name == "/navidog";
+            return node.kind == "etcdDirectory" && node.name == "/quesail";
         });
         QVERIFY(folder != directories.nodes.cend());
         const auto leaves = loadCatalog(*old,profile,*folder,token);
@@ -6177,23 +6177,23 @@ private slots:
             std::this_thread::sleep_for(std::chrono::milliseconds(150));
             stopV2->store(true);
         });
-        const auto stoppedV2 = old->execute(R"({"operation":"watch","prefix":"/navidog/"})",{},stopV2);
+        const auto stoppedV2 = old->execute(R"({"operation":"watch","prefix":"/quesail/"})",{},stopV2);
         cancelV2.get();
         QVERIFY(stoppedV2.cancelled);
         QVERIFY(stoppedV2.error.isEmpty());
     }
 
     void rabbitMqManagementFixture() {
-        const auto port = qEnvironmentVariableIntValue("NAVIDOG_TEST_RABBITMQ_PORT");
-        const auto tlsPort = qEnvironmentVariableIntValue("NAVIDOG_TEST_RABBITMQ_TLS_PORT");
+        const auto port = qEnvironmentVariableIntValue("QUESAIL_TEST_RABBITMQ_PORT");
+        const auto tlsPort = qEnvironmentVariableIntValue("QUESAIL_TEST_RABBITMQ_TLS_PORT");
         if (!port || !tlsPort) QSKIP("需要独立 RabbitMQ Management HTTP/HTTPS 测试实例");
         ConnectionProfile profile;
         profile.id = "owned-rabbitmq";
         profile.driver = DatabaseKind::RabbitMq;
         profile.host = "127.0.0.1";
         profile.port = port;
-        profile.user = "navidog_monitor";
-        profile.password = qEnvironmentVariable("NAVIDOG_TEST_RABBITMQ_PASSWORD");
+        profile.user = "quesail_monitor";
+        profile.password = qEnvironmentVariable("QUESAIL_TEST_RABBITMQ_PASSWORD");
         QVERIFY(!profile.password.isEmpty());
         profile.tls = false;
         profile.advanced.connectTimeout = 5;
@@ -6240,12 +6240,12 @@ private slots:
         const auto exchanges = loadCatalog(*db, profile, folders.nodes.at(1), token);
         QVERIFY2(exchanges.error.isEmpty(), qPrintable(exchanges.error));
         const auto exchange = std::find_if(exchanges.nodes.cbegin(), exchanges.nodes.cend(),
-            [](const auto &node) { return node.name == "navidog.events"; });
+            [](const auto &node) { return node.name == "quesail.events"; });
         QVERIFY(exchange != exchanges.nodes.cend());
         const auto bindings = db->execute(previewSql(profile, folders.nodes.at(2)), {}, token);
         QVERIFY2(bindings.error.isEmpty(), qPrintable(bindings.error));
         QVERIFY(std::any_of(bindings.rows.cbegin(), bindings.rows.cend(), [](const auto &row) {
-            return row.value(0).toString() == "navidog.events" && row.value(1).toString() == "消息/a%2F";
+            return row.value(0).toString() == "quesail.events" && row.value(1).toString() == "消息/a%2F";
         }));
         QVERIFY(!db->execute(R"({"resource":"queues","vhost":"/","method":"POST"})", {}, token).error.isEmpty());
         QVERIFY(!db->execute(R"({"resource":"rebalance"})", {}, token).error.isEmpty());
@@ -6257,7 +6257,7 @@ private slots:
         secure.port = tlsPort;
         secure.tls = true;
         QVERIFY_THROWS_EXCEPTION(std::runtime_error, connectDatabase(secure));
-        secure.ssl.caFile = qEnvironmentVariable("NAVIDOG_TEST_RABBITMQ_CA");
+        secure.ssl.caFile = qEnvironmentVariable("QUESAIL_TEST_RABBITMQ_CA");
         QVERIFY(!secure.ssl.caFile.isEmpty());
         auto secured = connectDatabase(secure);
         QCOMPARE(secured->serverVersion(), db->serverVersion());
@@ -6372,10 +6372,10 @@ private:
 
 private slots:
     void ownedJdbcTableGridEditing() {
-        const auto kind = qEnvironmentVariable("NAVIDOG_TEST_JDBC_GRID_KIND");
-        const auto port = qEnvironmentVariableIntValue("NAVIDOG_TEST_JDBC_GRID_PORT");
-        const auto jar = qEnvironmentVariable("NAVIDOG_TEST_JDBC_GRID_JAR");
-        if (qEnvironmentVariableIntValue("NAVIDOG_TEST_JDBC_GRID_OWNED") != 1 ||
+        const auto kind = qEnvironmentVariable("QUESAIL_TEST_JDBC_GRID_KIND");
+        const auto port = qEnvironmentVariableIntValue("QUESAIL_TEST_JDBC_GRID_PORT");
+        const auto jar = qEnvironmentVariable("QUESAIL_TEST_JDBC_GRID_JAR");
+        if (qEnvironmentVariableIntValue("QUESAIL_TEST_JDBC_GRID_OWNED") != 1 ||
             !port || jar.isEmpty() || (kind != "db2" && kind != "dameng" && kind != "opengauss"))
             QSKIP("需要独立的达梦、Db2 或 openGauss 测试实例及官方 JDBC 驱动");
         ConnectionProfile profile;
@@ -6384,9 +6384,9 @@ private slots:
             : kind == "db2" ? DatabaseKind::Db2 : DatabaseKind::Dameng;
         profile.host = "127.0.0.1";
         profile.port = port;
-        profile.database = qEnvironmentVariable("NAVIDOG_TEST_JDBC_GRID_DATABASE");
-        profile.user = qEnvironmentVariable("NAVIDOG_TEST_JDBC_GRID_USER");
-        profile.password = qEnvironmentVariable("NAVIDOG_TEST_JDBC_GRID_PASSWORD");
+        profile.database = qEnvironmentVariable("QUESAIL_TEST_JDBC_GRID_DATABASE");
+        profile.user = qEnvironmentVariable("QUESAIL_TEST_JDBC_GRID_USER");
+        profile.password = qEnvironmentVariable("QUESAIL_TEST_JDBC_GRID_PASSWORD");
         profile.jdbcDriverJar = jar;
         profile.tls = false;
         const auto db = connectDatabase(profile);
@@ -6501,7 +6501,7 @@ private slots:
     }
 
     void h2FileTableGridEditing() {
-        const auto jar = qEnvironmentVariable("NAVIDOG_JDBC_TEST_H2_JAR");
+        const auto jar = qEnvironmentVariable("QUESAIL_JDBC_TEST_H2_JAR");
         const auto java = QStandardPaths::findExecutable("java");
         if (jar.isEmpty() || java.isEmpty())
             QSKIP("需要官方 H2 JAR 和 Java，用于临时 H2 文件库");
@@ -6619,9 +6619,9 @@ private slots:
     }
 
     void ownedFirebirdSchemaExport() {
-        const auto port = qEnvironmentVariableIntValue("NAVIDOG_TEST_FIREBIRD_PORT");
-        const auto password = qEnvironmentVariable("NAVIDOG_TEST_FIREBIRD_PASSWORD");
-        if (qEnvironmentVariableIntValue("NAVIDOG_TEST_FIREBIRD_EDIT_OWNED") != 1 ||
+        const auto port = qEnvironmentVariableIntValue("QUESAIL_TEST_FIREBIRD_PORT");
+        const auto password = qEnvironmentVariable("QUESAIL_TEST_FIREBIRD_PASSWORD");
+        if (qEnvironmentVariableIntValue("QUESAIL_TEST_FIREBIRD_EDIT_OWNED") != 1 ||
             !port || password.isEmpty() || !availableDrivers().contains(DatabaseKind::Firebird))
             QSKIP("需要专用的 Firebird 测试实例");
         const QDir runtime(QCoreApplication::applicationDirPath() + "/firebird");
@@ -6632,9 +6632,9 @@ private slots:
         source.host = "127.0.0.1";
         source.port = port;
         source.tls = false;
-        source.user = qEnvironmentVariable("NAVIDOG_TEST_FIREBIRD_USER");
+        source.user = qEnvironmentVariable("QUESAIL_TEST_FIREBIRD_USER");
         source.password = password;
-        source.database = qEnvironmentVariable("NAVIDOG_TEST_FIREBIRD_DATABASE");
+        source.database = qEnvironmentVariable("QUESAIL_TEST_FIREBIRD_DATABASE");
         const auto db = connectDatabase(source);
         const auto token = cancellation();
         const auto run = [&](Database& database, const QString& statement) {
@@ -6710,15 +6710,15 @@ private slots:
     }
 
     void ownedMariaDbTablespaceDirectory() {
-        const auto port = qEnvironmentVariableIntValue("NAVIDOG_TEST_MARIA_DIRECTORY_PORT");
-        if (qEnvironmentVariableIntValue("NAVIDOG_TEST_MARIA_DIRECTORY_OWNED") != 1 || !port)
+        const auto port = qEnvironmentVariableIntValue("QUESAIL_TEST_MARIA_DIRECTORY_PORT");
+        if (qEnvironmentVariableIntValue("QUESAIL_TEST_MARIA_DIRECTORY_OWNED") != 1 || !port)
             QSKIP("需要独立 MariaDB 表空间测试实例");
         ConnectionProfile profile;
         profile.driver = DatabaseKind::MariaDB;
         profile.host = "127.0.0.1";
         profile.port = port;
         profile.user = "root";
-        profile.password = qEnvironmentVariable("NAVIDOG_TEST_MARIA_DIRECTORY_PASSWORD");
+        profile.password = qEnvironmentVariable("QUESAIL_TEST_MARIA_DIRECTORY_PASSWORD");
         profile.database = "ndg_storage";
         profile.tls = false;
         const auto cancel = cancellation();
@@ -6770,9 +6770,9 @@ private slots:
     }
 
     void ownedInnoDbTablespaceTransport() {
-        const auto port = qEnvironmentVariableIntValue("NAVIDOG_TEST_TRANSPORT_PORT");
-        const auto kind = qEnvironmentVariable("NAVIDOG_TEST_TRANSPORT_KIND");
-        if (qEnvironmentVariableIntValue("NAVIDOG_TEST_TRANSPORT_OWNED") != 1 || !port ||
+        const auto port = qEnvironmentVariableIntValue("QUESAIL_TEST_TRANSPORT_PORT");
+        const auto kind = qEnvironmentVariable("QUESAIL_TEST_TRANSPORT_KIND");
+        if (qEnvironmentVariableIntValue("QUESAIL_TEST_TRANSPORT_OWNED") != 1 || !port ||
             (kind != "mysql" && kind != "mariadb"))
             QSKIP("需要独立 MySQL 或 MariaDB 文件导入测试实例");
         ConnectionProfile profile;
@@ -6780,7 +6780,7 @@ private slots:
         profile.host = "127.0.0.1";
         profile.port = port;
         profile.user = "root";
-        profile.password = qEnvironmentVariable("NAVIDOG_TEST_TRANSPORT_PASSWORD");
+        profile.password = qEnvironmentVariable("QUESAIL_TEST_TRANSPORT_PASSWORD");
         profile.database = "ndg_target";
         profile.tls = false;
         const auto token = cancellation();
@@ -6848,16 +6848,16 @@ private slots:
         ConnectionProfile profile;
         profile.driver = firebird ? DatabaseKind::Firebird : DatabaseKind::DuckDb;
         if (firebird) {
-            const auto port = qEnvironmentVariableIntValue("NAVIDOG_TEST_FIREBIRD_PORT");
-            if (qEnvironmentVariableIntValue("NAVIDOG_TEST_FIREBIRD_EDIT_OWNED") != 1 || !port)
+            const auto port = qEnvironmentVariableIntValue("QUESAIL_TEST_FIREBIRD_PORT");
+            if (qEnvironmentVariableIntValue("QUESAIL_TEST_FIREBIRD_EDIT_OWNED") != 1 || !port)
                 QSKIP("需要独立 Firebird 导入导出测试实例");
             profile.host = "127.0.0.1";
             profile.port = port;
-            profile.user = qEnvironmentVariable("NAVIDOG_TEST_FIREBIRD_USER");
-            profile.password = qEnvironmentVariable("NAVIDOG_TEST_FIREBIRD_PASSWORD");
-            profile.database = qEnvironmentVariable("NAVIDOG_TEST_FIREBIRD_DATABASE");
+            profile.user = qEnvironmentVariable("QUESAIL_TEST_FIREBIRD_USER");
+            profile.password = qEnvironmentVariable("QUESAIL_TEST_FIREBIRD_PASSWORD");
+            profile.database = qEnvironmentVariable("QUESAIL_TEST_FIREBIRD_DATABASE");
         } else {
-#ifndef NAVIDOG_TEST_HAS_DUCKDB
+#ifndef QUESAIL_TEST_HAS_DUCKDB
             QSKIP("此构建未包含 DuckDB");
 #else
             profile.database = files.filePath("owned_import.duckdb");
@@ -6991,21 +6991,21 @@ private slots:
     }
 
     void ownedFirebirdDatabaseLifecycle() {
-        const auto port = qEnvironmentVariableIntValue("NAVIDOG_TEST_FIREBIRD_PORT");
-        const auto database = qEnvironmentVariable("NAVIDOG_TEST_FIREBIRD_DATABASE");
-        if (qEnvironmentVariableIntValue("NAVIDOG_TEST_FIREBIRD_EDIT_OWNED") != 1 || !port || database.isEmpty())
+        const auto port = qEnvironmentVariableIntValue("QUESAIL_TEST_FIREBIRD_PORT");
+        const auto database = qEnvironmentVariable("QUESAIL_TEST_FIREBIRD_DATABASE");
+        if (qEnvironmentVariableIntValue("QUESAIL_TEST_FIREBIRD_EDIT_OWNED") != 1 || !port || database.isEmpty())
             QSKIP("需要独立 Firebird 测试实例");
         ConnectionProfile source;
         source.driver = DatabaseKind::Firebird;
         source.host = "127.0.0.1";
         source.port = port;
         source.tls = false;
-        source.user = qEnvironmentVariable("NAVIDOG_TEST_FIREBIRD_USER");
-        source.password = qEnvironmentVariable("NAVIDOG_TEST_FIREBIRD_PASSWORD");
+        source.user = qEnvironmentVariable("QUESAIL_TEST_FIREBIRD_USER");
+        source.password = qEnvironmentVariable("QUESAIL_TEST_FIREBIRD_PASSWORD");
         source.database = database;
         const auto token = cancellation();
         const auto origin = connectDatabase(source);
-        const auto fixture = QFileInfo(source.database).path() + "/navidog_new_" +
+        const auto fixture = QFileInfo(source.database).path() + "/quesail_new_" +
                              QUuid::createUuid().toString(QUuid::Id128).left(10) + ".fdb";
         NamespaceDraft draft;
         draft.name = fixture;
@@ -7055,7 +7055,7 @@ private slots:
     }
 
     void duckDbSchemaOperations() {
-#ifndef NAVIDOG_TEST_HAS_DUCKDB
+#ifndef QUESAIL_TEST_HAS_DUCKDB
         QSKIP("需要 DuckDB SDK");
 #else
         QTemporaryDir folder;
@@ -7137,7 +7137,7 @@ private slots:
     }
 
     void duckDbCatalogReturnsCommentsOnTheirOwnObjects() {
-#ifndef NAVIDOG_TEST_HAS_DUCKDB
+#ifndef QUESAIL_TEST_HAS_DUCKDB
         QSKIP("需要 DuckDB SDK");
 #else
         QTemporaryDir directory;
@@ -7186,7 +7186,7 @@ private slots:
     }
 
     void duckDbTableGridEditing() {
-#ifndef NAVIDOG_TEST_HAS_DUCKDB
+#ifndef QUESAIL_TEST_HAS_DUCKDB
         QSKIP("需要 DuckDB SDK");
 #else
         QTemporaryDir directory;
@@ -7287,7 +7287,7 @@ private slots:
     }
 
     void duckDbFileLimitsAndCancellation() {
-#ifndef NAVIDOG_TEST_HAS_DUCKDB
+#ifndef QUESAIL_TEST_HAS_DUCKDB
         QSKIP("需要 DuckDB SDK");
 #else
         QTemporaryDir directory;
@@ -7333,16 +7333,16 @@ private slots:
 #endif
     }
     void ownedMongoNamespaceLifecycle() {
-        const auto port = qEnvironmentVariableIntValue("NAVIDOG_TEST_MONGO_NAMESPACE_PORT");
-        if (qEnvironmentVariableIntValue("NAVIDOG_TEST_MONGO_NAMESPACE_OWNED") != 1 || port <= 0 ||
+        const auto port = qEnvironmentVariableIntValue("QUESAIL_TEST_MONGO_NAMESPACE_PORT");
+        if (qEnvironmentVariableIntValue("QUESAIL_TEST_MONGO_NAMESPACE_OWNED") != 1 || port <= 0 ||
             !availableDrivers().contains(DatabaseKind::MongoDb))
             QSKIP("需要独立、已启用认证的 MongoDB 测试实例");
         ConnectionProfile profile;
         profile.driver = DatabaseKind::MongoDb;
         profile.host = "127.0.0.1";
         profile.port = port;
-        profile.user = "navidog_fixture";
-        profile.password = qEnvironmentVariable("NAVIDOG_TEST_MONGO_NAMESPACE_PASSWORD");
+        profile.user = "quesail_fixture";
+        profile.password = qEnvironmentVariable("QUESAIL_TEST_MONGO_NAMESPACE_PASSWORD");
         profile.mongoAuthDatabase = "admin";
         profile.tls = false;
         const auto token = cancellation();
@@ -7435,18 +7435,18 @@ private slots:
     }
 
     void mongoLegacyAuthenticatedFixture() {
-        const auto port = qEnvironmentVariableIntValue("NAVIDOG_TEST_MONGO_LEGACY_PORT");
+        const auto port = qEnvironmentVariableIntValue("QUESAIL_TEST_MONGO_LEGACY_PORT");
         if (port == 0 || !availableDrivers().contains(DatabaseKind::MongoDb))
             QSKIP("需要带 libmongoc 的构建和独立旧版 MongoDB 测试实例");
         ConnectionProfile profile;
         profile.driver = DatabaseKind::MongoDb;
         profile.host = "127.0.0.1";
         profile.port = port;
-        profile.user = "navidog_fixture";
-        profile.password = qEnvironmentVariable("NAVIDOG_TEST_MONGO_LEGACY_PASSWORD");
+        profile.user = "quesail_fixture";
+        profile.password = qEnvironmentVariable("QUESAIL_TEST_MONGO_LEGACY_PASSWORD");
         QVERIFY(!profile.password.isEmpty());
         profile.mongoAuthDatabase = "admin";
-        profile.database = "navidog_fixture";
+        profile.database = "quesail_fixture";
         profile.tls = false;
         profile.advanced.connectTimeout = 3;
         auto db = connectDatabase(profile);
@@ -7474,19 +7474,19 @@ private slots:
     }
 
     void firebirdArraysRespectResultLimits() {
-#ifndef NAVIDOG_TEST_HAS_FIREBIRD
+#ifndef QUESAIL_TEST_HAS_FIREBIRD
         QSKIP("Firebird C client required");
 #else
-        const auto port = qEnvironmentVariableIntValue("NAVIDOG_TEST_FIREBIRD_PORT");
-        const auto database = qEnvironmentVariable("NAVIDOG_TEST_FIREBIRD_DATABASE");
+        const auto port = qEnvironmentVariableIntValue("QUESAIL_TEST_FIREBIRD_PORT");
+        const auto database = qEnvironmentVariable("QUESAIL_TEST_FIREBIRD_DATABASE");
         if (!port || database.isEmpty()) QSKIP("Set a disposable Firebird localhost fixture");
         ConnectionProfile profile;
         profile.driver = DatabaseKind::Firebird;
         profile.host = QStringLiteral("127.0.0.1");
         profile.port = port;
         profile.database = database;
-        profile.user = qEnvironmentVariable("NAVIDOG_TEST_FIREBIRD_USER", "SYSDBA");
-        profile.password = qEnvironmentVariable("NAVIDOG_TEST_FIREBIRD_PASSWORD");
+        profile.user = qEnvironmentVariable("QUESAIL_TEST_FIREBIRD_USER", "SYSDBA");
+        profile.password = qEnvironmentVariable("QUESAIL_TEST_FIREBIRD_PASSWORD");
         profile.tls = false;
         const auto table = "NDG_ARY_" + QUuid::createUuid().toString(QUuid::Id128).left(12).toUpper();
         const auto token = cancellation();
@@ -7520,9 +7520,9 @@ private slots:
     void firebirdOwnedAccountLifecycle() {
         using Action = AccountAction;
         using Scope = AccountScope;
-        const auto port = qEnvironmentVariableIntValue("NAVIDOG_TEST_FIREBIRD_PORT");
-        const auto database = qEnvironmentVariable("NAVIDOG_TEST_FIREBIRD_DATABASE");
-        if (qEnvironmentVariableIntValue("NAVIDOG_TEST_FIREBIRD_EDIT_OWNED") != 1 ||
+        const auto port = qEnvironmentVariableIntValue("QUESAIL_TEST_FIREBIRD_PORT");
+        const auto database = qEnvironmentVariable("QUESAIL_TEST_FIREBIRD_DATABASE");
+        if (qEnvironmentVariableIntValue("QUESAIL_TEST_FIREBIRD_EDIT_OWNED") != 1 ||
             !port || database.isEmpty() || !availableDrivers().contains(DatabaseKind::Firebird))
             QSKIP("需要独立的 Firebird 安全数据库，用于权限生命周期验证");
         ConnectionProfile p;
@@ -7530,7 +7530,7 @@ private slots:
         p.host = "127.0.0.1";
         p.port = port;
         p.user = "SYSDBA";
-        p.password = qEnvironmentVariable("NAVIDOG_TEST_FIREBIRD_PASSWORD");
+        p.password = qEnvironmentVariable("QUESAIL_TEST_FIREBIRD_PASSWORD");
         p.database = database;
         p.tls = false;
         const auto token = cancellation();
@@ -7661,17 +7661,17 @@ private slots:
     }
 
     void firebirdOwnedViewLifecycle() {
-        const auto port = qEnvironmentVariableIntValue("NAVIDOG_TEST_FIREBIRD_PORT");
-        const auto database = qEnvironmentVariable("NAVIDOG_TEST_FIREBIRD_DATABASE");
-        if (qEnvironmentVariableIntValue("NAVIDOG_TEST_FIREBIRD_EDIT_OWNED") != 1 ||
+        const auto port = qEnvironmentVariableIntValue("QUESAIL_TEST_FIREBIRD_PORT");
+        const auto database = qEnvironmentVariable("QUESAIL_TEST_FIREBIRD_DATABASE");
+        if (qEnvironmentVariableIntValue("QUESAIL_TEST_FIREBIRD_EDIT_OWNED") != 1 ||
             !port || database.isEmpty() || !availableDrivers().contains(DatabaseKind::Firebird))
             QSKIP("需要独立、可写入的 Firebird 测试数据库");
         ConnectionProfile p;
         p.driver = DatabaseKind::Firebird;
         p.host = "127.0.0.1";
         p.port = port;
-        p.user = qEnvironmentVariable("NAVIDOG_TEST_FIREBIRD_USER", "SYSDBA");
-        p.password = qEnvironmentVariable("NAVIDOG_TEST_FIREBIRD_PASSWORD");
+        p.user = qEnvironmentVariable("QUESAIL_TEST_FIREBIRD_USER", "SYSDBA");
+        p.password = qEnvironmentVariable("QUESAIL_TEST_FIREBIRD_PASSWORD");
         p.database = database;
         p.tls = false;
         auto db = connectDatabase(p);
@@ -7752,17 +7752,17 @@ private slots:
     }
 
     void firebirdOwnedTableGridEditing() {
-        const auto port = qEnvironmentVariableIntValue("NAVIDOG_TEST_FIREBIRD_PORT");
-        const auto database = qEnvironmentVariable("NAVIDOG_TEST_FIREBIRD_DATABASE");
-        if (qEnvironmentVariableIntValue("NAVIDOG_TEST_FIREBIRD_EDIT_OWNED") != 1 ||
+        const auto port = qEnvironmentVariableIntValue("QUESAIL_TEST_FIREBIRD_PORT");
+        const auto database = qEnvironmentVariable("QUESAIL_TEST_FIREBIRD_DATABASE");
+        if (qEnvironmentVariableIntValue("QUESAIL_TEST_FIREBIRD_EDIT_OWNED") != 1 ||
             !port || database.isEmpty() || !availableDrivers().contains(DatabaseKind::Firebird))
             QSKIP("需要独立、可写入的 Firebird 测试数据库");
         ConnectionProfile p;
         p.driver = DatabaseKind::Firebird;
         p.host = "127.0.0.1";
         p.port = port;
-        p.user = qEnvironmentVariable("NAVIDOG_TEST_FIREBIRD_USER", "SYSDBA");
-        p.password = qEnvironmentVariable("NAVIDOG_TEST_FIREBIRD_PASSWORD");
+        p.user = qEnvironmentVariable("QUESAIL_TEST_FIREBIRD_USER", "SYSDBA");
+        p.password = qEnvironmentVariable("QUESAIL_TEST_FIREBIRD_PASSWORD");
         p.database = database;
         p.tls = false;
         const auto token = cancellation();
@@ -7874,16 +7874,16 @@ private slots:
 
     void firebirdRemoteCatalogAndTransactions() {
         bool set = false;
-        const auto port = qEnvironmentVariableIntValue("NAVIDOG_TEST_FIREBIRD_PORT", &set);
+        const auto port = qEnvironmentVariableIntValue("QUESAIL_TEST_FIREBIRD_PORT", &set);
         if (!set || !availableDrivers().contains(DatabaseKind::Firebird))
             QSKIP("需要带原生客户端的构建和单独启动的 Firebird 测试实例");
         ConnectionProfile profile;
         profile.driver = DatabaseKind::Firebird;
         profile.host = "127.0.0.1";
         profile.port = port;
-        profile.user = qEnvironmentVariable("NAVIDOG_TEST_FIREBIRD_USER", "SYSDBA");
-        profile.password = qEnvironmentVariable("NAVIDOG_TEST_FIREBIRD_PASSWORD");
-        profile.database = qEnvironmentVariable("NAVIDOG_TEST_FIREBIRD_DATABASE", "navidog_owned.fdb");
+        profile.user = qEnvironmentVariable("QUESAIL_TEST_FIREBIRD_USER", "SYSDBA");
+        profile.password = qEnvironmentVariable("QUESAIL_TEST_FIREBIRD_PASSWORD");
+        profile.database = qEnvironmentVariable("QUESAIL_TEST_FIREBIRD_DATABASE", "quesail_owned.fdb");
         profile.tls = false;
         auto db = connectDatabase(profile);
         QCOMPARE(detectVersion(profile.driver, db->serverVersion()), DatabaseVersion::Firebird5);
@@ -8249,7 +8249,7 @@ void NativeDriverTest::additionalHttpBrowsersUseBoundedReadPaths() {
         const char *name;
     };
     const Fixture fixtures[] = {
-        {DatabaseKind::Firestore,"navidog-owned","collections",":listCollectionIds ",
+        {DatabaseKind::Firestore,"quesail-owned","collections",":listCollectionIds ",
             R"({"collectionIds":["owned"]})","owned"},
         {DatabaseKind::CosmosDb,"","databases","GET /dbs ",
             R"({"Databases":[{"id":"owned"}]})","owned"},
@@ -8261,8 +8261,8 @@ void NativeDriverTest::additionalHttpBrowsersUseBoundedReadPaths() {
             R"({"QueueUrls":["http://localhost/123/owned"]})","http://localhost/123/owned"},
         {DatabaseKind::ServiceBus,"sub-id/group/owned","queues","/queues?api-version=2024-01-01",
             R"({"value":[{"name":"owned"}]})","owned"},
-        {DatabaseKind::PubSub,"navidog-owned","topics","GET /v1/projects/navidog-owned/topics?pageSize=",
-            R"({"topics":[{"name":"projects/navidog-owned/topics/owned"}]})","projects/navidog-owned/topics/owned"}
+        {DatabaseKind::PubSub,"quesail-owned","topics","GET /v1/projects/quesail-owned/topics?pageSize=",
+            R"({"topics":[{"name":"projects/quesail-owned/topics/owned"}]})","projects/quesail-owned/topics/owned"}
     };
     for (const auto &fixture : fixtures) {
         QTcpServer server;

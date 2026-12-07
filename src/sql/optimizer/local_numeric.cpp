@@ -1,8 +1,8 @@
-#include "navidog/sql/optimizer/interpreter.hpp"
+#include "quesail/sql/optimizer/interpreter.hpp"
 #include <algorithm>
 #include <charconv>
 
-namespace navidog::sql::optimizer {
+namespace quesail::sql::optimizer {
 namespace {
 constexpr std::array<std::uint32_t,10> powers{
     1,10,100,1000,10000,100000,1000000,10000000,100000000,1000000000};
@@ -406,4 +406,4 @@ std::size_t LocalNumeric::hash() const {
     result^=unit+std::size_t{0x9e3779b9u}+(result<<6)+(result>>2);
   return result;
 }
-} // namespace navidog::sql::optimizer
+} // namespace quesail::sql::optimizer

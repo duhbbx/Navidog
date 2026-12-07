@@ -1,6 +1,6 @@
 #include "sqlserver_alter_index.hpp"
-#include "navidog/sql/compiler/outline.hpp"
-#include "navidog/sql/compiler/dialect_features.hpp"
+#include "quesail/sql/compiler/outline.hpp"
+#include "quesail/sql/compiler/dialect_features.hpp"
 #include "conversion_internal.hpp"
 #include "parser.hpp"
 
@@ -9,7 +9,7 @@
 #include <initializer_list>
 #include <unordered_set>
 
-namespace navidog::sql::compiler {
+namespace quesail::sql::compiler {
 namespace {
 using Node = SqlOutlineNode;
 using Kind = ProceduralKind;
@@ -1268,4 +1268,4 @@ SqlOutline outlineSql(Dialect dialect, std::string source, LanguageOptions optio
   return std::move(builder.result);
 }
 
-} // namespace navidog::sql::compiler
+} // namespace quesail::sql::compiler

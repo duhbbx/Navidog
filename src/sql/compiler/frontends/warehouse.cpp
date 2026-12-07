@@ -1,7 +1,7 @@
 #include "frontends.hpp"
 #include <algorithm>
 
-namespace navidog::sql::compiler {
+namespace quesail::sql::compiler {
 Parser::DmlGrammar WarehouseSqlParser::dmlGrammar() const {
   DmlGrammar grammar;
   grammar.updateFrom = context_.options.extension == SqlExtension::BigQuery;
@@ -360,4 +360,4 @@ void WarehouseSqlParser::validateDialectStatement(const Statement &statement) {
     throw ParseFailure{};
   }
 }
-} // namespace navidog::sql::compiler
+} // namespace quesail::sql::compiler

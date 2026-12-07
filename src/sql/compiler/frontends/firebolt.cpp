@@ -5,7 +5,7 @@
 #include <set>
 #include <unordered_map>
 
-namespace navidog::sql::compiler {
+namespace quesail::sql::compiler {
 namespace {
 using IndexAction = FireboltPrimaryIndexAction;
 
@@ -362,4 +362,4 @@ void validateFireboltTable(Compilation &c, const ModelStatement &query, const Ta
   }
   if (!ddl.definitions.empty()) validateFireboltKeys(c, query, catalog);
 }
-} // namespace navidog::sql::compiler
+} // namespace quesail::sql::compiler

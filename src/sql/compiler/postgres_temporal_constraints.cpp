@@ -1,11 +1,11 @@
 #include "postgres_temporal_constraints.hpp"
-#include "navidog/sql/compiler/dialect_features.hpp"
+#include "quesail/sql/compiler/dialect_features.hpp"
 #include "parser.hpp"
 #include <algorithm>
 #include <array>
 #include <iterator>
 
-namespace navidog::sql::compiler {
+namespace quesail::sql::compiler {
 std::optional<PgBuiltinRange> postgresBuiltinRange(const SqlType &type) {
   static constexpr std::string_view ranges[][2] = {
       {"int4range", "int4multirange"}, {"int8range", "int8multirange"},
@@ -177,4 +177,4 @@ void validatePostgresConstraints(Compilation &c, const ModelStatement &q, const 
       for (const auto &constraint : action.column->constraints) check(constraint);
   }
 }
-} // namespace navidog::sql::compiler
+} // namespace quesail::sql::compiler

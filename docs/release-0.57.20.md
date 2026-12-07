@@ -1,4 +1,4 @@
-# Navidog 0.57.20
+# Quesail 0.57.20
 
 - Clear formatting status after SQL formatting succeeds in all shared SQL previews, query editors, object definition editors and query snippet editors.
 - Also clear status when SQL already matches the selected style. Keep progress, failure and stale-result messages, and preserve single-step undo in editable SQL.

@@ -2,7 +2,7 @@
 #include "components.hpp"
 #include "editor_completion.hpp"
 #include "export_paths.hpp"
-#include "navidog/redis_commands.hpp"
+#include "quesail/redis_commands.hpp"
 #include "message_dialog.hpp"
 #include "query_session_controller.hpp"
 #include "result_model.hpp"
@@ -21,11 +21,11 @@
 #include <utility>
 
 namespace {
-using navidog::ui::Button;
-using Icon = navidog::ui::QuickActionIcon;
+using quesail::ui::Button;
+using Icon = quesail::ui::QuickActionIcon;
 
 bool sensitiveRedisCommand(const QString &command) {
-    const auto parsed = navidog::parseRedisCommand(command);
+    const auto parsed = quesail::parseRedisCommand(command);
     const auto verb = parsed.arguments.value(0).toUpper();
     const auto subcommand = parsed.arguments.value(1).toUpper();
     return verb == "AUTH" || verb == "HELLO" || (verb == "ACL" && subcommand == "SETUSER") ||
@@ -51,8 +51,8 @@ QTableView *resultsTable(ResultModel *&model, const QString &name) {
     return table;
 }
 
-navidog::ui::TextInput *textInput(const QString &name, const QString &placeholder, int maximum = 1024) {
-    auto *input = new navidog::ui::TextInput;
+quesail::ui::TextInput *textInput(const QString &name, const QString &placeholder, int maximum = 1024) {
+    auto *input = new quesail::ui::TextInput;
     input->setObjectName(name);
     input->setPlaceholderText(placeholder);
     input->setAccessibleName(placeholder);
@@ -61,9 +61,9 @@ navidog::ui::TextInput *textInput(const QString &name, const QString &placeholde
 }
 
 }
-class RedisConsoleInput final : public navidog::ui::TextInput {
+class RedisConsoleInput final : public quesail::ui::TextInput {
 public:
-    RedisConsoleInput(const navidog::ConnectionProfile &profile, const QString &database, QWidget *host)
+    RedisConsoleInput(const quesail::ConnectionProfile &profile, const QString &database, QWidget *host)
         : TextInput(host), completion_([this] { return std::pair{text(), cursorPosition()}; }, this),
           suggestions_(new QListWidget(host)) {
         setObjectName("redisInlineInput");
@@ -192,8 +192,8 @@ private:
     int historyPosition_ = 0;
 };
 
-RedisWorkspaceTools::RedisWorkspaceTools(QWidget *details, const navidog::ConnectionProfile &profile,
-                                         navidog::QueryService &service, Resolve resolve,
+RedisWorkspaceTools::RedisWorkspaceTools(QWidget *details, const quesail::ConnectionProfile &profile,
+                                         quesail::QueryService &service, Resolve resolve,
                                          std::function<void(QVector<QByteArray>)> openExternal, QWidget *parent)
     : QTabWidget(parent), service_(&service), resolve_(std::move(resolve)), profileId_(profile.id),
       database_(profile.database.isEmpty() ? QStringLiteral("0") : profile.database),
@@ -201,14 +201,14 @@ RedisWorkspaceTools::RedisWorkspaceTools(QWidget *details, const navidog::Connec
     setObjectName("redisWorkspaceTools");
     setDocumentMode(true);
     for (auto &id : sessions_) id = QuerySessionController::createLocalResultSessionId();
-    if (details) addTab(details, navidog::ui::quickActionIcon(Icon::Key, false), "键详情");
+    if (details) addTab(details, quesail::ui::quickActionIcon(Icon::Key, false), "键详情");
     createConsole(profile, std::move(openExternal));
     if (standalone_) tabBar()->hide();
     else {
         createPubSub();
         createSlowLog();
     }
-    connect(&service, &navidog::QueryService::completed, this, &RedisWorkspaceTools::completed);
+    connect(&service, &quesail::QueryService::completed, this, &RedisWorkspaceTools::completed);
 }
 
 RedisWorkspaceTools::~RedisWorkspaceTools() { disconnectSessions(); }
@@ -253,17 +253,17 @@ bool RedisWorkspaceTools::submit(Lane lane, const QString &command, std::optiona
     return submitResolved(lane, *target, command, std::move(request));
 }
 
-bool RedisWorkspaceTools::submitResolved(Lane lane, navidog::ConnectionProfile profile, const QString &command,
+bool RedisWorkspaceTools::submitResolved(Lane lane, quesail::ConnectionProfile profile, const QString &command,
                                          std::optional<Request> request, bool confirmedFlush) {
     if (!service_ || busy_[lane]) return false;
     profile.database = database_;
     profile.readOnly |= readOnly_;
     profile.advanced.initialSql.clear();
-    navidog::QueryExecutionOptions options;
+    quesail::QueryExecutionOptions options;
     options.sessionId = sessions_[lane];
     options.confirmedRedisFlush = confirmedFlush;
     options.redisOperation = std::move(request);
-    navidog::QueryLimits limits;
+    quesail::QueryLimits limits;
     limits.maxRows = lane==Console ? consoleLimit_->value() : lane==SlowLog ? 500 : 128;
     limits.maxBytes = 2 * 1024 * 1024;
     limits.maxCellBytes = 8192;
@@ -272,20 +272,20 @@ bool RedisWorkspaceTools::submitResolved(Lane lane, navidog::ConnectionProfile p
     return true;
 }
 
-void RedisWorkspaceTools::createConsole(const navidog::ConnectionProfile &profile,
+void RedisWorkspaceTools::createConsole(const quesail::ConnectionProfile &profile,
                                         std::function<void(QVector<QByteArray>)> openExternal) {
     auto *page = new QWidget;
     auto *layout = new QVBoxLayout(page);
     layout->setContentsMargins(4, 6, 4, 2);
     auto *actions = new QHBoxLayout;
-    navidog::ui::compactToolbarRow(actions, 0, 0, 0);
+    quesail::ui::compactToolbarRow(actions, 0, 0, 0);
     if (readOnly_) actions->addWidget(plainLabel("只读"));
     consoleReplay_=new Button("重新运行", "redisConsoleReplay", Icon::Refresh);
     consoleReplay_->setEnabled(false);
     consoleReplay_->setToolTip("重新运行最近一次可重复的读取命令");
     actions->addWidget(consoleReplay_);
     connect(consoleReplay_,&Button::clicked,this,[this] { executeCommands(replayCommand_); });
-    consoleLimit_=new navidog::ui::NumberInput;
+    consoleLimit_=new quesail::ui::NumberInput;
     consoleLimit_->setObjectName("redisConsoleRowLimit");
     consoleLimit_->setAccessibleName("每条命令的返回行数上限");
     consoleLimit_->setRange(1,5000);
@@ -302,11 +302,11 @@ void RedisWorkspaceTools::createConsole(const navidog::ConnectionProfile &profil
         auto *batch = new Button("多条命令", "redisConsoleBatch", Icon::Run);
         connect(batch, &Button::clicked, this, [this] {
             if (busy_[Console]) return;
-            navidog::ui::Dialog dialog(this);
+            quesail::ui::Dialog dialog(this);
             dialog.setWindowTitle("运行 Redis 命令");
             dialog.resize(580, 330);
             auto *layout = new QVBoxLayout(&dialog);
-            auto *script = new navidog::ui::MultiLineInput;
+            auto *script = new quesail::ui::MultiLineInput;
             script->setFont(QFontDatabase::systemFont(QFontDatabase::FixedFont));
             script->setPlaceholderText("每行一条 Redis 命令");
             layout->addWidget(script, 1);
@@ -322,7 +322,7 @@ void RedisWorkspaceTools::createConsole(const navidog::ConnectionProfile &profil
     auto *clear = new Button("清屏", "redisClearConsole", Icon::Erase);
     actions->addWidget(clear);
     layout->addLayout(actions);
-    console_ = new navidog::ui::MultiLineInput;
+    console_ = new quesail::ui::MultiLineInput;
     console_->setObjectName("redisInlineConsole");
     console_->setAccessibleName("Redis 命令输出");
     console_->setReadOnly(true);
@@ -336,32 +336,32 @@ void RedisWorkspaceTools::createConsole(const navidog::ConnectionProfile &profil
     auto* resultLayout=new QVBoxLayout(resultPage);
     resultLayout->setContentsMargins(4,4,4,4);
     auto* resultToolbar=new QHBoxLayout;
-    consoleResults_=new navidog::ui::Select;
+    consoleResults_=new quesail::ui::Select;
     consoleResults_->setObjectName("redisConsoleResultPicker");
     consoleResults_->setAccessibleName("Redis 结果集");
     resultToolbar->addWidget(consoleResults_);
     consoleResultStatus_=plainLabel();
     resultToolbar->addWidget(consoleResultStatus_,1);
     resultLayout->addLayout(resultToolbar);
-    auto* resultGrid=new navidog::ui::ObjectGrid;
+    auto* resultGrid=new quesail::ui::ObjectGrid;
     resultGrid->setObjectName("redisConsoleResultGrid");
     consoleResultModel_=new ResultModel(resultGrid);
     resultGrid->setModel(consoleResultModel_);
-    navidog::ui::configureResultGrid(resultGrid);
+    quesail::ui::configureResultGrid(resultGrid);
     resultGrid->setColumnWidth(1,360);
     resultLayout->addWidget(resultGrid,1);
     auto* columns=new Button("字段筛选","redisResultColumns",Icon::Filter);
-    connect(columns,&Button::clicked,this,[resultGrid] { navidog::ui::editResultColumns(*resultGrid); });
+    connect(columns,&Button::clicked,this,[resultGrid] { quesail::ui::editResultColumns(*resultGrid); });
     resultToolbar->addWidget(columns);
     auto* jump=new Button("跳转列","redisResultJumpColumn",Icon::Search);
-    connect(jump,&Button::clicked,this,[resultGrid] { navidog::ui::jumpToResultColumn(*resultGrid); });
+    connect(jump,&Button::clicked,this,[resultGrid] { quesail::ui::jumpToResultColumn(*resultGrid); });
     resultToolbar->addWidget(jump);
     auto* exportResult=new Button("导出","redisResultExport",Icon::Export);
-    connect(exportResult,&Button::clicked,this,[this, context=navidog::ui::exportContext(profile,database_), driver=profile.driver] {
+    connect(exportResult,&Button::clicked,this,[this, context=quesail::ui::exportContext(profile,database_), driver=profile.driver] {
         const auto index=consoleResults_->currentIndex();
         if (index<0 || index>=resultPages_.size()) return;
         try {
-            const auto path=navidog::ui::exportCachedResult(this,resultPages_[index],context,"Redis 命令结果",driver,{});
+            const auto path=quesail::ui::exportCachedResult(this,resultPages_[index],context,"Redis 命令结果",driver,{});
             if (!path.isEmpty()) consoleResultStatus_->setText("已提交导出任务");
         } catch (const std::exception& error) {
             consoleResultStatus_->setText(QString::fromUtf8(error.what()));
@@ -416,7 +416,7 @@ void RedisWorkspaceTools::createConsole(const navidog::ConnectionProfile &profil
     editor->showHint = [hint](const QString &detail) {
         hint->setText(detail.startsWith("Redis ") ? QString{} : detail);
     };
-    addTab(page, navidog::ui::quickActionIcon(Icon::Terminal, false), "命令行");
+    addTab(page, quesail::ui::quickActionIcon(Icon::Terminal, false), "命令行");
 }
 
 void RedisWorkspaceTools::sendConsole() {
@@ -430,21 +430,21 @@ void RedisWorkspaceTools::executeCommands(const QString &command) {
         appendConsole("命令超过 64 KiB", QColor("#ffc0a9"));
         return;
     }
-    using Command = navidog::RedisConsoleCommand;
+    using Command = quesail::RedisConsoleCommand;
     const auto lines = command.split('\n');
     bool flushDatabase = false;
     bool flushInstance = false;
     bool canReplay=true;
     for (const auto &line : lines) {
-        const auto parsed = navidog::parseRedisCommand(line);
+        const auto parsed = quesail::parseRedisCommand(line);
         if (!parsed.error.isEmpty()) {
             appendConsole(parsed.error, QColor("#ffc0a9"));
             return;
         }
         if (!parsed.arguments.isEmpty())
-            canReplay &= navidog::isRedisReadCommand(parsed.arguments) &&
-                navidog::classifyRedisConsoleCommand(parsed)==Command::Ordinary;
-        switch (navidog::classifyRedisConsoleCommand(parsed)) {
+            canReplay &= quesail::isRedisReadCommand(parsed.arguments) &&
+                quesail::classifyRedisConsoleCommand(parsed)==Command::Ordinary;
+        switch (quesail::classifyRedisConsoleCommand(parsed)) {
         case Command::FlushDatabase: flushDatabase = true; break;
         case Command::FlushInstance: flushInstance = true; break;
         case Command::SwitchDatabase:
@@ -462,14 +462,14 @@ void RedisWorkspaceTools::executeCommands(const QString &command) {
         QStringList commands;
         if (flushDatabase) commands << "FLUSHDB";
         if (flushInstance) commands << "FLUSHALL";
-        const auto node = target->redis.mode == navidog::RedisMode::Cluster
+        const auto node = target->redis.mode == quesail::RedisMode::Cluster
             ? QStringLiteral("集群命令连接所在节点的")
-            : target->redis.mode == navidog::RedisMode::Sentinel ? QStringLiteral("当前主节点的") : QString{};
+            : target->redis.mode == quesail::RedisMode::Sentinel ? QStringLiteral("当前主节点的") : QString{};
         const auto scope = flushInstance ? QString("清空%1所有逻辑库的键。").arg(node)
                                          : QString("清空%1db%2 中的所有键。").arg(node, database_);
         const auto message = QString("%1（%2:%3）\n%4 将%5\n此操作无法撤销。")
             .arg(target->name, target->host).arg(target->port).arg(commands.join("、"), scope);
-        if (navidog::ui::MessageDialog::warning(this, "确认 Redis 清库", message,
+        if (quesail::ui::MessageDialog::warning(this, "确认 Redis 清库", message,
                 QMessageBox::Yes | QMessageBox::Cancel, QMessageBox::Cancel) != QMessageBox::Yes) {
             appendConsole("已取消清库，命令未发送。");
             return;
@@ -484,7 +484,7 @@ void RedisWorkspaceTools::executeCommands(const QString &command) {
     QStringList transcript;
     for (const auto &line : lines) {
         if (line.trimmed().isEmpty()) continue;
-        const auto parsed = navidog::parseRedisCommand(line);
+        const auto parsed = quesail::parseRedisCommand(line);
         const auto verb = parsed.arguments.value(0).toUpper();
         const auto shown = sensitiveRedisCommand(line) ? QString::fromLatin1(verb) + " ••••" : line;
         if (lines.size() == 1) input_->remember(line);
@@ -575,7 +575,7 @@ void RedisWorkspaceTools::createPubSub() {
         if (!publishChannel_->text().isEmpty())
             requestPubSub(Operation::PubSubPublish, publishChannel_->text().toUtf8(), message_->text().toUtf8());
     });
-    addTab(page, navidog::ui::quickActionIcon(Icon::Network, false), "发布／订阅");
+    addTab(page, quesail::ui::quickActionIcon(Icon::Network, false), "发布／订阅");
     pubTimer_.setInterval(300);
     connect(&pubTimer_, &QTimer::timeout, this, [this] {
         if (pubConnected_ && !busy_[PubSub]) requestPubSub(Operation::PubSubRead);
@@ -630,9 +630,9 @@ void RedisWorkspaceTools::createSlowLog() {
     auto *layout = new QVBoxLayout(page);
     layout->setContentsMargins(4, 6, 4, 2);
     auto *actions = new QHBoxLayout;
-    navidog::ui::compactToolbarRow(actions, 0, 0, 0);
+    quesail::ui::compactToolbarRow(actions, 0, 0, 0);
     actions->addWidget(plainLabel("条数"));
-    slowCount_ = new navidog::ui::NumberInput;
+    slowCount_ = new quesail::ui::NumberInput;
     slowCount_->setAccessibleName("慢日志条数");
     slowCount_->setRange(1, 500);
     slowCount_->setValue(100);
@@ -656,10 +656,10 @@ void RedisWorkspaceTools::createSlowLog() {
             slowStatus_->setText("连接暂不可用，请稍后重试");
         }
     });
-    addTab(page, navidog::ui::quickActionIcon(Icon::Document, false), "慢日志");
+    addTab(page, quesail::ui::quickActionIcon(Icon::Document, false), "慢日志");
 }
 
-void RedisWorkspaceTools::completed(const navidog::QueryOutcome &outcome) {
+void RedisWorkspaceTools::completed(const quesail::QueryOutcome &outcome) {
     const auto found = std::find(sessions_.cbegin(), sessions_.cend(), outcome.sessionId);
     if (found == sessions_.cend()) return;
     const auto lane = Lane(found - sessions_.cbegin());
@@ -728,11 +728,11 @@ void RedisWorkspaceTools::completed(const navidog::QueryOutcome &outcome) {
 }
 
 
-RedisConsolePane::RedisConsolePane(const navidog::ConnectionProfile &profile, navidog::QueryService &service,
+RedisConsolePane::RedisConsolePane(const quesail::ConnectionProfile &profile, quesail::QueryService &service,
                                    RedisWorkspaceTools::Resolve resolve, QWidget *parent)
     : WorkspacePane(parent) {
     setObjectName("redisConsolePane");
-    kind = navidog::WorkspaceTabKind::RedisConsole;
+    kind = quesail::WorkspaceTabKind::RedisConsole;
     profileId = profile.id;
     database = profile.database.isEmpty() ? QStringLiteral("0") : profile.database;
     auto *layout = new QVBoxLayout(this);

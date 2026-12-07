@@ -1,5 +1,5 @@
 #include "intersystems_atelier.hpp"
-#include "navidog/ssh_tunnel.hpp"
+#include "quesail/ssh_tunnel.hpp"
 
 #include <QHostAddress>
 #include <QJsonArray>
@@ -8,7 +8,7 @@
 #include <QXmlStreamReader>
 #include <stdexcept>
 
-namespace navidog {
+namespace quesail {
 namespace {
 constexpr qsizetype maxClassBytes = 4 * 1024 * 1024;
 

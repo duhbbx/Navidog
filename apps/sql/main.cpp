@@ -1,18 +1,18 @@
-#include "navidog/sql/compiler/compiler.hpp"
-#include "navidog/sql/compiler/conversion.hpp"
-#include "navidog/sql/compiler/dialect_features.hpp"
-#include "navidog/sql/compiler/formatter.hpp"
-#include "navidog/sql/compiler/script_context.hpp"
-#include "navidog/sql/optimizer/optimizer.hpp"
-#include "navidog/sql/optimizer/interpreter.hpp"
-#include "navidog/sql/optimizer/materialized_view.hpp"
-#include "navidog/sql/optimizer/plan_sql.hpp"
+#include "quesail/sql/compiler/compiler.hpp"
+#include "quesail/sql/compiler/conversion.hpp"
+#include "quesail/sql/compiler/dialect_features.hpp"
+#include "quesail/sql/compiler/formatter.hpp"
+#include "quesail/sql/compiler/script_context.hpp"
+#include "quesail/sql/optimizer/optimizer.hpp"
+#include "quesail/sql/optimizer/interpreter.hpp"
+#include "quesail/sql/optimizer/materialized_view.hpp"
+#include "quesail/sql/optimizer/plan_sql.hpp"
 #include <algorithm>
 #include <charconv>
 #include <fstream>
 #include <iostream>
 
-using namespace navidog::sql::compiler;
+using namespace quesail::sql::compiler;
 namespace {
 enum class VersionOption { None, MariaDb, MySql, TiDb, OceanBase, Oracle, Postgres, Sqlite, SqlServer, Compatibility,
                            SqlServerAnsiNulls, SqlServerQuotedIdentifier, Db2LargeAggregation, Db2DecimalMode,
@@ -139,7 +139,7 @@ bool readVersion(VersionOption option, std::string_view value, LanguageOptions &
 }
 int rewriteUsingDeclarations(const std::string &path, std::string query,
                              const LanguageOptions &options, bool allowPartial) {
-  using namespace navidog::sql::optimizer;
+  using namespace quesail::sql::optimizer;
   std::ifstream input(path, std::ios::binary);
   if (!input) {
     std::cerr << "Cannot open materialization declarations\n";
@@ -239,12 +239,12 @@ int main(int argc, char **argv) {
   NameResolutionContext names;
   LanguageOptions options, targetLanguage;
   std::optional<Dialect> targetVersionDialect;
-  navidog::sql::optimizer::LocalRow bindings;
-  navidog::sql::optimizer::LocalExchangeSpec exchange;
+  quesail::sql::optimizer::LocalRow bindings;
+  quesail::sql::optimizer::LocalExchangeSpec exchange;
   bool exchangeCountSpecified=false;
   std::string path;
   auto usage = [] {
-    std::cerr << "Usage: navidog-sql --dialect "
+    std::cerr << "Usage: quesail-sql --dialect "
                  "mysql|postgresql|oracle|sqlite|sqlserver|mariadb|oceanbase|tidb|"
                  "duckdb|clickhouse|cockroachdb|doris|starrocks|yugabytedb|opengauss|h2|db2|firebird|dameng|trino|"
                  "dolt|greatsql|polardb-mysql|selectdb|timescaledb|turso|cloudflare-d1|rqlite|"
@@ -261,9 +261,9 @@ int main(int argc, char **argv) {
                  "[--opengauss-version major[.minor[.patch]]] [--opengauss-mode A|B|C|PG] "
                  "[--product-version major[.minor[.patch]]] [file|-]\n"
                  "       Conversion accepts independent --target-<version option>, for example --target-postgres-major 18.\n"
-                 "       navidog-sql --dialect postgresql --evaluate --exchange-key column "
+                 "       quesail-sql --dialect postgresql --evaluate --exchange-key column "
                  "[--exchange-key column]... [--exchange-partitions 4] [file|-]\n"
-                 "       navidog-sql --dialect postgresql --rewrite-materialized-view declarations.sql "
+                 "       quesail-sql --dialect postgresql --rewrite-materialized-view declarations.sql "
                  "--verified-materialized-snapshot [--allow-partial-materialization] [query.sql|-]\n";
   };
   for (int i = 1; i < argc; ++i) {
@@ -341,7 +341,7 @@ int main(int argc, char **argv) {
       }
     }
     else if (arg == "--bind" && i + 1 < argc) {
-      auto value=navidog::sql::optimizer::parseLocalBinding(argv[++i]);
+      auto value=quesail::sql::optimizer::parseLocalBinding(argv[++i]);
       if (!value || bindings.size()>=1024) {
         std::cerr << "--bind needs an integer, exact decimal, true, false or null with at most 1024 arguments\n";
         return 2;
@@ -554,7 +554,7 @@ int main(int argc, char **argv) {
       reportDiagnostics(result->diagnostics);
       return 1;
     }
-    using namespace navidog::sql::optimizer;
+    using namespace quesail::sql::optimizer;
     Interpretation rows;
     if (!exchange.keys.empty()) rows=interpretPartitioned(result->model,exchange);
     else if (bindings.empty()) rows=interpret(result->model);
@@ -566,7 +566,7 @@ int main(int argc, char **argv) {
       }
       rows=executeLocalQuery(*prepared.query,bindings);
     }
-    if (rows.ok()) std::cout << navidog::sql::optimizer::dumpInterpretation(rows) << '\n';
+    if (rows.ok()) std::cout << quesail::sql::optimizer::dumpInterpretation(rows) << '\n';
     else reportDiagnostics(rows.diagnostics);
     return rows.ok() ? 0 : 1;
   }
@@ -575,8 +575,8 @@ int main(int argc, char **argv) {
       reportDiagnostics(result->diagnostics);
       return 1;
     }
-    using namespace navidog::sql::optimizer;
-    const auto plan=navidog::sql::optimizer::optimize(result->model);
+    using namespace quesail::sql::optimizer;
+    const auto plan=quesail::sql::optimizer::optimize(result->model);
     if (!plan.ok()) {
       reportDiagnostics(plan.diagnostics);
       return 1;
@@ -594,8 +594,8 @@ int main(int argc, char **argv) {
       std::cerr << "--optimize cannot be combined with --ast/--emit\n";
       return 2;
     }
-    auto plan = navidog::sql::optimizer::optimize(result->model);
-    std::cout << navidog::sql::optimizer::dumpOptimization(plan) << '\n';
+    auto plan = quesail::sql::optimizer::optimize(result->model);
+    std::cout << quesail::sql::optimizer::dumpOptimization(plan) << '\n';
     return plan.ok() ? 0 : 1;
   }
   if (emitDialect && result->ok()) {

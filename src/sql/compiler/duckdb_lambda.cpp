@@ -2,7 +2,7 @@
 #include <algorithm>
 #include <unordered_set>
 
-namespace navidog::sql::compiler {
+namespace quesail::sql::compiler {
 std::optional<DuckDbLambdaFunction> duckDbLambdaFunction(const std::vector<std::string> &name) {
   using Kind = DuckDbLambdaFunction;
   if (name.empty() || name.size() > 3 ||
@@ -153,4 +153,4 @@ void validateDuckDbLambdas(Compilation &c) {
     }
   }
 }
-} // namespace navidog::sql::compiler
+} // namespace quesail::sql::compiler

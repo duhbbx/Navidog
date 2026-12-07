@@ -1,5 +1,5 @@
-#include "navidog/sql/optimizer/interpreter.hpp"
-#include "navidog/sql/compiler/operator_catalog.hpp"
+#include "quesail/sql/optimizer/interpreter.hpp"
+#include "quesail/sql/compiler/operator_catalog.hpp"
 #include "optimizer_internal.hpp"
 #include <algorithm>
 #include <array>
@@ -17,7 +17,7 @@
 #include <unordered_map>
 #include <unordered_set>
 
-namespace navidog::sql::optimizer {
+namespace quesail::sql::optimizer {
 class PreparedLocalQuery {
 public:
   const LogicalPlan plan;
@@ -4144,4 +4144,4 @@ std::optional<LocalValue> parseLocalBinding(std::string_view text) {
   if (auto decimal=LocalNumeric::parse(text)) return LocalValue{std::move(*decimal)};
   return {};
 }
-} // namespace navidog::sql::optimizer
+} // namespace quesail::sql::optimizer

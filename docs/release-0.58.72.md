@@ -1,4 +1,4 @@
-# Navidog 0.58.72
+# Quesail 0.58.72
 
 - New table tabs focus the table name. Untouched table and source drafts close directly, and length-only fields disable the scale cell.
 - Table design offers searchable server choices for MySQL-family engine, character set, and collation, as well as row format choices.

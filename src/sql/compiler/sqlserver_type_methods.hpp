@@ -1,9 +1,9 @@
 #pragma once
 
-#include "navidog/sql/compiler/compiler.hpp"
+#include "quesail/sql/compiler/compiler.hpp"
 #include <array>
 
-namespace navidog::sql::compiler {
+namespace quesail::sql::compiler {
 inline constexpr std::string_view sqlServerXmlContextNode = "sqlserver-xml-context-node";
 enum class SqlServerMethodOwner { HierarchyId, Xml };
 enum class SqlServerMethodResult { HierarchyId, SmallInt, Bit, NVarChar4000, Xml, LiteralType };
@@ -36,4 +36,4 @@ std::string_view sqlServerMethodResultName(SqlServerMethodResult result);
 const SqlServerTypeMethod *sqlServerTypeMethod(SqlServerMethodOwner owner, std::string_view method, bool staticMethod);
 SqlType sqlServerFixedMethodType(const SqlServerTypeMethod &method);
 bool sqlServerForbiddenXmlValueType(const SqlType &type);
-} // namespace navidog::sql::compiler
+} // namespace quesail::sql::compiler

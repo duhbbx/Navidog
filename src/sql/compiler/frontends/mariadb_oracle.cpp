@@ -1,6 +1,6 @@
 #include "frontends.hpp"
 
-namespace navidog::sql::compiler {
+namespace quesail::sql::compiler {
 
 std::pair<std::string, int> MariaDbOracleParser::binaryOperator() const {
   if (at("||")) return {"CONCAT", 80}; // MariaDB Oracle mode shares the additive precedence.
@@ -45,4 +45,4 @@ void MariaDbOracleParser::afterSelectFrom(SelectStatement &statement) {
   }
 }
 
-} // namespace navidog::sql::compiler
+} // namespace quesail::sql::compiler

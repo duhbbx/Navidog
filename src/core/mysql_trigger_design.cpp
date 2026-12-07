@@ -1,9 +1,9 @@
-#include "navidog/mysql_trigger_design.hpp"
-#include "navidog/sql.hpp"
+#include "quesail/mysql_trigger_design.hpp"
+#include "quesail/sql.hpp"
 #include <QJsonArray>
 #include <stdexcept>
 
-namespace navidog {
+namespace quesail {
 namespace {
 [[noreturn]] void fail(const QString &message) { throw std::runtime_error(message.toStdString()); }
 QString literal(const QString &value) {

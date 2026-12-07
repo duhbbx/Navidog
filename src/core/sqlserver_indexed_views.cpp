@@ -1,11 +1,11 @@
-#include "navidog/sqlserver_indexed_views.hpp"
-#include "navidog/sql.hpp"
-#include "navidog/view_design.hpp"
+#include "quesail/sqlserver_indexed_views.hpp"
+#include "quesail/sql.hpp"
+#include "quesail/view_design.hpp"
 
 #include <algorithm>
 #include <QSet>
 
-namespace navidog {
+namespace quesail {
 namespace {
 constexpr auto driver = DatabaseKind::SQLServer;
 const QStringList sessionOptions{

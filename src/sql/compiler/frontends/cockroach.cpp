@@ -1,7 +1,7 @@
 #include "frontends.hpp"
-#include "navidog/sql/compiler/dialect_features.hpp"
+#include "quesail/sql/compiler/dialect_features.hpp"
 
-namespace navidog::sql::compiler {
+namespace quesail::sql::compiler {
 Parser::DmlGrammar CockroachParser::dmlGrammar() const {
   auto grammar = PostgreSQLParser::dmlGrammar();
   const DialectProfile profile{context_.dialect, context_.options.extension};
@@ -80,4 +80,4 @@ void CockroachParser::historicalReadClause(SelectStatement &query) {
   if (!query.tables.empty() && historicalReadAhead())
     query.systemTime = historicalTimestamp();
 }
-} // namespace navidog::sql::compiler
+} // namespace quesail::sql::compiler

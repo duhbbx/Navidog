@@ -47,14 +47,14 @@ int locateInBlocks(const QTextDocument &document, const QString &needle, int fro
 
 void SqlEditor::showFind(bool replace){
     if(!findDialog_){
-        findDialog_=new navidog::ui::Dialog(this);findDialog_->setObjectName("sqlFindDialog");
+        findDialog_=new quesail::ui::Dialog(this);findDialog_->setObjectName("sqlFindDialog");
         findDialog_->setWindowTitle("查找 SQL");findDialog_->setModal(false);findDialog_->resize(560,210);
         auto* layout=new QVBoxLayout(findDialog_);layout->setSpacing(10);auto* form=new QFormLayout;form->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);form->setLabelAlignment(Qt::AlignLeft);
-        findText_=new navidog::ui::TextInput;findText_->setObjectName("sqlFindText");findText_->setMaxLength(4096);form->addRow("查找：",findText_);layout->addLayout(form);
+        findText_=new quesail::ui::TextInput;findText_->setObjectName("sqlFindText");findText_->setMaxLength(4096);form->addRow("查找：",findText_);layout->addLayout(form);
         replaceRow_=new QWidget;auto* replaceLayout=new QFormLayout(replaceRow_);replaceLayout->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);replaceLayout->setLabelAlignment(Qt::AlignLeft);replaceLayout->setContentsMargins(0,0,0,0);
-        replaceText_=new navidog::ui::TextInput;replaceText_->setObjectName("sqlReplaceText");replaceText_->setMaxLength(65536);replaceLayout->addRow("替换为：",replaceText_);layout->addWidget(replaceRow_);
-        auto* flags=new QHBoxLayout;findCase_=new navidog::ui::CheckBox("区分大小写");findCase_->setObjectName("sqlFindCase");findWord_=new navidog::ui::CheckBox("整词匹配");findWord_->setObjectName("sqlFindWord");flags->addWidget(findCase_);flags->addWidget(findWord_);flags->addStretch();layout->addLayout(flags);
-        auto* buttons=new QHBoxLayout;auto add=[&](const QString& text,const QString& name,auto callback){auto* button=new navidog::ui::PushButton(text);button->setObjectName(name);connect(button,&QPushButton::clicked,this,callback);buttons->addWidget(button);return button;};
+        replaceText_=new quesail::ui::TextInput;replaceText_->setObjectName("sqlReplaceText");replaceText_->setMaxLength(65536);replaceLayout->addRow("替换为：",replaceText_);layout->addWidget(replaceRow_);
+        auto* flags=new QHBoxLayout;findCase_=new quesail::ui::CheckBox("区分大小写");findCase_->setObjectName("sqlFindCase");findWord_=new quesail::ui::CheckBox("整词匹配");findWord_->setObjectName("sqlFindWord");flags->addWidget(findCase_);flags->addWidget(findWord_);flags->addStretch();layout->addLayout(flags);
+        auto* buttons=new QHBoxLayout;auto add=[&](const QString& text,const QString& name,auto callback){auto* button=new quesail::ui::PushButton(text);button->setObjectName(name);connect(button,&QPushButton::clicked,this,callback);buttons->addWidget(button);return button;};
         add("上一个","sqlFindPrevious",[this]{findNext(true);});auto* next=add("下一个","sqlFindNext",[this]{findNext();});next->setDefault(true);
         auto* one=add("替换","sqlReplaceOne",[this]{replaceCurrent();});auto* all=add("全部替换","sqlReplaceAll",[this]{replaceAll();});
         one->setProperty("replaceAction",true);all->setProperty("replaceAction",true);

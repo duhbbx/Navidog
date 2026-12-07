@@ -1,4 +1,4 @@
-#include "navidog/sqlserver_view_rename.hpp"
+#include "quesail/sqlserver_view_rename.hpp"
 #include <algorithm>
 #include "object_dialogs.hpp"
 #include "editor.hpp"
@@ -10,7 +10,7 @@
 #include <QStandardItemModel>
 #include <QTabWidget>
 
-namespace navidog::ui {
+namespace quesail::ui {
 ObjectDetailsDialog::ObjectDetailsDialog(const ConnectionProfile& profile, const CatalogNode& node,
                                          QWidget* parent)
     : Dialog(parent), namespaceDetails_(node.kind == "schema" || node.kind == "database"),

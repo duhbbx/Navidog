@@ -1,7 +1,7 @@
 #include "parser.hpp"
 #include <algorithm>
 
-namespace navidog::sql::compiler {
+namespace quesail::sql::compiler {
 std::string_view rowPolicyCommandName(RowPolicyCommand command) {
   switch (command) {
   case RowPolicyCommand::All: return "ALL";
@@ -148,4 +148,4 @@ Statement Parser::rowPolicyStatement() {
   statement.rowPolicy = std::move(policy);
   return statement;
 }
-} // namespace navidog::sql::compiler
+} // namespace quesail::sql::compiler

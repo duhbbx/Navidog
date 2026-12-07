@@ -1,12 +1,12 @@
-#include "navidog/query_safety.hpp"
-#include "navidog/remote_sqlite.hpp"
-#include "navidog/database.hpp"
-#include "navidog/database_sql.hpp"
-#include "navidog/document_commands.hpp"
-#include "navidog/query_context.hpp"
-#include "navidog/query_parameters.hpp"
-#include "navidog/redis_commands.hpp"
-#include "navidog/sql/compiler/conversion.hpp"
+#include "quesail/query_safety.hpp"
+#include "quesail/remote_sqlite.hpp"
+#include "quesail/database.hpp"
+#include "quesail/database_sql.hpp"
+#include "quesail/document_commands.hpp"
+#include "quesail/query_context.hpp"
+#include "quesail/query_parameters.hpp"
+#include "quesail/redis_commands.hpp"
+#include "quesail/sql/compiler/conversion.hpp"
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QRegularExpression>
@@ -17,7 +17,7 @@
 #include <iterator>
 #include <stdexcept>
 
-namespace navidog {
+namespace quesail {
 namespace {
 namespace sc = sql::compiler;
 using Clock = std::chrono::steady_clock;
@@ -398,10 +398,10 @@ QVector<QuerySafetyFinding> inspectCommands(DatabaseKind kind, const QString& te
 QString limitedSelect(DatabaseKind kind, const QByteArray& table, const QByteArray& predicate, int cap) {
     const auto from = " FROM " + QString::fromUtf8(table);
     const auto where = predicate.isEmpty() ? QString{} : " WHERE (" + QString::fromUtf8(predicate) + "\n)";
-    const auto select = QStringLiteral("SELECT 1 AS navidog_row");
+    const auto select = QStringLiteral("SELECT 1 AS quesail_row");
     QString read;
     if (kind == DatabaseKind::SQLServer)
-        read = QString("SELECT TOP (%1) 1 AS navidog_row").arg(cap) + from + where;
+        read = QString("SELECT TOP (%1) 1 AS quesail_row").arg(cap) + from + where;
     else if (usesOracleSql(kind) || kind == DatabaseKind::Dameng)
         read = select + from + (where.isEmpty() ? " WHERE " : where + " AND ") +
             QString("ROWNUM <= %1").arg(cap);
@@ -409,7 +409,7 @@ QString limitedSelect(DatabaseKind kind, const QByteArray& table, const QByteArr
         read = select + from + where + QString(" FETCH FIRST %1 ROWS ONLY").arg(cap);
     else
         read = select + from + where + QString(" LIMIT %1").arg(cap);
-    return "SELECT COUNT(*) FROM (" + read + ") navidog_impact";
+    return "SELECT COUNT(*) FROM (" + read + ") quesail_impact";
 }
 
 int countNative(Database& db, DatabaseKind kind, const QString& command, int cap,
@@ -847,4 +847,4 @@ bool requiresQueryConfirmation(const QuerySafetyFinding& finding, const QuerySaf
         (policy.previewBeforeRun && policy.confirmUnmeasured &&
          finding.impact.status != ImpactStatus::Measured));
 }
-} // namespace navidog
+} // namespace quesail

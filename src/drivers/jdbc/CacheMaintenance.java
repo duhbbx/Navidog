@@ -1,11 +1,11 @@
-package app.navidog.jdbc;
+package app.quesail.jdbc;
 
 import java.lang.reflect.Array;
 import java.lang.reflect.Method;
 import java.sql.Connection;
 import java.sql.SQLException;
 
-import static app.navidog.jdbc.IrisSources.call;
+import static app.quesail.jdbc.IrisSources.call;
 
 /** Calls Caché's object binding on the already scoped JDBC session. */
 final class CacheMaintenance {

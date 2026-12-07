@@ -1,4 +1,4 @@
-# Navidog 0.54.50
+# Quesail 0.54.50
 
 ## PostgreSQL trigger syntax and completion
 

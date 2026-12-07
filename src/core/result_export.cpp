@@ -1,27 +1,27 @@
-#include "navidog/intersystems.hpp"
+#include "quesail/intersystems.hpp"
 #include "dremio.hpp"
-#include "navidog/informix.hpp"
-#include "navidog/questdb.hpp"
-#include "navidog/tdengine.hpp"
-#include "navidog/cnosdb.hpp"
-#include "navidog/olap_workbench.hpp"
-#include "navidog/spanner.hpp"
-#include "navidog/hana.hpp"
-#include "navidog/bigquery.hpp"
-#include "navidog/warehouse_data_edit.hpp"
-#include "navidog/result_export.hpp"
-#include "navidog/vector_service.hpp"
+#include "quesail/informix.hpp"
+#include "quesail/questdb.hpp"
+#include "quesail/tdengine.hpp"
+#include "quesail/cnosdb.hpp"
+#include "quesail/olap_workbench.hpp"
+#include "quesail/spanner.hpp"
+#include "quesail/hana.hpp"
+#include "quesail/bigquery.hpp"
+#include "quesail/warehouse_data_edit.hpp"
+#include "quesail/result_export.hpp"
+#include "quesail/vector_service.hpp"
 #include "jdbc_catalog.hpp"
 #include "ignite3_objects.hpp"
-#include "navidog/analytical_jdbc.hpp"
+#include "quesail/analytical_jdbc.hpp"
 #include "clickhouse_table.hpp"
 #include "databend_table.hpp"
-#include "navidog/manticore.hpp"
-#include "navidog/access.hpp"
-#include "navidog/cql_values.hpp"
-#include "navidog/table_design.hpp"
-#include "navidog/snowflake_catalog.hpp"
-#include "navidog/databricks_catalog.hpp"
+#include "quesail/manticore.hpp"
+#include "quesail/access.hpp"
+#include "quesail/cql_values.hpp"
+#include "quesail/table_design.hpp"
+#include "quesail/snowflake_catalog.hpp"
+#include "quesail/databricks_catalog.hpp"
 #include <algorithm>
 #include <QBuffer>
 #include <QDateTime>
@@ -34,12 +34,12 @@
 #include <QtEndian>
 #include <cmath>
 #include <stdexcept>
-namespace navidog {
+namespace quesail {
 namespace {
 [[noreturn]] void fail(const QString& message){throw std::runtime_error(message.toStdString());}
 QString text(const QVariant& value){return value.userType()==QMetaType::QByteArray?QString::fromLatin1(value.toByteArray().toHex()):value.toString();}
 QString literal(const QVariant& value,DatabaseKind kind){if(!value.isValid() || value.isNull())return "NULL";if(value.userType()==QMetaType::QByteArray){auto bytes=value.toByteArray();auto hex=QString::fromLatin1(bytes.toHex());if(usesPostgresResultValues(kind))return "decode('"+hex+"','hex')";if(kind==DatabaseKind::SQLServer || kind==DatabaseKind::Dameng)return "0x"+hex;if(usesOracleSql(kind) || kind==DatabaseKind::YashanDb){if(bytes.size()>2000)fail("Oracle SQL 导出二进制单元格超过 2000 字节，请使用 JSON / CSV 或数据库原生导出");return "HEXTORAW('"+hex+"')";}return "X'"+hex+"'";}
-    if(value.userType()==QMetaType::Bool)return usesPostgresResultValues(kind)?(value.toBool()?"TRUE":"FALSE"):(value.toBool()?"1":"0");if(value.userType()==QMetaType::Int || value.userType()==QMetaType::LongLong || value.userType()==QMetaType::UInt || value.userType()==QMetaType::ULongLong)return value.toString();if(value.userType()==QMetaType::Double){if(!std::isfinite(value.toDouble()))fail("SQL 导出不支持非有限浮点数");return QString::number(value.toDouble(),'g',17);}auto s=value.toString();if(s.contains(QChar(0)))fail("SQL 文本中含空字符，请使用二进制 / JSON 导出");if(navidog::isMySqlFamily(kind))return "CONVERT(X'"+QString::fromLatin1(s.toUtf8().toHex())+"' USING utf8mb4)";if((usesOracleSql(kind) || kind==DatabaseKind::YashanDb) && s.toUtf8().size()>4000)fail("Oracle SQL 导出文本单元格超过 4000 字节，请使用 JSON / CSV 或数据库原生导出");if(usesPostgresResultValues(kind))s.replace("\\","\\\\");s.replace("'","''");return (usesPostgresResultValues(kind)?"E'":kind==DatabaseKind::SQLServer?"N'":"'")+s+"'";}
+    if(value.userType()==QMetaType::Bool)return usesPostgresResultValues(kind)?(value.toBool()?"TRUE":"FALSE"):(value.toBool()?"1":"0");if(value.userType()==QMetaType::Int || value.userType()==QMetaType::LongLong || value.userType()==QMetaType::UInt || value.userType()==QMetaType::ULongLong)return value.toString();if(value.userType()==QMetaType::Double){if(!std::isfinite(value.toDouble()))fail("SQL 导出不支持非有限浮点数");return QString::number(value.toDouble(),'g',17);}auto s=value.toString();if(s.contains(QChar(0)))fail("SQL 文本中含空字符，请使用二进制 / JSON 导出");if(quesail::isMySqlFamily(kind))return "CONVERT(X'"+QString::fromLatin1(s.toUtf8().toHex())+"' USING utf8mb4)";if((usesOracleSql(kind) || kind==DatabaseKind::YashanDb) && s.toUtf8().size()>4000)fail("Oracle SQL 导出文本单元格超过 4000 字节，请使用 JSON / CSV 或数据库原生导出");if(usesPostgresResultValues(kind))s.replace("\\","\\\\");s.replace("'","''");return (usesPostgresResultValues(kind)?"E'":kind==DatabaseKind::SQLServer?"N'":"'")+s+"'";}
 QString informixInsertValue(const QVariant& value, const QString& columnType) {
     if (!value.isValid() || value.isNull()) return "NULL";
     TableColumn column;
@@ -432,7 +432,7 @@ QString typedInsertRow(const QString& prefix, const QVector<QVariant>& row, cons
             if (bytes.isEmpty()) fields << "EMPTY_BLOB()";
             else if (!dameng && bytes.size() <= 2000) fields << "TO_BLOB(HEXTORAW('" + QString::fromLatin1(bytes.toHex()) + "'))";
             else {
-                const auto lob = "navidog_blob_" + QString::number(col + 1);
+                const auto lob = "quesail_blob_" + QString::number(col + 1);
                 declarations << "  " + lob + " BLOB;";
                 prepare << "  SYS.DBMS_LOB.CREATETEMPORARY(" + lob + ", TRUE" +
                     (dameng || yashan ? QString{} : QString(", SYS.DBMS_LOB.CALL")) + ");";
@@ -447,7 +447,7 @@ QString typedInsertRow(const QString& prefix, const QVector<QVariant>& row, cons
                 fields << lob;
             }
         } else if (dameng && (type == "CLOB" || type == "TEXT") && !data.isEmpty()) {
-            const auto lob = "navidog_clob_" + QString::number(col + 1);
+            const auto lob = "quesail_clob_" + QString::number(col + 1);
             declarations << "  " + lob + " CLOB;";
             prepare << "  SYS.DBMS_LOB.CREATETEMPORARY(" + lob + ", TRUE);";
             for (qsizetype start = 0; start < data.size();) {
@@ -555,7 +555,7 @@ void writeResult(QIODevice& target, const QueryResult& result, ResultExportForma
             columns << (manticore ? manticoreName(name,true) : access ? accessIdentifier(name) : bigquery ? bigQueryIdentifier(name) : quoteIdentifier(name, kind));
         }
         if (header) {
-            write("-- Navidog: cached result only; binary values preserved.\n");
+            write("-- Quesail: cached result only; binary values preserved.\n");
             if (kind==DatabaseKind::Ignite3 &&
                 std::any_of(result.columnTypes.cbegin(),result.columnTypes.cend(),[](const auto& type) {
                     return type.contains("WITH LOCAL TIME ZONE");

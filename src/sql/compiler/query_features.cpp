@@ -2,7 +2,7 @@
 #include "aggregate_functions.hpp"
 #include <algorithm>
 #include <set>
-namespace navidog::sql::compiler {
+namespace quesail::sql::compiler {
 bool dmlRowVersionMayBeMissing(const ModelStatement &query, DmlRowVersion version) {
   if (query.kind == StatementKind::Insert) return version == DmlRowVersion::Old;
   if (query.kind == StatementKind::Delete) return version == DmlRowVersion::New;
@@ -70,4 +70,4 @@ inspectQueryFeatures(const ModelStatement &q, Dialect dialect,
   }
   return result;
 }
-} // namespace navidog::sql::compiler
+} // namespace quesail::sql::compiler

@@ -1,5 +1,5 @@
-#include "navidog/oracle_schema_export.hpp"
-#include "navidog/result_export.hpp"
+#include "quesail/oracle_schema_export.hpp"
+#include "quesail/result_export.hpp"
 
 #include <algorithm>
 #include <set>
@@ -9,7 +9,7 @@
 #include <QScopeGuard>
 #include <QTemporaryFile>
 
-namespace navidog {
+namespace quesail {
 namespace {
 constexpr auto oracle = DatabaseKind::Oracle;
 constexpr int maximumObjects = 6000;
@@ -164,13 +164,13 @@ qint64 writeOracleTableInsertSql(Database& db, const QString& owner, const QStri
         fail("表 " + target + " 使用未识别的标识字段设置。");
 
     // The range and stable ROWID order are shared by all pages in the read-only transaction.
-    QString rowNumber = "NAVIDOG_EXPORT_ROW";
+    QString rowNumber = "QUESAIL_EXPORT_ROW";
     while (names.contains(rowNumber, Qt::CaseInsensitive)) rowNumber += '_';
     const auto ordinal = identifier(rowNumber);
     const auto projection = quoted.join(", ");
     const auto sql = "SELECT " + projection + " FROM (SELECT " + projection +
-        ", ROW_NUMBER() OVER (ORDER BY navidog_data.ROWID) " + ordinal + " FROM " + target +
-        " navidog_data) WHERE " + ordinal + " BETWEEN :1 AND :2 ORDER BY " + ordinal;
+        ", ROW_NUMBER() OVER (ORDER BY quesail_data.ROWID) " + ordinal + " FROM " + target +
+        " quesail_data) WHERE " + ordinal + " BETWEEN :1 AND :2 ORDER BY " + ordinal;
     const auto alterIdentity = [&](const QString& mode, const QString& options = {}) {
         write(("ALTER TABLE " + target + " MODIFY (" + identifier(identity) + " GENERATED " + mode +
                " AS IDENTITY" + options + ");\n").toUtf8());
@@ -272,8 +272,8 @@ void writeOracleSchemaSql(Database& db, const QString& owner, QIODevice& output,
         written += bytes.size();
     };
     const auto write = [&](const QString& statement) { writeBytes(statement.toUtf8()); };
-    write(QString(withData ? "-- Navidog Oracle Schema 结构和表数据导出\n-- 源 Schema " :
-                             "-- Navidog Oracle Schema 结构导出\n-- 源 Schema ") + identifier(owner) +
+    write(QString(withData ? "-- Quesail Oracle Schema 结构和表数据导出\n-- 源 Schema " :
+                             "-- Quesail Oracle Schema 结构导出\n-- 源 Schema ") + identifier(owner) +
           "\n-- 请在准备好的同名目标 Schema 中执行。跨 Schema 依赖需要在目标端预先准备。"
           + (withData ? "\n-- 物化视图内容由目标库刷新。标识列会从已导入数据确定后续值。"
                       : "\n-- 此文件只包含对象结构。") +
@@ -324,7 +324,7 @@ QString exportOracleSchemaSql(const ConnectionProfile& profile, const CatalogNod
             isSystemCatalogNode(oracle, scope) || profile.http.enabled)
             fail("请选择可直接读取目录的 Oracle 用户 Schema。");
         if (destination.isEmpty() || QFileInfo::exists(destination)) fail("请选择尚不存在的 SQL 文件。");
-        QTemporaryFile staging(QFileInfo(destination).absolutePath() + "/.navidog-schema-XXXXXX");
+        QTemporaryFile staging(QFileInfo(destination).absolutePath() + "/.quesail-schema-XXXXXX");
         if (!staging.open()) fail(staging.errorString());
         staging.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner);
         auto connection = profile;

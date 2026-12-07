@@ -1,10 +1,10 @@
 #pragma once
 
-#include "navidog/database.hpp"
-#include "navidog/sql.hpp"
+#include "quesail/database.hpp"
+#include "quesail/sql.hpp"
 #include <QMap>
 
-namespace navidog {
+namespace quesail {
 
 enum class JdbcTransportVerification : quint8 { None, DamengTls, AccessReadOnly, Neo4jReadOnly, SpannerGoogleSql, SpannerPostgres, AccessWritable };
 

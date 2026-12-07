@@ -1,13 +1,13 @@
-#include "navidog/cockroach_materialized_view.hpp"
-#include "navidog/database_tools.hpp"
-#include "navidog/sql.hpp"
-#include "navidog/view_design.hpp"
+#include "quesail/cockroach_materialized_view.hpp"
+#include "quesail/database_tools.hpp"
+#include "quesail/sql.hpp"
+#include "quesail/view_design.hpp"
 #include <QJsonArray>
 #include <QSet>
 #include <QUuid>
 #include <algorithm>
 
-namespace navidog {
+namespace quesail {
 namespace {
 constexpr auto engine=DatabaseKind::CockroachDb;
 [[noreturn]] void fail(const QString& error) { throw std::runtime_error(error.toStdString()); }
@@ -134,8 +134,8 @@ SourceDesignResult replaceCockroachMaterializedView(Database& db,const Connectio
     auto staged=original, backup=original;
     staged.key.clear();
     backup.key.clear();
-    staged.name=staged.object="navidog_mv_new_"+suffix;
-    backup.name=backup.object="navidog_mv_old_"+suffix;
+    staged.name=staged.object="quesail_mv_new_"+suffix;
+    backup.name=backup.object="quesail_mv_old_"+suffix;
     QString stagedId;
     try {
         if (profile.readOnly || profile.http.enabled || isSystemCatalogNode(engine,original))

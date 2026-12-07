@@ -1,13 +1,13 @@
 #pragma once
 #include "mysql_metadata.hpp"
-#include "navidog/table_design.hpp"
-#include "navidog/sql.hpp"
-#include "navidog/database_sql.hpp"
+#include "quesail/table_design.hpp"
+#include "quesail/sql.hpp"
+#include "quesail/database_sql.hpp"
 #include <QRegularExpression>
 #include <QMap>
 #include <stdexcept>
 #include <algorithm>
-namespace navidog::design {
+namespace quesail::design {
 using K=DatabaseKind;
 TableDefinition readDuckDbTable(Database&,const CatalogNode&,const Cancellation&,bool details);
 QString firebirdFieldTypeSql();
@@ -15,7 +15,7 @@ TableDefinition readFirebirdTable(Database&, const CatalogNode&, const Cancellat
 void readFirebirdTableDetails(Database&, TableDefinition&, const Cancellation&);
 void readDb2TableDetails(Database&, TableDefinition&, const Cancellation&);
 [[noreturn]] inline void fail(const QString& s){throw std::runtime_error(s.toStdString());}
-inline bool mysql(K k){return navidog::isMySqlFamily(k);}
+inline bool mysql(K k){return quesail::isMySqlFamily(k);}
 inline QString lit(QString s,K k){if(mysql(k))return s.isEmpty()?"''":"CONVERT(0x"+QString::fromLatin1(s.toUtf8().toHex())+" USING utf8mb4)";if(usesPostgresCompatibleSql(k))s.replace("\\","\\\\");s.replace("'","''");return (usesPostgresCompatibleSql(k)?"E'":k==K::SQLServer?"N'":"'")+s+"'";}
 inline QString ddlLiteral(QString s,K k){if(mysql(k)){s.replace("'","''");return "'"+s+"'";}return lit(s,k);}
 struct Token {QString text;sql::TokenKind kind;int begin,end;};

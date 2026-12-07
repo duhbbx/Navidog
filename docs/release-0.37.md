@@ -1,4 +1,4 @@
-# Navidog 0.37：脚本上下文、MERGE 与转换语义
+# Quesail 0.37：脚本上下文、MERGE 与转换语义
 
 本版继续扩展独立 C++ 编译库和桌面入口。0.36 的本地关系代数 / Memo / 物理候选 / 成本、设置与服务端估计计划继续保留，见 [0.36](release-0.36.md) 和 [优化器设计](optimizer-design.md)。这是按 Calcite / Volcano 核心思路编写的 C++ 实现，并非完整移植 Calcite Java 框架，也没有引入 LLVM 运行时。
 
@@ -62,9 +62,9 @@ Oracle / SQLite 缺失父节点和自环不再被包装成完整计划；SQL Ser
 
 0.37.0：11 个 CTest 组全部通过（39.44 秒），包括独立临时 PG / MySQL 的 MERGE、聚合 / 窗口、函数转换、UPDATE 求值顺序与 HAVING 差异。编译基础、补全、转换和本地优化器完整用例通过 AddressSanitizer；ASan 另外通过完整核心 83 项、界面 76 项及计划解析测试（计数包含 Qt 的初始化 / 收尾与数据行）。
 
-macOS 已完成打包与签名核验，正常退出旧版后替换 `/Applications/Navidog.app`，启动确认只有一个实例。原生窗口验证函数脚本的两条 AST、程序作用域 / 参数 / 变量、ELSEIF 格式化、普通 UPDATE 成功转换，以及依赖赋值 / HAVING 的转换拒绝和清空旧输出。全程未执行验证 SQL。原来的三个标签和未保存草稿保留，临时验证标签已关闭；退出前后各有私有 SQLite 备份。计划搜索 / 排序和解释按钮不执行 DELETE 另由 Qt 端到端测试验证。
+macOS 已完成打包与签名核验，正常退出旧版后替换 `/Applications/Quesail.app`，启动确认只有一个实例。原生窗口验证函数脚本的两条 AST、程序作用域 / 参数 / 变量、ELSEIF 格式化、普通 UPDATE 成功转换，以及依赖赋值 / HAVING 的转换拒绝和清空旧输出。全程未执行验证 SQL。原来的三个标签和未保存草稿保留，临时验证标签已关闭；退出前后各有私有 SQLite 备份。计划搜索 / 排序和解释按钮不执行 DELETE 另由 Qt 端到端测试验证。
 
-Win7 x64 交叉编译与包内 10 个 PE 导入审计通过，无 UCRT；包只含 SQLite 驱动，当前版本未在 Win7 客户机运行验收。ZIP：`dist/Navidog-0.37.0-Win7-x64.zip`，SHA256：`46a9e4f04811f7596ce8c1b10f33d9794a429133f741c5bf6d12b07a71d1699d`。已清理旧安装应用、旧 ZIP 和 staging，保留最新 ZIP / SHA256 与私有工作区备份。
+Win7 x64 交叉编译与包内 10 个 PE 导入审计通过，无 UCRT；包只含 SQLite 驱动，当前版本未在 Win7 客户机运行验收。ZIP：`dist/Quesail-0.37.0-Win7-x64.zip`，SHA256：`46a9e4f04811f7596ce8c1b10f33d9794a429133f741c5bf6d12b07a71d1699d`。已清理旧安装应用、旧 ZIP 和 staging，保留最新 ZIP / SHA256 与私有工作区备份。
 
 当前开发测试使用项目自建临时 PostgreSQL / MySQL、SQLite 示例和离线计划文档，未自动连接用户业务数据库。Oracle / SQL Server 的新增语法和计划处理不计为真实实例验收。
 
@@ -80,11 +80,11 @@ Win7 x64 交叉编译与包内 10 个 PE 导入审计通过，无 UCRT；包只�
 
 0.37.1：11 个 CTest 组全部通过（40.14 秒）；编译基础、补全、转换、优化器四组完整测试通过 AddressSanitizer，完整核心 83 项、界面 76 项及计划 7 项也通过（计数包含 Qt 初始化 / 收尾与数据行；关闭厂商 Qt 的泄漏检查）。独立 PG 边界语料 41 条，接受 / 拒绝和已接受查询的源 / 生成结果比较均无差异。
 
-另外以 `NAVIDOG_COMPILER_ONLY=ON` 独立 Release / C++17 配置重新构建；四组编译库测试全部通过（0.28 秒），构建无编译警告。该 CLI 的动态依赖只有系统 C++ / 系统运行库，没有 Qt 或数据库驱动。工作台说明中的脚本字段错误与常量过滤示例已用 CLI 核对。
+另外以 `QUESAIL_COMPILER_ONLY=ON` 独立 Release / C++17 配置重新构建；四组编译库测试全部通过（0.28 秒），构建无编译警告。该 CLI 的动态依赖只有系统 C++ / 系统运行库，没有 Qt 或数据库驱动。工作台说明中的脚本字段错误与常量过滤示例已用 CLI 核对。
 
-已正常退出旧版，完成退出后 SQLite 私有备份与完整性检查，安装签名核验后的 `/Applications/Navidog.app` 0.37.1，确认安装二进制与最终打包二进制一致，且只有一个实例。原生界面在临时查询中离线分析 `SELECT id FROM navidog_owned WHERE 1=0;`，显示 `Project → Empty`、零行、基线相对成本 18900 → 候选 0、`FilterToEmpty` 轨迹和中文常量条件建议。未连接数据库或执行验证 SQL；关闭临时标签后保留更新前的三个标签。旧应用副本、0.37.0 ZIP 与 staging 已清理。
+已正常退出旧版，完成退出后 SQLite 私有备份与完整性检查，安装签名核验后的 `/Applications/Quesail.app` 0.37.1，确认安装二进制与最终打包二进制一致，且只有一个实例。原生界面在临时查询中离线分析 `SELECT id FROM quesail_owned WHERE 1=0;`，显示 `Project → Empty`、零行、基线相对成本 18900 → 候选 0、`FilterToEmpty` 轨迹和中文常量条件建议。未连接数据库或执行验证 SQL；关闭临时标签后保留更新前的三个标签。旧应用副本、0.37.0 ZIP 与 staging 已清理。
 
-Win7 x64 最终包为 `dist/Navidog-0.37.1-Win7-x64.zip`，SHA256：`a37c38717667498567a77602219223e9088ff967fc949c863fd9f489ce37b6aa`。交叉构建与 10 个 PE 导入审计通过，无 UCRT；仍只有 SQLite 驱动，本版 Win7 客户机运行待验收。Oracle / SQL Server 新增功能仍以离线回归为主，不计为本轮真实服务端验收。
+Win7 x64 最终包为 `dist/Quesail-0.37.1-Win7-x64.zip`，SHA256：`a37c38717667498567a77602219223e9088ff967fc949c863fd9f489ce37b6aa`。交叉构建与 10 个 PE 导入审计通过，无 UCRT；仍只有 SQLite 驱动，本版 Win7 客户机运行待验收。Oracle / SQL Server 新增功能仍以离线回归为主，不计为本轮真实服务端验收。
 
 转换仍缺少完整聚合返回类型、精度、溢出及隐式转换的证明，不能因为生成后能解析就认定任意 `SUM` / `AVG` / `COUNT` 在不同引擎上运行结果类型完全一致。工作台入口和可复现的离线使用步骤见 [SQL 工作台使用说明](sql-workbench.md)。
 
@@ -96,4 +96,4 @@ Win7 x64 最终包为 `dist/Navidog-0.37.1-Win7-x64.zip`，SHA256：`a37c3871766
 
 0.37.2 已在本机正常退出旧版后安装并启动。退出前后均保留私有 SQLite 备份，完整性检查通过；确认签名、安装 / 打包二进制一致与仅一个运行实例。最新 SQL 草稿和三个原标签已恢复，未执行验证 SQL，未自动连接业务数据库。旧应用副本、0.37.1 ZIP 与 staging 已清理。
 
-Win7 最终包 `dist/Navidog-0.37.2-Win7-x64.zip`，SHA256：`c1c0a10824fe3ae64032aae0032539aa4430d8205331188c6ba219745d3a176b`；交叉构建和 10 个 PE 导入审计通过，无 UCRT。仍为 SQLite 驱动包，本版 Win7 客户机、Oracle / SQL Server 真实实例回归待完成。
+Win7 最终包 `dist/Quesail-0.37.2-Win7-x64.zip`，SHA256：`c1c0a10824fe3ae64032aae0032539aa4430d8205331188c6ba219745d3a176b`；交叉构建和 10 个 PE 导入审计通过，无 UCRT。仍为 SQLite 驱动包，本版 Win7 客户机、Oracle / SQL Server 真实实例回归待完成。

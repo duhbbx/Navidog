@@ -2,7 +2,7 @@
 
 #include "collector.hpp"
 
-#ifdef NAVIDOG_HAS_PULSAR_WEBSOCKET
+#ifdef QUESAIL_HAS_PULSAR_WEBSOCKET
 #include <QEventLoop>
 #include <QJsonDocument>
 #include <QNetworkProxy>
@@ -12,12 +12,12 @@
 #include <QWebSocket>
 #endif
 
-namespace navidog::native {
+namespace quesail::native {
 
 QueryResult pulsarExchange(HttpJsonTransport& transport, const HttpHeaders& headers, const PulsarCommand& command,
                            QueryLimits limits, int connectionTimeout, const Cancellation& cancel,
                            const std::function<void(const QueryResult&)>& progress) {
-#ifndef NAVIDOG_HAS_PULSAR_WEBSOCKET
+#ifndef QUESAIL_HAS_PULSAR_WEBSOCKET
     Q_UNUSED(transport);
     Q_UNUSED(headers);
     Q_UNUSED(command);
@@ -42,7 +42,7 @@ QueryResult pulsarExchange(HttpJsonTransport& transport, const HttpHeaders& head
         query.addQueryItem("sendTimeoutMillis",QString::number(connectionTimeout));
     } else {
         query.addQueryItem("receiverQueueSize","8");
-        query.addQueryItem("readerName","navidog-"+context);
+        query.addQueryItem("readerName","quesail-"+context);
         query.addQueryItem("messageId",QString::fromLatin1(QUrl::toPercentEncoding(command.start)));
     }
     auto request=transport.webSocketRequest(command.socketPath,headers);

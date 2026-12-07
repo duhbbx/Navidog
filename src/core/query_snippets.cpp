@@ -1,5 +1,5 @@
-#include "navidog/query_snippets.hpp"
-#include "navidog/sql.hpp"
+#include "quesail/query_snippets.hpp"
+#include "quesail/sql.hpp"
 #include <QCryptographicHash>
 #include <QDir>
 #include <QHash>
@@ -12,7 +12,7 @@
 #include <algorithm>
 #include <stdexcept>
 
-namespace navidog {
+namespace quesail {
 namespace {
 constexpr auto documentKey = "query-snippets";
 [[noreturn]] void fail(const QString &message) { throw std::runtime_error(message.toStdString()); }

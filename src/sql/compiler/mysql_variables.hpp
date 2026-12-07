@@ -1,9 +1,9 @@
 #pragma once
-#include "navidog/sql/compiler/compiler.hpp"
+#include "quesail/sql/compiler/compiler.hpp"
 #include <string>
 #include <string_view>
 
-namespace navidog::sql::compiler {
+namespace quesail::sql::compiler {
 inline std::string_view mySqlSetScopeName(MySqlSetScope scope) {
   switch (scope) {
   case MySqlSetScope::Implicit: return {};
@@ -48,4 +48,4 @@ inline std::string mySqlUserVariableName(std::string_view canonical) {
   }
   return name;
 }
-} // namespace navidog::sql::compiler
+} // namespace quesail::sql::compiler

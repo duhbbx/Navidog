@@ -1,9 +1,9 @@
-#include "navidog/pgwire_export.hpp"
-#include "navidog/database_tools.hpp"
-#include "navidog/result_export.hpp"
-#include "navidog/manual_jdbc_profiles.hpp"
+#include "quesail/pgwire_export.hpp"
+#include "quesail/database_tools.hpp"
+#include "quesail/result_export.hpp"
+#include "quesail/manual_jdbc_profiles.hpp"
 #include "jdbc_catalog.hpp"
-#include "navidog/timescale_design.hpp"
+#include "quesail/timescale_design.hpp"
 
 #include <QFileInfo>
 #include <QProcess>
@@ -14,7 +14,7 @@
 #include <QTemporaryFile>
 #include <QUrlQuery>
 
-namespace navidog {
+namespace quesail {
 namespace {
 constexpr auto engine=DatabaseKind::TimescaleDb;
 constexpr qint64 maxOutput=256*1024*1024;
@@ -69,9 +69,9 @@ DumpProgram dumpProgram(Database& db,const ConnectionProfile& p,const TaskContex
     if (rawVersion<=0) fail("无法识别底层 PostgreSQL 版本。");
     auto executable=QStandardPaths::findExecutable(tool);
     if (gsDump) {
-        const auto variable=mogDb ? "NAVIDOG_MOGDB_GS_DUMP" :
-            gbase ? "NAVIDOG_GBASE8C_GS_DUMP" :
-            p.driver==DatabaseKind::GaussDb ? "NAVIDOG_GAUSSDB_GS_DUMP" : "NAVIDOG_OPENGAUSS_GS_DUMP";
+        const auto variable=mogDb ? "QUESAIL_MOGDB_GS_DUMP" :
+            gbase ? "QUESAIL_GBASE8C_GS_DUMP" :
+            p.driver==DatabaseKind::GaussDb ? "QUESAIL_GAUSSDB_GS_DUMP" : "QUESAIL_OPENGAUSS_GS_DUMP";
         const auto configured=qEnvironmentVariable(variable);
         if ((hasGaussDatabaseNode(p.driver) || gbase) && configured.isEmpty())
             fail("请为 "+databaseKindName(p.driver)+" 配置官方 gs_dump 的绝对路径 "+QString::fromLatin1(variable)+"。");
@@ -83,7 +83,7 @@ DumpProgram dumpProgram(Database& db,const ConnectionProfile& p,const TaskContex
         }
     }
     if (kingbase || uxdb) {
-        const auto variable=kingbase ? "NAVIDOG_KINGBASE_SYS_DUMP" : "NAVIDOG_UXDB_UX_DUMP";
+        const auto variable=kingbase ? "QUESAIL_KINGBASE_SYS_DUMP" : "QUESAIL_UXDB_UX_DUMP";
         const auto configured=qEnvironmentVariable(variable);
         if (!configured.isEmpty()) {
             if (!QFileInfo(configured).isAbsolute() || !QFileInfo(configured).isFile() || !QFileInfo(configured).isExecutable())
@@ -92,9 +92,9 @@ DumpProgram dumpProgram(Database& db,const ConnectionProfile& p,const TaskContex
         }
     }
     if (highgo || vastbase || coordinator) {
-        const auto variable=highgo ? "NAVIDOG_HIGHGO_PG_DUMP" :
-            vastbase ? "NAVIDOG_VASTBASE_VB_DUMP" :
-            p.driver==DatabaseKind::Cloudberry ? "NAVIDOG_CLOUDBERRY_PG_DUMP" : "NAVIDOG_OPENTENBASE_PG_DUMP";
+        const auto variable=highgo ? "QUESAIL_HIGHGO_PG_DUMP" :
+            vastbase ? "QUESAIL_VASTBASE_VB_DUMP" :
+            p.driver==DatabaseKind::Cloudberry ? "QUESAIL_CLOUDBERRY_PG_DUMP" : "QUESAIL_OPENTENBASE_PG_DUMP";
         const auto configured=qEnvironmentVariable(variable);
         if (configured.isEmpty() || !QFileInfo(configured).isAbsolute() || !QFileInfo(configured).isFile() ||
             !QFileInfo(configured).isExecutable())
@@ -102,22 +102,22 @@ DumpProgram dumpProgram(Database& db,const ConnectionProfile& p,const TaskContex
         executable=configured;
     }
     if (ivory) {
-        const auto configured=qEnvironmentVariable("NAVIDOG_IVORYSQL_PG_DUMP");
+        const auto configured=qEnvironmentVariable("QUESAIL_IVORYSQL_PG_DUMP");
         if (configured.isEmpty() || !QFileInfo(configured).isAbsolute() ||
             !QFileInfo(configured).isFile() || !QFileInfo(configured).isExecutable())
-            fail("请将 IvorySQL 自带 pg_dump 的绝对路径配置为 NAVIDOG_IVORYSQL_PG_DUMP。");
+            fail("请将 IvorySQL 自带 pg_dump 的绝对路径配置为 QUESAIL_IVORYSQL_PG_DUMP。");
         executable=configured;
     }
     if (polar) {
-        const auto configured=qEnvironmentVariable("NAVIDOG_POLARDB_PG_DUMP");
+        const auto configured=qEnvironmentVariable("QUESAIL_POLARDB_PG_DUMP");
         if (!configured.isEmpty()) {
             if (!QFileInfo(configured).isAbsolute() || !QFileInfo(configured).isFile() || !QFileInfo(configured).isExecutable())
-                fail("NAVIDOG_POLARDB_PG_DUMP 必须指向可执行的 PolarTools pg_dump 绝对路径。");
+                fail("QUESAIL_POLARDB_PG_DUMP 必须指向可执行的 PolarTools pg_dump 绝对路径。");
             executable=configured;
         } else {
             const auto packages=read(db,"SELECT CASE WHEN to_regclass('all_source') IS NULL THEN 0 ELSE 1 END",task,{},1);
             if (packages.rows.value(0).value(0).toInt()!=0)
-                fail("Oracle 兼容模式需要 PolarTools pg_dump。请将其绝对路径配置为 NAVIDOG_POLARDB_PG_DUMP。");
+                fail("Oracle 兼容模式需要 PolarTools pg_dump。请将其绝对路径配置为 QUESAIL_POLARDB_PG_DUMP。");
         }
     }
 #ifdef Q_OS_MACOS
@@ -136,7 +136,7 @@ DumpProgram dumpProgram(Database& db,const ConnectionProfile& p,const TaskContex
     environment.insert("PGPASSWORD",p.password);
     environment.insert("PGDATABASE",p.database);
     environment.insert("PGCONNECT_TIMEOUT",QString::number(p.advanced.connectTimeout));
-    environment.insert("PGAPPNAME","Navidog SQL export");
+    environment.insert("PGAPPNAME","Quesail SQL export");
     environment.insert("PGSSLMODE",!p.tls?"disable":p.ssl.verification==SslVerification::Identity?
         "verify-full":p.ssl.verification==SslVerification::CertificateAuthority?"verify-ca":"require");
     for (const auto& [key,value] : QVector<QPair<QString,QString>>{{"PGSSLROOTCERT",p.ssl.caFile},
@@ -344,7 +344,7 @@ void scopedDump(Database& db,const DumpProgram& program,const CatalogNode& scope
             if (!blocked.rows.isEmpty()) fail("Schema 中包含依赖连续聚合的视图，请使用整库原生转储以保留依赖。");
         }
     }
-    write("-- Navidog TimescaleDB scoped SQL export. Install the same extension in the target database.\n"
+    write("-- Quesail TimescaleDB scoped SQL export. Install the same extension in the target database.\n"
           "-- Restore with psql -X -v ON_ERROR_STOP=1. Prepare referenced schemas and tablespaces.\n"
           "-- Continuous aggregate definitions are recreated with no materialized data. Full database dumps retain history and jobs.\n\n");
     run(program,options+QStringList{"--section=pre-data"},task,write);
@@ -434,7 +434,7 @@ QString exportPgwireSql(const ConnectionProfile& profile,const CatalogNode& scop
         }
         const auto program=dumpProgram(*db,target,task);
         db.reset();
-        QTemporaryFile file(QFileInfo(destination).absolutePath()+"/.navidog-pgwire-export-XXXXXX");
+        QTemporaryFile file(QFileInfo(destination).absolutePath()+"/.quesail-pgwire-export-XXXXXX");
         if (!file.open()) fail(file.errorString());
         file.setPermissions(QFileDevice::ReadOwner|QFileDevice::WriteOwner);
         const Write write=[&](const QByteArray& data) {
@@ -444,25 +444,25 @@ QString exportPgwireSql(const ConnectionProfile& profile,const CatalogNode& scop
             if (task.report) task.report({file.pos(),0,TaskUnit::Bytes,"正在读取原生 SQL 转储"});
         };
         if (doltgres) {
-            write("-- Navidog DoltgreSQL logical export of the selected database revision. Create the target database before restoring with psql.\n\n");
+            write("-- Quesail DoltgreSQL logical export of the selected database revision. Create the target database before restoring with psql.\n\n");
         } else if (renamedCatalog || profile.driver==DatabaseKind::HighGo || vastbase || coordinator) {
             const auto client=profile.driver==DatabaseKind::Kingbase ? QString("ksql") :
                 profile.driver==DatabaseKind::UxDb ? QString("uxsql") : vastbase ? QString("vsql") : QString("psql");
-            write(("-- Navidog "+databaseKindName(profile.driver)+" logical export. Restore with the matching "+client+
+            write(("-- Quesail "+databaseKindName(profile.driver)+" logical export. Restore with the matching "+client+
                 " client.\n-- Review cross-schema dependencies before restoring.\n\n").toUtf8());
         } else if (gsDump) {
-            const auto header = "-- Navidog " + databaseKindName(profile.driver) +
+            const auto header = "-- Quesail " + databaseKindName(profile.driver) +
                 " logical export. Restore with the matching gsql client.\n"
                 "-- Review cross-schema dependencies before restoring.\n\n";
             write(header.toUtf8());
         } else {
             write(ysql
-                ? "-- Navidog YSQL logical export. Create referenced tablespaces before restoring.\n"
+                ? "-- Quesail YSQL logical export. Create referenced tablespaces before restoring.\n"
                   "-- Restore through the matching ysqlsh client with ON_ERROR_STOP enabled.\n\n"
                 : ivory
-                ? "-- Navidog IvorySQL logical export. Restore with the matching IvorySQL psql client.\n"
+                ? "-- Quesail IvorySQL logical export. Restore with the matching IvorySQL psql client.\n"
                   "-- Review cross-schema dependencies and enable ON_ERROR_STOP before restoring.\n\n"
-                : "-- Navidog PolarDB logical export. Review cross-schema dependencies before restoring.\n"
+                : "-- Quesail PolarDB logical export. Review cross-schema dependencies before restoring.\n"
                   "-- Restore using a compatible psql client with ON_ERROR_STOP enabled.\n\n");
         }
         run(program,args,task,write);
@@ -489,7 +489,7 @@ QString exportTimescaleSql(const ConnectionProfile& profile,const CatalogNode& s
         auto db=connectDatabase(target);
         const auto program=dumpProgram(*db,target,task);
         const auto extension=timescaleExtensionSchema(*db,task.cancel);
-        QTemporaryFile staging(QFileInfo(destination).absolutePath()+"/.navidog-timescale-XXXXXX");
+        QTemporaryFile staging(QFileInfo(destination).absolutePath()+"/.quesail-timescale-XXXXXX");
         if (!staging.open()) fail(staging.errorString());
         staging.setPermissions(QFileDevice::ReadOwner|QFileDevice::WriteOwner);
         const Write write=[&](const QByteArray& bytes) {
@@ -498,7 +498,7 @@ QString exportTimescaleSql(const ConnectionProfile& profile,const CatalogNode& s
             if (staging.write(bytes)!=bytes.size()) fail(staging.errorString());
         };
         if (scope.kind=="database") {
-            write(QString("-- Navidog TimescaleDB database SQL export.\n"
+            write(QString("-- Quesail TimescaleDB database SQL export.\n"
                 "-- Install the matching extension in a clean database before restoring.\n"
                 "-- Execute SELECT %1.timescaledb_pre_restore() on the target, then run this file.\n"
                 "-- After a successful restore execute SELECT %1.timescaledb_post_restore().\n\n")

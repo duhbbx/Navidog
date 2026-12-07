@@ -1,6 +1,6 @@
 #include "frontends.hpp"
 
-namespace navidog::sql::compiler {
+namespace quesail::sql::compiler {
 
 std::optional<Statement> HighGoMySqlParser::dialectStatement() {
   if (!eat("USE")) return {};
@@ -21,4 +21,4 @@ void HighGoMySqlParser::validateDialectStatement(const Statement &statement) {
     throw ParseFailure{};
   }
 }
-} // namespace navidog::sql::compiler
+} // namespace quesail::sql::compiler

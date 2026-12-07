@@ -8,7 +8,7 @@
 #include <QRegularExpression>
 #include <QTimer>
 
-namespace navidog::native {
+namespace quesail::native {
 namespace {
 constexpr int responseLimit = 8 * 1024 * 1024;
 }
@@ -70,7 +70,7 @@ QNetworkRequest HttpJsonTransport::webSocketRequest(const QByteArray &target,con
     const auto url=QUrl::fromEncoded(origin.toEncoded()+target,QUrl::StrictMode);
     if (!url.isValid()) fail("WebSocket 地址无效。");
     QNetworkRequest request(url);
-    request.setHeader(QNetworkRequest::UserAgentHeader,"Navidog");
+    request.setHeader(QNetworkRequest::UserAgentHeader,"Quesail");
     for (const auto &header:headers) request.setRawHeader(header.first,header.second);
     if (tls) request.setSslConfiguration(tls_);
     return request;
@@ -96,7 +96,7 @@ HttpResponse HttpJsonTransport::request(const QByteArray &method, const QByteArr
     if (!url.isValid()) fail("HTTP 请求路径无效");
     QNetworkRequest request(url);
     request.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::ManualRedirectPolicy);
-    request.setHeader(QNetworkRequest::UserAgentHeader, "Navidog");
+    request.setHeader(QNetworkRequest::UserAgentHeader, "Quesail");
     request.setRawHeader("Accept", "application/json");
     for (const auto &header : headers) request.setRawHeader(header.first, header.second);
     if (origin_.scheme() == "https") {

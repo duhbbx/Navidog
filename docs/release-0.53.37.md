@@ -1,4 +1,4 @@
-# Navidog 0.53.37
+# Quesail 0.53.37
 
 - MySQL、MariaDB 和 SQLite 触发器中的 `NEW.`、`OLD.` 使用触发表的字段。INSERT 事件提供 NEW，DELETE 提供 OLD，UPDATE 提供两者。MySQL 系数据库只在 BEFORE 触发器的赋值左侧提供可写的 NEW 字段。
 - 复合触发器的补全作用域覆盖内部语句分号、CASE 表达式和 MySQL 客户端分隔符。SQLite 的 WHEN 条件也可使用行字段。

@@ -1,7 +1,7 @@
 #include "parser.hpp"
-#include "navidog/sql/compiler/operator_catalog.hpp"
+#include "quesail/sql/compiler/operator_catalog.hpp"
 
-namespace navidog::sql::compiler {
+namespace quesail::sql::compiler {
 void Parser::notePostgresJson(PostgresJsonCompletion site, std::initializer_list<const char *> choices) {
   if (!completionNameAhead()) return;
   auto &probe = *nameCompletionProbe_;
@@ -477,4 +477,4 @@ void validatePostgresJsonSemantics(Compilation &c) {
     }
   }
 }
-} // namespace navidog::sql::compiler
+} // namespace quesail::sql::compiler

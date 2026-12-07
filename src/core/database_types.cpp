@@ -1,10 +1,10 @@
-#include "navidog/database_types.hpp"
-#include "navidog/http_services.hpp"
-#include "navidog/manual_jdbc_profiles.hpp"
-#include "navidog/native_wire_profiles.hpp"
+#include "quesail/database_types.hpp"
+#include "quesail/http_services.hpp"
+#include "quesail/manual_jdbc_profiles.hpp"
+#include "quesail/native_wire_profiles.hpp"
 #include <QRegularExpression>
 #include <array>
-namespace navidog {
+namespace quesail {
 namespace {
 using K=DatabaseKind; using V=DatabaseVersion;
 constexpr VersionInfo versions[]{

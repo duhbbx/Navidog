@@ -1,6 +1,6 @@
 #include "dameng_debugger.hpp"
-#include "navidog/sql.hpp"
-#include "navidog/ssh_tunnel.hpp"
+#include "quesail/sql.hpp"
+#include "quesail/ssh_tunnel.hpp"
 
 #include <QDir>
 #include <QElapsedTimer>
@@ -10,7 +10,7 @@
 #include <QStandardPaths>
 #include <algorithm>
 
-namespace navidog {
+namespace quesail {
 namespace {
 constexpr auto manual = "https://eco.dameng.com/document/dm/zh-cn/pm/dm8_sql-debug.html";
 constexpr auto maxOutput = 256 * 1024;

@@ -1,4 +1,4 @@
-# Navidog 0.57.42
+# Quesail 0.57.42
 
 - MariaDB cached query results support editing eligible InnoDB tables with source and row checks. Result filters and SQL export are available from the data grid.
 - MariaDB sequence editing supports renaming a verified sequence. InnoDB tablespace details include partition placement and use the data-file catalog appropriate to the server version.

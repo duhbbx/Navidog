@@ -1,6 +1,6 @@
-#include "navidog/databricks_catalog.hpp"
-#include "navidog/metadata_cache.hpp"
-#include "navidog/source_design.hpp"
+#include "quesail/databricks_catalog.hpp"
+#include "quesail/metadata_cache.hpp"
+#include "quesail/source_design.hpp"
 #include <QUuid>
 #include <QJsonDocument>
 #include <QMap>
@@ -9,7 +9,7 @@
 #include <QSaveFile>
 #include <algorithm>
 
-namespace navidog {
+namespace quesail {
 namespace {
 constexpr auto kind=DatabaseKind::DatabricksSql;
 
@@ -719,7 +719,7 @@ MetadataSnapshot collectDatabricksMetadata(Database& db,const ConnectionProfile&
             const auto bytes=value.toUtf8();
             if (output.write(bytes)!=bytes.size()) fail(output.errorString());
         };
-        write("-- Navidog Databricks SQL structure export. Prepare referenced storage and objects in other catalogs before restoring.\n");
+        write("-- Quesail Databricks SQL structure export. Prepare referenced storage and objects in other catalogs before restoring.\n");
         if (node.kind=="database" && !hiveMetastore(catalog))
             write("CREATE CATALOG IF NOT EXISTS "+identifier(catalog)+
                 (namespaceNode.comment.isEmpty() ? QString{} : " COMMENT "+databricksLiteral(namespaceNode.comment))+";\n");

@@ -1,5 +1,5 @@
-#include "navidog/bulk_tables.hpp"
-#include "navidog/background_tasks.hpp"
+#include "quesail/bulk_tables.hpp"
+#include "quesail/background_tasks.hpp"
 #include <QtTest>
 #include <algorithm>
 #include <QTemporaryDir>
@@ -12,52 +12,53 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QJsonArray>
-#include "navidog/catalog.hpp"
-#include "navidog/node_actions.hpp"
-#include "navidog/database.hpp"
-#include "navidog/database_sql.hpp"
-#include "navidog/database_tools.hpp"
-#include "navidog/profile_store.hpp"
-#include "navidog/connection_archive.hpp"
-#include "navidog/query_service.hpp"
-#include "navidog/redis_commands.hpp"
-#include "navidog/document_commands.hpp"
-#include "navidog/driver_packages.hpp"
-#include "navidog/operation_timing.hpp"
-#include "navidog/sql.hpp"
-#include "navidog/table_design.hpp"
-#include "navidog/data_edit.hpp"
-#include "navidog/result_export.hpp"
-#include "navidog/source_design.hpp"
-#include "navidog/mysql_trigger_design.hpp"
-#include "navidog/scheduled_jobs.hpp"
-#include "navidog/trigger_design.hpp"
-#include "navidog/statement_templates.hpp"
-#include "navidog/script_document.hpp"
-#include "navidog/sql_file_task.hpp"
-#include "navidog/query_plan.hpp"
-#include "navidog/table_actions.hpp"
-#include "navidog/query_analysis.hpp"
-#include "navidog/query_parameters.hpp"
-#include "navidog/query_safety.hpp"
-#include "navidog/sql/compiler/compiler.hpp"
-#include "navidog/sql/compiler/completion.hpp"
-#include "navidog/sql/compiler/conversion.hpp"
-#include "navidog/sql/compiler/formatter.hpp"
-#include "navidog/sql/compiler/script_context.hpp"
-#include "navidog/sql/optimizer/optimizer.hpp"
-#include "navidog/sql/optimizer/interpreter.hpp"
-#include "navidog/metadata_cache.hpp"
-#include "navidog/namespace_design.hpp"
-#include "navidog/credentials.hpp"
-#include "navidog/secret_store.hpp"
-#include "navidog/local_store.hpp"
+#include "quesail/catalog.hpp"
+#include "quesail/node_actions.hpp"
+#include "quesail/database.hpp"
+#include "quesail/database_sql.hpp"
+#include "quesail/database_tools.hpp"
+#include "quesail/profile_store.hpp"
+#include "quesail/connection_archive.hpp"
+#include "quesail/brand_compatibility.hpp"
+#include "quesail/query_service.hpp"
+#include "quesail/redis_commands.hpp"
+#include "quesail/document_commands.hpp"
+#include "quesail/driver_packages.hpp"
+#include "quesail/operation_timing.hpp"
+#include "quesail/sql.hpp"
+#include "quesail/table_design.hpp"
+#include "quesail/data_edit.hpp"
+#include "quesail/result_export.hpp"
+#include "quesail/source_design.hpp"
+#include "quesail/mysql_trigger_design.hpp"
+#include "quesail/scheduled_jobs.hpp"
+#include "quesail/trigger_design.hpp"
+#include "quesail/statement_templates.hpp"
+#include "quesail/script_document.hpp"
+#include "quesail/sql_file_task.hpp"
+#include "quesail/query_plan.hpp"
+#include "quesail/table_actions.hpp"
+#include "quesail/query_analysis.hpp"
+#include "quesail/query_parameters.hpp"
+#include "quesail/query_safety.hpp"
+#include "quesail/sql/compiler/compiler.hpp"
+#include "quesail/sql/compiler/completion.hpp"
+#include "quesail/sql/compiler/conversion.hpp"
+#include "quesail/sql/compiler/formatter.hpp"
+#include "quesail/sql/compiler/script_context.hpp"
+#include "quesail/sql/optimizer/optimizer.hpp"
+#include "quesail/sql/optimizer/interpreter.hpp"
+#include "quesail/metadata_cache.hpp"
+#include "quesail/namespace_design.hpp"
+#include "quesail/credentials.hpp"
+#include "quesail/secret_store.hpp"
+#include "quesail/local_store.hpp"
 
-class TriggerMetadataFixture final : public navidog::Database {
+class TriggerMetadataFixture final : public quesail::Database {
 public:
-    QVector<navidog::QueryResult> responses;
+    QVector<quesail::QueryResult> responses;
     QStringList statements;
-    navidog::QueryResult execute(const QString& sql,navidog::QueryLimits,const navidog::Cancellation&) override {
+    quesail::QueryResult execute(const QString& sql,quesail::QueryLimits,const quesail::Cancellation&) override {
         statements<<sql;
         if(responses.isEmpty())throw std::runtime_error("Unexpected metadata request");
         return responses.takeFirst();
@@ -68,10 +69,10 @@ public:
 class CoreTest : public QObject {
     Q_OBJECT
     QTemporaryDir dir_;
-    navidog::ConnectionProfile profile_;
+    quesail::ConnectionProfile profile_;
 private slots:
     void customJdbcTableDesignerUsesVerifiedDialect() {
-        using namespace navidog;
+        using namespace quesail;
         for (const auto driver : {DatabaseKind::CustomJdbc,DatabaseKind::JdbcX}) {
             ConnectionProfile profile;
             profile.driver=driver;
@@ -142,7 +143,7 @@ private slots:
     }
 
     void oceanBaseNamespaceVisibilityAndDeletionAreIndependent() {
-        using namespace navidog;
+        using namespace quesail;
         using K = DatabaseKind;
         ConnectionProfile profile;
         profile.driver = K::OceanBase;
@@ -171,7 +172,7 @@ private slots:
     }
 
     void dangerousSqlRecognizesAllRelationalDriversAndCommandEngines() {
-        using namespace navidog;
+        using namespace quesail;
         using K = DatabaseKind;
         QuerySafetyPolicy policy;
         for (const auto kind : {K::SQLite, K::MySQL, K::MariaDB, K::PostgreSQL, K::Oracle,
@@ -379,7 +380,7 @@ private slots:
     }
 
     void queryImpactReadsOwnedRowsAndRebindsOnlyWhereValues() {
-        using namespace navidog;
+        using namespace quesail;
         QTemporaryDir directory;
         ConnectionProfile profile;
         profile.database = ensureDemoDatabase(directory.path());
@@ -427,7 +428,7 @@ private slots:
     }
 
     void objectActionsAreGatedByObjectAndDialect() {
-        using namespace navidog;
+        using namespace quesail;
         const auto pg = DatabaseKind::PostgreSQL;
         const auto oracle = DatabaseKind::Oracle;
         QVERIFY(nodeActions("schema", true, pg).contains(NodeAction::NewSourceList));
@@ -441,7 +442,7 @@ private slots:
     }
 
     void batchObjectSqlAndDropsRespectScopeAndRollback() {
-        using namespace navidog;
+        using namespace quesail;
         QTemporaryDir directory;
         ConnectionProfile profile;
         profile.database=ensureDemoDatabase(directory.path());
@@ -479,7 +480,7 @@ private slots:
     }
 
     void queryParametersRespectDialectAndSourceRanges() {
-        using namespace navidog;
+        using namespace quesail;
         using Type = QueryParameterType;
         auto plan = inspectQueryParameters(DatabaseKind::PostgreSQL,
             R"(SELECT $4::integer, $4, '$5', $$ $6 $$, '{"a":1}'::jsonb ? 'a';)" "\n"
@@ -538,7 +539,7 @@ private slots:
     }
 
     void queryParametersUseCachedColumnsAndBindInBatch() {
-        using namespace navidog;
+        using namespace quesail;
         auto metadata = std::make_shared<MetadataSnapshot>();
         metadata->driver = DatabaseKind::SQLite;
         metadata->schema = "main";
@@ -583,7 +584,7 @@ private slots:
     }
 
     void extendedDialectAndDocumentSyntax() {
-        namespace sc = navidog::sql::compiler;
+        namespace sc = quesail::sql::compiler;
         sc::LanguageOptions clickhouse;
         clickhouse.extension = sc::SqlExtension::ClickHouse;
         const auto click = sc::compile(sc::Dialect::MySQL, "SELECT id FROM events PREWHERE id > 1 WHERE id < 10", clickhouse);
@@ -598,12 +599,12 @@ private slots:
         QVERIFY(duck->syntaxValid);
         QVERIFY(duck->statements.front().qualify);
         QVERIFY(duck->model.queries.front().qualify);
-        const auto command = navidog::parseDocumentCommand(navidog::mongoCatalogCommand("find", "orders\"2026"));
+        const auto command = quesail::parseDocumentCommand(quesail::mongoCatalogCommand("find", "orders\"2026"));
         QCOMPARE(command.name, "find");
         QVERIFY2(command.error.isEmpty(), qPrintable(command.error));
         QCOMPARE(command.options.value("find").toString(), "orders\"2026");
-        QVERIFY(!navidog::parseDocumentCommand(R"({"find":"orders","filter":[]})").error.isEmpty());
-        const auto drop = navidog::parseDocumentCommand(navidog::mongoCommandDraft("dropIndexes","a\"b","x\\y"));
+        QVERIFY(!quesail::parseDocumentCommand(R"({"find":"orders","filter":[]})").error.isEmpty());
+        const auto drop = quesail::parseDocumentCommand(quesail::mongoCommandDraft("dropIndexes","a\"b","x\\y"));
         QVERIFY(drop.error.isEmpty());
         QCOMPARE(drop.name,"dropIndexes");
         QCOMPARE(drop.options.value("dropIndexes").toString(),"a\"b");
@@ -611,7 +612,7 @@ private slots:
     }
 
     void extendedPlanPreservesTreeAndFragments() {
-        using namespace navidog;
+        using namespace quesail;
         QueryResult cockroach;
         cockroach.columns = QStringList{"info"};
         cockroach.rows = {{"distribution: local"}, {"vectorized: true"}, {"• limit"}, {"│ count: 1"},
@@ -646,8 +647,8 @@ private slots:
     }
 
     void compilerUsesVerifiedNativeProductVersion() {
-        using namespace navidog;
-        namespace sc = navidog::sql::compiler;
+        using namespace quesail;
+        namespace sc = quesail::sql::compiler;
         constexpr auto kind = DatabaseKind::CockroachDb;
         const QString raw = "CockroachDB CCL v26.1.0 (aarch64-unknown-linux-gnu)";
         const auto configured = compilerServerVersions(kind, DatabaseVersion::Auto, DatabaseVersion::Auto, raw);
@@ -713,8 +714,8 @@ private slots:
     }
 
     void cockroachNativePlanDoesNotExecuteSql() {
-        using namespace navidog;
-        const auto endpoint = qEnvironmentVariableIntValue("NAVIDOG_TEST_COCKROACH_PORT");
+        using namespace quesail;
+        const auto endpoint = qEnvironmentVariableIntValue("QUESAIL_TEST_COCKROACH_PORT");
         if (!endpoint) QSKIP("Set the isolated CockroachDB fixture port to run this integration test");
         ConnectionProfile profile;
         profile.driver = DatabaseKind::CockroachDb;
@@ -726,7 +727,7 @@ private slots:
         profile.tls = false;
         auto database = connectDatabase(profile);
         const auto cancel = cancellation();
-        const auto table = "navidog_plan_" + QUuid::createUuid().toString(QUuid::Id128).left(12);
+        const auto table = "quesail_plan_" + QUuid::createUuid().toString(QUuid::Id128).left(12);
         struct DropFixture {
             Database &database;
             QString table;
@@ -763,19 +764,19 @@ private slots:
     void extendedDriverFixture_data() {
         QTest::addColumn<int>("kindValue");
         QTest::addColumn<QString>("environment");
-        using navidog::DatabaseKind;
-        QTest::newRow("duckdb") << int(DatabaseKind::DuckDb) << QString("NAVIDOG_TEST_DUCKDB_FILE");
-        QTest::newRow("clickhouse") << int(DatabaseKind::ClickHouse) << QString("NAVIDOG_TEST_CLICKHOUSE_PORT");
-        QTest::newRow("mongodb") << int(DatabaseKind::MongoDb) << QString("NAVIDOG_TEST_MONGODB_PORT");
-        QTest::newRow("cockroachdb") << int(DatabaseKind::CockroachDb) << QString("NAVIDOG_TEST_COCKROACH_PORT");
-        QTest::newRow("yugabytedb") << int(DatabaseKind::YugabyteDb) << QString("NAVIDOG_TEST_YUGABYTE_PORT");
-        QTest::newRow("doris") << int(DatabaseKind::Doris) << QString("NAVIDOG_TEST_DORIS_PORT");
-        QTest::newRow("starrocks") << int(DatabaseKind::StarRocks) << QString("NAVIDOG_TEST_STARROCKS_PORT");
-        QTest::newRow("opengauss") << int(DatabaseKind::OpenGauss) << QString("NAVIDOG_TEST_OPENGAUSS_PORT");
+        using quesail::DatabaseKind;
+        QTest::newRow("duckdb") << int(DatabaseKind::DuckDb) << QString("QUESAIL_TEST_DUCKDB_FILE");
+        QTest::newRow("clickhouse") << int(DatabaseKind::ClickHouse) << QString("QUESAIL_TEST_CLICKHOUSE_PORT");
+        QTest::newRow("mongodb") << int(DatabaseKind::MongoDb) << QString("QUESAIL_TEST_MONGODB_PORT");
+        QTest::newRow("cockroachdb") << int(DatabaseKind::CockroachDb) << QString("QUESAIL_TEST_COCKROACH_PORT");
+        QTest::newRow("yugabytedb") << int(DatabaseKind::YugabyteDb) << QString("QUESAIL_TEST_YUGABYTE_PORT");
+        QTest::newRow("doris") << int(DatabaseKind::Doris) << QString("QUESAIL_TEST_DORIS_PORT");
+        QTest::newRow("starrocks") << int(DatabaseKind::StarRocks) << QString("QUESAIL_TEST_STARROCKS_PORT");
+        QTest::newRow("opengauss") << int(DatabaseKind::OpenGauss) << QString("QUESAIL_TEST_OPENGAUSS_PORT");
     }
 
     void extendedDriverFixture() {
-        using namespace navidog;
+        using namespace quesail;
         QFETCH(int, kindValue);
         QFETCH(QString, environment);
         const auto endpoint = qEnvironmentVariable(environment.toLatin1().constData());
@@ -793,13 +794,13 @@ private slots:
         const bool openGauss = profile.driver == DatabaseKind::OpenGauss;
         if (!mongo) profile.user = profile.driver == DatabaseKind::ClickHouse ? "default" : "root";
         if (profile.driver == DatabaseKind::DuckDb) profile.database = endpoint;
-        else if (mongo || analytical) profile.database = "navidog_fixture";
+        else if (mongo || analytical) profile.database = "quesail_fixture";
         else if (profile.driver == DatabaseKind::YugabyteDb) profile.database = profile.user = "yugabyte";
         else if (openGauss) {
             profile.database = "postgres";
-            profile.user = qEnvironmentVariable("NAVIDOG_TEST_OPENGAUSS_USER");
-            profile.password = qEnvironmentVariable("NAVIDOG_TEST_OPENGAUSS_PASSWORD");
-            profile.jdbcDriverJar = qEnvironmentVariable("NAVIDOG_TEST_OPENGAUSS_JAR");
+            profile.user = qEnvironmentVariable("QUESAIL_TEST_OPENGAUSS_USER");
+            profile.password = qEnvironmentVariable("QUESAIL_TEST_OPENGAUSS_PASSWORD");
+            profile.jdbcDriverJar = qEnvironmentVariable("QUESAIL_TEST_OPENGAUSS_JAR");
             profile.credentialSource = CredentialSource::Prompt;
             profile.secretsLoaded = true;
         }
@@ -809,7 +810,7 @@ private slots:
             root.database.clear();
             try {
                 auto db = connectDatabase(root);
-                const auto created = db->execute("CREATE DATABASE IF NOT EXISTS navidog_fixture", {}, cancellation());
+                const auto created = db->execute("CREATE DATABASE IF NOT EXISTS quesail_fixture", {}, cancellation());
                 QVERIFY2(created.error.isEmpty(), qPrintable(created.error));
             } catch (const std::exception& error) {
                 QFAIL(error.what());
@@ -826,12 +827,12 @@ private slots:
             auto db = connectDatabase(profile);
             const auto token = cancellation();
             if (mongo) {
-                const auto inserted = db->execute(R"({"insert":"navidog_check","documents":[{"n":1},{"n":2}]})", {}, token);
+                const auto inserted = db->execute(R"({"insert":"quesail_check","documents":[{"n":1},{"n":2}]})", {}, token);
                 QVERIFY2(inserted.error.isEmpty(), qPrintable(inserted.error));
                 QCOMPARE(inserted.affectedRows, 2);
                 const auto duplicateId = QUuid::createUuid().toString(QUuid::Id128);
                 const auto duplicate = db->execute(QString(
-                    "{\"insert\":\"navidog_unique\",\"documents\":[{\"_id\":\"%1\"},{\"_id\":\"%1\"}]}")
+                    "{\"insert\":\"quesail_unique\",\"documents\":[{\"_id\":\"%1\"},{\"_id\":\"%1\"}]}")
                     .arg(duplicateId), {}, token);
                 QVERIFY(!duplicate.error.isEmpty());
                 QCOMPARE(duplicate.affectedRows, 1);
@@ -841,12 +842,12 @@ private slots:
                 const auto collection = loadCatalog(*db, profile, database, token);
                 QVERIFY2(collection.error.isEmpty(), qPrintable(collection.error));
                 QVERIFY(std::any_of(collection.nodes.begin(),collection.nodes.end(),
-                    [](const auto& node) { return node.kind == "mongoCollection" && node.name == "navidog_check"; }));
-                const auto docs = db->execute(R"({"find":"navidog_check","batchSize":1,"limit":2})", {}, token);
+                    [](const auto& node) { return node.kind == "mongoCollection" && node.name == "quesail_check"; }));
+                const auto docs = db->execute(R"({"find":"quesail_check","batchSize":1,"limit":2})", {}, token);
                 QVERIFY2(docs.error.isEmpty(), qPrintable(docs.error));
                 QCOMPARE(docs.rows.size(), 2);
                 database.kind = "mongoCollection";
-                database.object = "navidog_check";
+                database.object = "quesail_check";
                 const auto indexes = loadCatalog(*db, profile, database, token);
                 QVERIFY2(indexes.error.isEmpty(), qPrintable(indexes.error));
                 QCOMPARE(indexes.nodes.first().name, "_id_");
@@ -854,14 +855,14 @@ private slots:
                 const auto collectionInfo = db->execute(definitionSql(profile,database), {}, token);
                 QVERIFY2(collectionInfo.error.isEmpty(), qPrintable(collectionInfo.error));
                 QCOMPARE(collectionInfo.rows.size(), 1);
-                QVERIFY(collectionInfo.rows.first().first().toString().contains("navidog_check"));
+                QVERIFY(collectionInfo.rows.first().first().toString().contains("quesail_check"));
             } else {
                 const auto row = db->execute("SELECT 42 AS n", {}, token);
                 QVERIFY2(row.error.isEmpty(), qPrintable(row.error));
                 QCOMPARE(row.rows.at(0).at(0).toInt(), 42);
                 const bool clickhouse = profile.driver == DatabaseKind::ClickHouse;
                 const bool distributed = isDistributedPostgres(profile.driver);
-                const QString tableName = distributed ? "navidog_metadata_check" : "navidog_check";
+                const QString tableName = distributed ? "quesail_metadata_check" : "quesail_check";
                 QString create = "CREATE TABLE IF NOT EXISTS " + tableName +
                     (distributed ? " (id INTEGER PRIMARY KEY)" : " (id INTEGER)");
                 if (clickhouse) create += " ENGINE = Memory";
@@ -918,7 +919,7 @@ private slots:
                 auto indexFolder = *table;
                 indexFolder.kind = "indexes";
                 if (!clickhouse && !analytical && !distributed) {
-                    const auto index = db->execute("CREATE INDEX IF NOT EXISTS navidog_idx ON " +
+                    const auto index = db->execute("CREATE INDEX IF NOT EXISTS quesail_idx ON " +
                         tableQualifiedName(profile,*table) + " (id)", {}, token);
                     QVERIFY2(index.error.isEmpty(), qPrintable(index.error));
                 }
@@ -926,7 +927,7 @@ private slots:
                 QVERIFY2(indexes.error.isEmpty(), qPrintable(indexes.error));
                 if (!clickhouse && !analytical) {
                     const auto index = std::find_if(indexes.nodes.cbegin(), indexes.nodes.cend(),
-                        [&](const auto& node) { return node.name == (distributed ? tableName + "_pkey" : QString("navidog_idx")); });
+                        [&](const auto& node) { return node.name == (distributed ? tableName + "_pkey" : QString("quesail_idx")); });
                     QVERIFY(index != indexes.nodes.cend());
                     const auto indexDdl = db->execute(definitionSql(profile,*index), {}, token);
                     QVERIFY2(indexDdl.error.isEmpty(), qPrintable(indexDdl.error));
@@ -935,7 +936,7 @@ private slots:
                 if (supportsNamespace(profile.driver, NamespaceKind::Schema)) {
                     NamespaceDraft draft;
                     draft.kind = NamespaceKind::Schema;
-                    draft.name = "navidog_namespace_check";
+                    draft.name = "quesail_namespace_check";
                     const auto namespaceResult = createNamespace(profile, draft, token);
                     QVERIFY2(namespaceResult.applied, qPrintable(namespaceResult.error));
                     const auto removed = dropNamespace(profile, draft.kind, draft.name, token);
@@ -943,7 +944,7 @@ private slots:
                 } else if (clickhouse || analytical) {
                     NamespaceDraft draft;
                     draft.kind = NamespaceKind::Database;
-                    draft.name = "navidog_namespace_check";
+                    draft.name = "quesail_namespace_check";
                     const auto namespaceResult = createNamespace(profile,draft,token);
                     QVERIFY2(namespaceResult.applied,qPrintable(namespaceResult.error));
                     CatalogNode database;
@@ -964,12 +965,12 @@ private slots:
                     const auto constraint = db->execute(definitionSql(profile,constraints.nodes.first()),{},token);
                     QVERIFY2(constraint.error.isEmpty(),qPrintable(constraint.error));
                     QVERIFY(!constraint.rows.isEmpty());
-                    const auto setup = db->execute("CREATE TABLE IF NOT EXISTS navidog_edit_check (id INTEGER PRIMARY KEY, n INTEGER)", {}, token);
+                    const auto setup = db->execute("CREATE TABLE IF NOT EXISTS quesail_edit_check (id INTEGER PRIMARY KEY, n INTEGER)", {}, token);
                     QVERIFY2(setup.error.isEmpty(), qPrintable(setup.error));
-                    QVERIFY(db->execute("INSERT INTO navidog_edit_check VALUES (1, 2) ON CONFLICT (id) DO UPDATE SET n=2", {}, token).error.isEmpty());
+                    QVERIFY(db->execute("INSERT INTO quesail_edit_check VALUES (1, 2) ON CONFLICT (id) DO UPDATE SET n=2", {}, token).error.isEmpty());
                     DataPageRequest request;
                     request.node = *table;
-                    request.node.object = request.node.name = "navidog_edit_check";
+                    request.node.object = request.node.name = "quesail_edit_check";
                     const auto page = readDataPage(profile,request,token);
                     QVERIFY2(page.error.isEmpty() && page.editable, qPrintable(page.error + page.readOnlyReason));
                     DataRowChange edit;
@@ -983,21 +984,21 @@ private slots:
                     const auto stale = commitDataChanges(profile,page.schema,{edit},token);
                     QVERIFY(!stale.error.isEmpty());
                     QVERIFY(stale.rolledBack);
-                    QVERIFY(db->execute("DROP TABLE navidog_edit_check", {}, token).error.isEmpty());
+                    QVERIFY(db->execute("DROP TABLE quesail_edit_check", {}, token).error.isEmpty());
                 }
             }
             const auto catalog = loadCatalog(*db, profile, {}, token);
             QVERIFY2(catalog.error.isEmpty(), qPrintable(catalog.error));
             QVERIFY(!catalog.nodes.isEmpty());
             QSignalSpy completed(&service, &QueryService::completed);
-            QVERIFY(service.run(profile, mongo ? mongoCatalogCommand("find", "navidog_check") : "SELECT 42 AS n", {}));
+            QVERIFY(service.run(profile, mongo ? mongoCatalogCommand("find", "quesail_check") : "SELECT 42 AS n", {}));
             QVERIFY(completed.wait(10000));
             const auto outcome = completed.takeFirst().at(0).value<QueryOutcome>();
             QVERIFY2(outcome.result.error.isEmpty(), qPrintable(outcome.result.error));
             QVERIFY(!outcome.result.rows.isEmpty());
             QueryExecutionOptions options;
             options.explain = true;
-            QVERIFY(service.run(profile, mongo ? mongoCatalogCommand("find", "navidog_check") :
+            QVERIFY(service.run(profile, mongo ? mongoCatalogCommand("find", "quesail_check") :
                 "SELECT 42 AS n", {}, options));
             QVERIFY(completed.wait(10000));
             const auto explained = completed.takeFirst().at(0).value<QueryOutcome>();
@@ -1011,14 +1012,14 @@ private slots:
     }
 
     void driverReleaseAssetsRequireExactVersionPlatformAndDigest() {
-        using namespace navidog;
+        using namespace quesail;
         const auto jar = driverDownload(DriverPackage::H2);
         QCOMPARE(jar.url.host(), "repo.maven.apache.org");
         QCOMPARE(jar.sha256.size(), 32);
         const auto archive = driverDownload(DriverPackage::Java);
         if (archive.asset.isEmpty()) return;
-        const auto tag = QStringLiteral("v" NAVIDOG_VERSION);
-        const auto url = "https://github.com/duhbbx/Navidog/releases/download/" + tag + '/' + archive.asset;
+        const auto tag = QStringLiteral("v" QUESAIL_VERSION);
+        const auto url = "https://github.com/duhbbx/Quesail/releases/download/" + tag + '/' + archive.asset;
         const auto parse = [&](QString assetUrl, QString digest, qint64 bytes, bool draft = false) {
             const auto item = QJsonObject{{"name",archive.asset},{"state","uploaded"},{"size",double(bytes)},
                                           {"digest",digest},{"browser_download_url",assetUrl}};
@@ -1037,7 +1038,7 @@ private slots:
     }
 
     void redisCommandsAndNativeFixture() {
-        using namespace navidog;
+        using namespace quesail;
         const auto binary = QByteArray::fromHex("00ff0a22205c");
         const auto command = parseRedisCommand("SET key " + quoteRedisArgument(binary));
         QVERIFY2(command.error.isEmpty(), qPrintable(command.error));
@@ -1045,7 +1046,7 @@ private slots:
         QVERIFY(!parseRedisCommand("GET").error.isEmpty());
         QVERIFY(!parseRedisCommand("GET \"unterminated").error.isEmpty());
         QVERIFY(parseRedisCommand("# test comment").arguments.isEmpty());
-        const auto port = qEnvironmentVariableIntValue("NAVIDOG_REDIS_TEST_PORT");
+        const auto port = qEnvironmentVariableIntValue("QUESAIL_REDIS_TEST_PORT");
         if (!port) return;
         try {
             ConnectionProfile profile;
@@ -1120,7 +1121,7 @@ private slots:
     }
 
     void bulkTablesClearCyclesAndDropOnlyAfterRechecking() {
-        using namespace navidog;
+        using namespace quesail;
         QTemporaryDir temp;
         ConnectionProfile profile;
         profile.id="owned-bulk-tables";
@@ -1173,7 +1174,7 @@ private slots:
     }
 
     void databaseSearchMatchesLiteralTextAndCountsEachRecordOnce() {
-        using namespace navidog;
+        using namespace quesail;
         QTemporaryDir directory;
         ConnectionProfile profile;
         profile.name = "owned";
@@ -1213,9 +1214,9 @@ private slots:
     }
 
     void mongoSearchCoversDatabasesNestedFieldsAndLiteralValues() {
-        using namespace navidog;
-        const auto port=qEnvironmentVariableIntValue("NAVIDOG_SEARCH_TEST_MONGODB_PORT");
-        if(!port||!availableDrivers().contains(DatabaseKind::MongoDb))QSKIP("Set NAVIDOG_SEARCH_TEST_MONGODB_PORT for a disposable MongoDB fixture");
+        using namespace quesail;
+        const auto port=qEnvironmentVariableIntValue("QUESAIL_SEARCH_TEST_MONGODB_PORT");
+        if(!port||!availableDrivers().contains(DatabaseKind::MongoDb))QSKIP("Set QUESAIL_SEARCH_TEST_MONGODB_PORT for a disposable MongoDB fixture");
         ConnectionProfile profile;profile.id="owned-mongo-search";profile.driver=DatabaseKind::MongoDb;
         profile.host="127.0.0.1";profile.port=port;profile.tls=false;profile.credentialSource=CredentialSource::Passwordless;
         const auto token=cancellation();
@@ -1233,7 +1234,7 @@ private slots:
     }
 
     void databaseSearchFindsStoredCodeAndIgnoresRelationDefinitions() {
-        using namespace navidog;
+        using namespace quesail;
         QTemporaryDir temp;
         ConnectionProfile profile; profile.id="owned-all-search"; profile.name="Owned";
         profile.database=temp.filePath("fixture.sqlite");
@@ -1284,7 +1285,7 @@ private slots:
     }
 
     void databaseSearchFindsCachedOraclePackageHeaderAndBody() {
-        using namespace navidog;
+        using namespace quesail;
         QTemporaryDir directory;
         QVERIFY(directory.isValid());
         ConnectionProfile profile;
@@ -1330,7 +1331,7 @@ private slots:
     }
 
     void databaseSearchStreamsWholeWordMatchesForSelectedObjects() {
-        using namespace navidog;
+        using namespace quesail;
         QTemporaryDir temporary;
         ConnectionProfile profile;
         profile.database = temporary.filePath("word-search.sqlite");
@@ -1382,10 +1383,10 @@ private slots:
     }
 
     void duckDbTableDesignerRoundTrip() {
-        using namespace navidog;
+        using namespace quesail;
         if (!availableDrivers().contains(DatabaseKind::DuckDb)) QSKIP("DuckDB not compiled");
-        const auto fixture = qEnvironmentVariable("NAVIDOG_SEARCH_TEST_DUCKDB_FILE");
-        if (fixture.isEmpty()) QSKIP("Set NAVIDOG_SEARCH_TEST_DUCKDB_FILE to an empty DuckDB fixture");
+        const auto fixture = qEnvironmentVariable("QUESAIL_SEARCH_TEST_DUCKDB_FILE");
+        if (fixture.isEmpty()) QSKIP("Set QUESAIL_SEARCH_TEST_DUCKDB_FILE to an empty DuckDB fixture");
         QTemporaryDir directory;
         ConnectionProfile profile;
         profile.id = "owned-duckdb-designer";
@@ -1480,13 +1481,13 @@ private slots:
     }
 
     void duckDbSearchCoversSchemasCommentsDefinitionsAndMacros() {
-        using namespace navidog;
+        using namespace quesail;
         if(!availableDrivers().contains(DatabaseKind::DuckDb)) QSKIP("DuckDB not compiled");
         QTemporaryDir temp; const auto token=cancellation();
         ConnectionProfile profile; profile.id="owned-duckdb-search";profile.driver=DatabaseKind::DuckDb;profile.tls=false;
         profile.database=temp.filePath("fixture.duckdb");
-        const auto fixture=qEnvironmentVariable("NAVIDOG_SEARCH_TEST_DUCKDB_FILE");
-        if(fixture.isEmpty())QSKIP("Set NAVIDOG_SEARCH_TEST_DUCKDB_FILE to an owned empty DuckDB fixture");
+        const auto fixture=qEnvironmentVariable("QUESAIL_SEARCH_TEST_DUCKDB_FILE");
+        if(fixture.isEmpty())QSKIP("Set QUESAIL_SEARCH_TEST_DUCKDB_FILE to an owned empty DuckDB fixture");
         QVERIFY(QFile::copy(fixture,profile.database));
         {
             auto db=connectDatabase(profile);
@@ -1512,7 +1513,7 @@ private slots:
     }
 
     void databaseSearchCommentsPersistAndConnectionScopeCoversCachedDatabases() {
-        using namespace navidog;
+        using namespace quesail;
         QTemporaryDir temp; const auto path=temp.filePath("cache.sqlite");
         const auto token=cancellation();
         for (const auto kind : {DatabaseKind::MySQL,DatabaseKind::PostgreSQL,DatabaseKind::SQLServer,
@@ -1559,7 +1560,7 @@ private slots:
     }
 
     void objectSearchReusesDefinitionsAndHonorsInvalidation() {
-        using namespace navidog;
+        using namespace quesail;
         QTemporaryDir temp;
         QVERIFY(temp.isValid());
         ConnectionProfile profile;
@@ -1599,7 +1600,7 @@ private slots:
     }
 
     void databaseSearchExcludesSystemObjectsAndReusesTheirMetadataWhenEnabled() {
-        using namespace navidog;
+        using namespace quesail;
         QTemporaryDir temp;
         QVERIFY(temp.isValid());
         const auto token = cancellation();
@@ -1665,26 +1666,26 @@ private slots:
     }
 
     void operationTimelineRecordsSlowOperationsAndBoundsHistory() {
-        using navidog::TimedOperation;
-        const auto before = navidog::operationLogSnapshot();
-        navidog::recordOperationTiming(TimedOperation::SqlFormat, 99);
-        QCOMPARE(navidog::operationLogSnapshot().revision, before.revision);
-        QVERIFY(navidog::operationLogSnapshot(before.revision).text.isEmpty());
+        using quesail::TimedOperation;
+        const auto before = quesail::operationLogSnapshot();
+        quesail::recordOperationTiming(TimedOperation::SqlFormat, 99);
+        QCOMPARE(quesail::operationLogSnapshot().revision, before.revision);
+        QVERIFY(quesail::operationLogSnapshot(before.revision).text.isEmpty());
 
-        for (int index = 0; index <= navidog::operationLogMaxEntries; ++index)
-            navidog::recordOperationTiming(TimedOperation::SqlFormat, 20000 + index);
-        const auto snapshot = navidog::operationLogSnapshot(before.revision);
-        QCOMPARE(snapshot.revision, before.revision + navidog::operationLogMaxEntries + 1);
+        for (int index = 0; index <= quesail::operationLogMaxEntries; ++index)
+            quesail::recordOperationTiming(TimedOperation::SqlFormat, 20000 + index);
+        const auto snapshot = quesail::operationLogSnapshot(before.revision);
+        QCOMPARE(snapshot.revision, before.revision + quesail::operationLogMaxEntries + 1);
         const auto rows = snapshot.text.split('\n');
-        QCOMPARE(rows.size(), navidog::operationLogMaxEntries + 2);
+        QCOMPARE(rows.size(), quesail::operationLogMaxEntries + 2);
         QCOMPARE(rows.front(), QByteArray("time_utc\tthread\toperation\telapsed_ms"));
         QVERIFY(rows.at(1).endsWith("\tui\tsql_format\t20001"));
-        QVERIFY(rows.at(navidog::operationLogMaxEntries).endsWith(
-            "\tui\tsql_format\t" + QByteArray::number(20000 + navidog::operationLogMaxEntries)));
+        QVERIFY(rows.at(quesail::operationLogMaxEntries).endsWith(
+            "\tui\tsql_format\t" + QByteArray::number(20000 + quesail::operationLogMaxEntries)));
     }
 
     void federatedCommandReadsOnlyRegisteredSqliteTables() {try {
-        using namespace navidog;
+        using namespace quesail;
         QTemporaryDir owned;
         QVERIFY(owned.isValid());
         const auto east=owned.filePath("east.sqlite"), west=owned.filePath("west.sqlite");
@@ -1711,7 +1712,7 @@ private slots:
             return file.readAll();
         };
         const auto before=std::make_pair(readBytes(east),readBytes(west));
-        QString command=QCoreApplication::applicationDirPath()+"/navidog-federate";
+        QString command=QCoreApplication::applicationDirPath()+"/quesail-federate";
 #ifdef Q_OS_WIN
         command += ".exe";
 #endif
@@ -1743,9 +1744,9 @@ private slots:
         QCOMPARE(readBytes(west),before.second);
     }catch (const std::exception &e) { QFAIL(e.what()); }}
     void localInterpreterMatchesSQLiteRows() {try {
-        using namespace navidog;
-        using namespace navidog::sql::compiler;
-        using namespace navidog::sql::optimizer;
+        using namespace quesail;
+        using namespace quesail::sql::compiler;
+        using namespace quesail::sql::optimizer;
         auto db = connectDatabase(profile_);
         auto token = cancellation();
         for (const auto source : {
@@ -1846,8 +1847,45 @@ private slots:
         const auto dropped = db->execute("DROP TABLE bool_scope_owned;", {}, token);
         QVERIFY2(dropped.error.isEmpty(),qPrintable(dropped.error));
     }catch(const std::exception &e){QFAIL(e.what());}}
+    void productMigrationCopiesActiveWorkspaceAndEncryptedCredentials() {
+        using namespace quesail;
+        QTemporaryDir owned;
+        QVERIFY(owned.isValid());
+        const auto previous = owned.filePath(previousProductName().toLower() + ".sqlite");
+        const auto current = localStorePath(owned.path());
+        LocalStore old(previous);
+        old.putDocument("workspace-session", R"({"queries":[{"sql":"SELECT 1"}]})");
+        ConnectionProfile profile;
+        profile.id = "owned-product-migration";
+        profile.driver = DatabaseKind::MySQL;
+        profile.host = "127.0.0.1";
+        profile.user = "fixture";
+        profile.password = "synthetic-credential";
+        profile.savePassword = profile.secretsLoaded = true;
+        profile.credentialSource = CredentialSource::LocalEncrypted;
+        profile.credentialStorePath = previous;
+        saveConnectionSecrets(profile, &old);
+
+        QVERIFY(hasLocalWorkspace(owned.path()));
+        migrateLocalWorkspace(owned.path());
+        {
+            LocalStore copied(current);
+            QCOMPARE(copied.document("workspace-session"), old.document("workspace-session"));
+            QCOMPARE(copied.secret(profile.id), old.secret(profile.id));
+            copied.putDocument("product-migration-new-session", "keep");
+        }
+        profile.credentialStorePath = current;
+        profile.secretsLoaded = false;
+        profile.password.clear();
+        loadConnectionSecrets(profile);
+        QCOMPARE(profile.password, QString("synthetic-credential"));
+        migrateLocalWorkspace(owned.path());
+        LocalStore copied(current);
+        QCOMPARE(copied.document("product-migration-new-session").value(), QByteArray("keep"));
+    }
+
     void credentialsAreSessionOnlyAndLegacyFlagsCannotAccessSystemStore(){
-        using namespace navidog;QVERIFY(!systemSecretStoreAvailable());ConnectionProfile old;old.id="owned-legacy-secret";old.name="Legacy";old.driver=DatabaseKind::MySQL;old.credentialSource=CredentialSource::SystemStore;old.savePassword=old.ssh.savePassword=old.ssh.savePassphrase=old.http.savePassword=true;
+        using namespace quesail;QVERIFY(!systemSecretStoreAvailable());ConnectionProfile old;old.id="owned-legacy-secret";old.name="Legacy";old.driver=DatabaseKind::MySQL;old.credentialSource=CredentialSource::SystemStore;old.savePassword=old.ssh.savePassword=old.ssh.savePassphrase=old.http.savePassword=true;
         old.password="owned-runtime-database";old.ssh.password="owned-runtime-ssh";old.ssh.passphrase="owned-runtime-phrase";old.http.password="owned-runtime-http";
         auto runtime=resolveCredentials(old);QCOMPARE(runtime.password,old.password);QCOMPARE(runtime.ssh.password,old.ssh.password);QCOMPARE(runtime.http.password,old.http.password);QVERIFY(!runtime.savePassword && !runtime.ssh.savePassword && !runtime.ssh.savePassphrase && !runtime.http.savePassword);QCOMPARE(runtime.credentialSource,CredentialSource::Prompt);
         ProfileStore store(dir_.filePath("session-only-connections.json"));store.saveWorkspace({{old},{}});auto loaded=store.loadWorkspace().connections;QCOMPARE(loaded.size(),1);QCOMPARE(loaded[0].credentialSource,CredentialSource::Prompt);QVERIFY(loaded[0].password.isEmpty());QVERIFY(!loaded[0].savePassword && !loaded[0].ssh.savePassword && !loaded[0].http.savePassword);
@@ -1855,17 +1893,17 @@ private slots:
         old.password.clear();QVERIFY_THROWS_EXCEPTION(std::runtime_error,resolveCredentials(old));removeConnectionSecrets(old.id);QVERIFY_THROWS_EXCEPTION(std::runtime_error,loadConnectionSecrets(old));
     }
     void sqliteWorkspaceEncryptsAndAuthenticatesRememberedPasswords(){
-        using namespace navidog;QTemporaryDir owned;auto path=localStorePath(owned.path());ProfileStore store(path);ConnectionProfile p;p.id="owned-encrypted";p.name="Owned encryption";p.driver=DatabaseKind::MySQL;p.host="localhost";p.user="owned";p.password="synthetic-only-secret-31";p.savePassword=true;p.credentialSource=CredentialSource::LocalEncrypted;p.secretsLoaded=true;p.credentialStorePath=path;
+        using namespace quesail;QTemporaryDir owned;auto path=localStorePath(owned.path());ProfileStore store(path);ConnectionProfile p;p.id="owned-encrypted";p.name="Owned encryption";p.driver=DatabaseKind::MySQL;p.host="localhost";p.user="owned";p.password="synthetic-only-secret-31";p.savePassword=true;p.credentialSource=CredentialSource::LocalEncrypted;p.secretsLoaded=true;p.credentialStorePath=path;
         store.saveWorkspace({{p},{{"group","Owned group"}}});auto loaded=store.loadWorkspace();QCOMPARE(loaded.connections.size(),1);QCOMPARE(loaded.groups.size(),1);auto restored=loaded.connections.front();QVERIFY(restored.password.isEmpty());auto resolved=resolveCredentials(restored);QCOMPARE(resolved.password,p.password);
         LocalStore db(path);auto document=db.document("connections");QVERIFY(document && !document->contains(p.password.toUtf8()));auto cipher=db.secret(p.id);QVERIFY(cipher && !cipher->contains(p.password.toUtf8()));auto tampered=*cipher;tampered[tampered.size()-1]=char(tampered.back()^1);db.putSecret(p.id,tampered);QVERIFY_THROWS_EXCEPTION(std::runtime_error,resolveCredentials(restored));restored.name="Renamed without loading credentials";store.saveWorkspace({{restored},{}});QCOMPARE(db.secret(p.id).value(),tampered);db.putSecret(p.id,*cipher);
         QVERIFY_THROWS_EXCEPTION(std::runtime_error,db.transaction([&]{db.putDocument("rolled-back","x");throw std::runtime_error("owned rollback");}));QVERIFY(!db.document("rolled-back"));
         restored.savePassword=false;restored.credentialSource=CredentialSource::Prompt;store.saveWorkspace({{restored},{}});QVERIFY(!db.secret(p.id));
     }
     void backgroundMetadataDoesNotOccupyForegroundQueryLane(){
-        using namespace navidog;QTemporaryDir owned;QueryService service;service.setMetadataCachePath(localStorePath(owned.path()));QSignalSpy synced(&service,&QueryService::metadataCompleted),queried(&service,&QueryService::completed);QVERIFY(service.metadata(profile_,profile_.database,{},"owned-quiet-refresh",true));QVERIFY(!service.busy());QueryExecutionOptions options;options.sessionId="owned-parallel-query";QVERIFY(service.run(profile_,"SELECT 1",{},options));QTRY_COMPARE_WITH_TIMEOUT(queried.count(),1,4000);QTRY_COMPARE_WITH_TIMEOUT(synced.count(),1,4000);auto result=qvariant_cast<MetadataResult>(synced[0][1]);QVERIFY2(result.error.isEmpty(),qPrintable(result.error));QVERIFY(result.snapshot);
+        using namespace quesail;QTemporaryDir owned;QueryService service;service.setMetadataCachePath(localStorePath(owned.path()));QSignalSpy synced(&service,&QueryService::metadataCompleted),queried(&service,&QueryService::completed);QVERIFY(service.metadata(profile_,profile_.database,{},"owned-quiet-refresh",true));QVERIFY(!service.busy());QueryExecutionOptions options;options.sessionId="owned-parallel-query";QVERIFY(service.run(profile_,"SELECT 1",{},options));QTRY_COMPARE_WITH_TIMEOUT(queried.count(),1,4000);QTRY_COMPARE_WITH_TIMEOUT(synced.count(),1,4000);auto result=qvariant_cast<MetadataResult>(synced[0][1]);QVERIFY2(result.error.isEmpty(),qPrintable(result.error));QVERIFY(result.snapshot);
     }
     void slowBackgroundMetadataDoesNotQueueCatalogNavigation(){
-        using namespace navidog;QTemporaryDir owned;auto lockedProfile=profile_;lockedProfile.id="owned-locked-metadata";lockedProfile.database=owned.filePath("locked.sqlite");{QFile file(lockedProfile.database);QVERIFY(file.open(QIODevice::WriteOnly));}auto lock=connectDatabase(lockedProfile);auto token=cancellation();QVERIFY(lock->execute("CREATE TABLE owned_lock(id INTEGER)",{},token).error.isEmpty());QVERIFY(lock->execute("BEGIN EXCLUSIVE",{},token).error.isEmpty());
+        using namespace quesail;QTemporaryDir owned;auto lockedProfile=profile_;lockedProfile.id="owned-locked-metadata";lockedProfile.database=owned.filePath("locked.sqlite");{QFile file(lockedProfile.database);QVERIFY(file.open(QIODevice::WriteOnly));}auto lock=connectDatabase(lockedProfile);auto token=cancellation();QVERIFY(lock->execute("CREATE TABLE owned_lock(id INTEGER)",{},token).error.isEmpty());QVERIFY(lock->execute("BEGIN EXCLUSIVE",{},token).error.isEmpty());
         const auto cachePath = localStorePath(owned.path());
         auto fixture = connectDatabase(profile_);
         const auto cached = collectMetadata(*fixture, profile_, {}, token);
@@ -1883,7 +1921,7 @@ private slots:
         CatalogNode root;root.kind="connection";QVERIFY(service.catalog(profile_,root,"owned-independent-navigation"));QTRY_COMPARE_WITH_TIMEOUT(catalog.count(),1,600);QCOMPARE(synced.count(),0);auto result=qvariant_cast<CatalogResult>(catalog[0][1]);QVERIFY2(result.error.isEmpty(),qPrintable(result.error));QVERIFY(!result.nodes.isEmpty());QVERIFY(lock->execute("ROLLBACK",{},cancellation()).error.isEmpty());QTRY_COMPARE_WITH_TIMEOUT(synced.count(),1,3000);auto metadata=qvariant_cast<MetadataResult>(synced[0][1]);QVERIFY2(metadata.error.isEmpty(),qPrintable(metadata.error));QVERIFY(metadata.snapshot);
     }
     void plannerCatalogStatisticsRoundTripWithoutScanningBusinessTables() {
-        using namespace navidog;QTemporaryDir owned;ConnectionProfile p;p.database=ensureDemoDatabase(owned.path());auto db=connectDatabase(p);auto token=cancellation();
+        using namespace quesail;QTemporaryDir owned;ConnectionProfile p;p.database=ensureDemoDatabase(owned.path());auto db=connectDatabase(p);auto token=cancellation();
         auto before=db->execute("SELECT count(*) FROM orders",{},token).rows[0][0].toInt();
         // Fixture-only ANALYZE: the production collector never runs it.
         auto analyzed=db->execute("ANALYZE orders",{},token);QVERIFY(analyzed.error.isEmpty());auto stats=collectPlannerStatistics(*db,p,{},token);QVERIFY(stats.complete);QVERIFY(!stats.tables.empty());
@@ -1902,10 +1940,10 @@ private slots:
         QCOMPARE(db->execute("SELECT count(*) FROM orders",{},token).rows[0][0].toInt(),before);
     }
     void tiDbPartialIndexCatalogAndDesigner() {
-        using namespace navidog;
+        using namespace quesail;
         bool configured = false;
-        const auto port = qEnvironmentVariableIntValue("NAVIDOG_TEST_TIDB_PARTIAL_PORT", &configured);
-        const auto database = qEnvironmentVariable("NAVIDOG_TEST_TIDB_PARTIAL_DATABASE");
+        const auto port = qEnvironmentVariableIntValue("QUESAIL_TEST_TIDB_PARTIAL_PORT", &configured);
+        const auto database = qEnvironmentVariable("QUESAIL_TEST_TIDB_PARTIAL_DATABASE");
         if (!configured || database.isEmpty()) QSKIP("Provide an owned TiDB 8.5.7 scratch database with TLS");
         ConnectionProfile profile;
         profile.id = "tidb-partial-index-statistics";
@@ -1913,8 +1951,8 @@ private slots:
         profile.host = "127.0.0.1";
         profile.port = port;
         profile.database = database;
-        profile.user = qEnvironmentVariable("NAVIDOG_TEST_TIDB_PARTIAL_USER", "root");
-        profile.password = qEnvironmentVariable("NAVIDOG_TEST_TIDB_PARTIAL_PASSWORD");
+        profile.user = qEnvironmentVariable("QUESAIL_TEST_TIDB_PARTIAL_USER", "root");
+        profile.password = qEnvironmentVariable("QUESAIL_TEST_TIDB_PARTIAL_PASSWORD");
         profile.credentialSource = profile.password.isEmpty() ? CredentialSource::Passwordless : CredentialSource::Prompt;
         profile.secretsLoaded = !profile.password.isEmpty();
         profile.tls = true;
@@ -1976,7 +2014,7 @@ private slots:
         edited.objects[position(original)].predicate = "`score` >= 1";
         const auto conflict = tableChangeSql(profile, original, edited);
         QCOMPARE(conflict.size(), 4);
-        QVERIFY(conflict.front().startsWith("CREATE UNIQUE INDEX `navidog_index_"));
+        QVERIFY(conflict.front().startsWith("CREATE UNIQUE INDEX `quesail_index_"));
         const auto rejected = applyTableChanges(profile, original, edited, cancel);
         QVERIFY(!rejected.error.isEmpty());
         QCOMPARE(rejected.appliedStatements, 0);
@@ -2013,8 +2051,8 @@ private slots:
         QCOMPARE(stored->predicate, savedPredicate);
     }
     void informixMetadataIsScopedToTheReferencedDatabase() {
-      using namespace navidog;
-      using namespace navidog::sql::compiler;
+      using namespace quesail;
+      using namespace quesail::sql::compiler;
       const auto snapshot = [](DatabaseKind kind, const QString &database, const QString &column) {
         auto result = std::make_shared<MetadataSnapshot>();
         result->profileId = "owned-informix";
@@ -2059,7 +2097,7 @@ private slots:
     }
 
     void metadataTypesArePreparedOnceAndRebuiltFromDisk() {
-      using namespace navidog;using namespace navidog::sql::compiler;
+      using namespace quesail;using namespace quesail::sql::compiler;
       MetadataSnapshot snapshot;snapshot.key="owned-typed-metadata";snapshot.profileId="owned-types";
       snapshot.driver=DatabaseKind::SQLServer;snapshot.database="owned";snapshot.schema="dbo";
       snapshot.searchPath={"dbo"};snapshot.refreshedMs=QDateTime::currentMSecsSinceEpoch();
@@ -2146,8 +2184,8 @@ private slots:
       auto cancelled=cancellation();cancelled->store(true);prepareMetadataTypeFacts(snapshot,cancelled);QVERIFY(snapshot.typeFacts.empty());
     }
     void sqlServerTableFunctionResultMetadataSurvivesCache() {
-      using namespace navidog;
-      using namespace navidog::sql::compiler;
+      using namespace quesail;
+      using namespace quesail::sql::compiler;
       MetadataSnapshot snapshot;
       snapshot.key = "owned-table-function";
       snapshot.profileId = "owned-sqlserver";
@@ -2193,7 +2231,7 @@ private slots:
           [](const auto &diagnostic) { return diagnostic.code == DiagnosticCode::UnknownColumn; }));
     }
     void metadataStoreAndSnapshotLifetime(){
-        using namespace navidog;auto db=connectDatabase(profile_);auto token=cancellation();auto r=db->execute("CREATE TABLE metadata_owned(Id INTEGER PRIMARY KEY,note TEXT)",{},token);QVERIFY(r.error.isEmpty());
+        using namespace quesail;auto db=connectDatabase(profile_);auto token=cancellation();auto r=db->execute("CREATE TABLE metadata_owned(Id INTEGER PRIMARY KEY,note TEXT)",{},token);QVERIFY(r.error.isEmpty());
         db->execute("INSERT INTO metadata_owned VALUES(1,'private-row-never-cache')",{},token);
         auto snapshot=collectMetadata(*db,profile_,{},token);QVERIFY(snapshot.tablesComplete);QVERIFY(snapshot.columnsComplete);QVERIFY(snapshot.routinesComplete);QVERIFY(snapshot.usable());
         auto path=dir_.filePath("metadata/cache.sqlite");MetadataStore store(path);store.replace(snapshot);auto loaded=store.load(snapshot.key);QVERIFY(loaded);QCOMPARE(loaded->objects.size(),snapshot.objects.size());QVERIFY(!loaded->verified);QVERIFY(!loaded->usable());
@@ -2207,8 +2245,8 @@ private slots:
         QFile file(path);QVERIFY(file.open(QIODevice::ReadOnly));auto bytes=file.readAll();QVERIFY(!bytes.contains("private-row-never-cache"));db->execute("DROP TABLE metadata_owned",{},token);
     }
     void postgresUserTypeMetadataRoundTrips() {
-      using namespace navidog;
-      using namespace navidog::sql::compiler;
+      using namespace quesail;
+      using namespace quesail::sql::compiler;
       QTemporaryDir storage;
       QVERIFY(storage.isValid());
       MetadataSnapshot snapshot;
@@ -2267,28 +2305,28 @@ private slots:
       QVERIFY(!MetadataCatalog(store.load(snapshot.key)).findPostgresType(scope, {"addr"}));
     }
     void postgresUserTypeNativeFixture_data() {
-      using navidog::DatabaseKind;
+      using quesail::DatabaseKind;
       QTest::addColumn<int>("kind");
       QTest::newRow("postgresql") << int(DatabaseKind::PostgreSQL);
       QTest::newRow("yugabytedb") << int(DatabaseKind::YugabyteDb);
     }
     void postgresUserTypeNativeFixture() {
-      using namespace navidog;
-      using namespace navidog::sql::compiler;
+      using namespace quesail;
+      using namespace quesail::sql::compiler;
       QFETCH(int, kind);
       const auto driver = static_cast<DatabaseKind>(kind);
       const bool yugabyte = driver == DatabaseKind::YugabyteDb;
-      const auto endpoint = qEnvironmentVariable(yugabyte ? "NAVIDOG_TEST_YUGABYTE_PORT"
-                                                        : "NAVIDOG_TEST_POSTGRES_TYPES_PORT");
+      const auto endpoint = qEnvironmentVariable(yugabyte ? "QUESAIL_TEST_YUGABYTE_PORT"
+                                                        : "QUESAIL_TEST_POSTGRES_TYPES_PORT");
       if (endpoint.isEmpty()) QSKIP("Set the isolated fixture endpoint to run this integration test");
       ConnectionProfile profile;
       profile.id = "postgres-native-type-fixture";
       profile.driver = driver;
       profile.host = "127.0.0.1";
       profile.port = endpoint.toInt();
-      profile.user = yugabyte ? QString("yugabyte") : qEnvironmentVariable("NAVIDOG_TEST_POSTGRES_TYPES_USER");
-      profile.database = yugabyte ? QString("yugabyte") : qEnvironmentVariable("NAVIDOG_TEST_POSTGRES_TYPES_DATABASE");
-      profile.password = yugabyte ? QString{} : qEnvironmentVariable("NAVIDOG_TEST_POSTGRES_TYPES_PASSWORD");
+      profile.user = yugabyte ? QString("yugabyte") : qEnvironmentVariable("QUESAIL_TEST_POSTGRES_TYPES_USER");
+      profile.database = yugabyte ? QString("yugabyte") : qEnvironmentVariable("QUESAIL_TEST_POSTGRES_TYPES_DATABASE");
+      profile.password = yugabyte ? QString{} : qEnvironmentVariable("QUESAIL_TEST_POSTGRES_TYPES_PASSWORD");
       profile.credentialSource = profile.password.isEmpty() ? CredentialSource::Passwordless : CredentialSource::Prompt;
       profile.secretsLoaded = true;
       profile.tls = false;
@@ -2360,7 +2398,7 @@ private slots:
       QVERIFY(!compile(Dialect::PostgreSQL, badField.toStdString(), language, &catalog, scope)->ok());
     }
     void otherObjectMetadataRoundTripsWithoutDataReads() {
-      using namespace navidog;using namespace navidog::sql::compiler;
+      using namespace quesail;using namespace quesail::sql::compiler;
       QTemporaryDir owned;auto p=profile_;p.database=owned.filePath("objects.sqlite");
       {QFile file(p.database);QVERIFY(file.open(QIODevice::WriteOnly));}
       auto db=connectDatabase(p);auto token=cancellation();
@@ -2383,8 +2421,8 @@ private slots:
       QCOMPARE(db->execute("SELECT COUNT(*) FROM owned_objects",{},token).rows[0][0].toInt(),0);
     }
     void oracleSynonymMetadataRoundTripsAndInvalidates() {
-      using namespace navidog;
-      using namespace navidog::sql::compiler;
+      using namespace quesail;
+      using namespace quesail::sql::compiler;
       QTemporaryDir storage;
       QVERIFY(storage.isValid());
       MetadataSnapshot snapshot;
@@ -2445,8 +2483,8 @@ private slots:
                std::size_t(3));
     }
     void mariaDbTypedSequenceMetadataUsesVerifiedDatabaseScope() {
-      using namespace navidog;
-      using namespace navidog::sql::compiler;
+      using namespace quesail;
+      using namespace quesail::sql::compiler;
       QTemporaryDir storage;
       QVERIFY(storage.isValid());
       MetadataSnapshot snapshot;
@@ -2488,8 +2526,8 @@ private slots:
       QVERIFY(!invalidated.findMariaDbSequenceType(context, {"InvoiceSequence"}));
     }
     void oracleSqlMacroMetadataRoundTripsAndBindsByCallSite() {
-      using namespace navidog;
-      using namespace navidog::sql::compiler;
+      using namespace quesail;
+      using namespace quesail::sql::compiler;
       QTemporaryDir storage;
       QVERIFY(storage.isValid());
       MetadataSnapshot snapshot;
@@ -2541,8 +2579,8 @@ private slots:
       }));
     }
     void invisibleColumnMetadataRoundTrips() {
-      using namespace navidog;
-      using namespace navidog::sql::compiler;
+      using namespace quesail;
+      using namespace quesail::sql::compiler;
       QTemporaryDir storage;
       QVERIFY(storage.isValid());
       MetadataSnapshot snapshot;
@@ -2580,8 +2618,8 @@ private slots:
       QVERIFY(loaded && !loaded->objects.front().columns.back().hidden);
     }
     void sqlServerScopeMetadataKeepsCompatibilityAndCollation() {
-      using namespace navidog;
-      using namespace navidog::sql::compiler;
+      using namespace quesail;
+      using namespace quesail::sql::compiler;
       QTemporaryDir storage;
       QVERIFY(storage.isValid());
       MetadataSnapshot fixture;
@@ -2622,8 +2660,8 @@ private slots:
       QVERIFY(cached && !cached->sqlServerCompatibilityLevel);
     }
     void db2CompilerOptionsUseOnlyVerifiedDatabaseMetadata() {
-      using namespace navidog;
-      using namespace navidog::sql::compiler;
+      using namespace quesail;
+      using namespace quesail::sql::compiler;
       MetadataSnapshot fixture;
       fixture.driver = DatabaseKind::Db2;
       fixture.database = "SAMPLE";
@@ -2647,8 +2685,8 @@ private slots:
       QVERIFY(read("SAMPLE") == Db2AggregateOptions{});
     }
     void db2SchemaSwitchUsesVerifiedCatalogAndDoesNotFallBackToOldSchema() {
-      using namespace navidog;
-      using namespace navidog::sql::compiler;
+      using namespace quesail;
+      using namespace quesail::sql::compiler;
       MetadataSnapshot snapshot;
       snapshot.driver = DatabaseKind::Db2;
       snapshot.database = "SAMPLE";
@@ -2686,8 +2724,8 @@ private slots:
       QVERIFY(check("SET SCHEMA UNLOADED; SELECT * FROM items;")->ok());
     }
     void sqlServerIndexKeyMetadataKeepsTableOwnershipAndOrder() {
-      using namespace navidog;
-      using namespace navidog::sql::compiler;
+      using namespace quesail;
+      using namespace quesail::sql::compiler;
       const QTemporaryDir storage;
       MetadataSnapshot snapshot;
       snapshot.key = "ordered-index-probe";
@@ -2750,7 +2788,7 @@ private slots:
       QVERIFY(reloaded.listTableStatistics(context, {"unknown", "requests"}, 20).empty());
     }
     void routineMetadataPropertiesPersistAndReplace() {
-      using namespace navidog;using namespace navidog::sql::compiler;
+      using namespace quesail;using namespace quesail::sql::compiler;
       QTemporaryDir owned;auto db=connectDatabase(profile_);auto token=cancellation();
       auto snapshot=collectMetadata(*db,profile_,{},token);
       MetadataCatalog catalog(std::make_shared<const MetadataSnapshot>(snapshot));
@@ -2782,7 +2820,7 @@ private slots:
       QCOMPARE(raw->execute("SELECT count(*) FROM routine_properties",{},token).rows[0][0].toInt(),0);
     }
     void metadataBulkReadsDoNotGrowPerTableAndFutureFormatsStayUntouched(){
-        using namespace navidog;auto db=connectDatabase(profile_);auto token=cancellation();
+        using namespace quesail;auto db=connectDatabase(profile_);auto token=cancellation();
         for(int i=0;i<20;++i)db->execute(QString("CREATE TABLE meta_bulk_%1(n int)").arg(i),{},token);
         struct CountingDb final:Database{Database& delegate;int count=0;CountingDb(Database& value):delegate(value){}QueryResult execute(const QString& sql,QueryLimits limits,const Cancellation& cancel)override{++count;return delegate.execute(sql,limits,cancel);}QStringList tables()override{return delegate.tables();}QString serverVersion()override{return delegate.serverVersion();}} counter(*db);
         auto snapshot=collectMetadata(counter,profile_,{},token);QVERIFY(snapshot.tablesComplete);QCOMPARE(counter.count,5);
@@ -2790,7 +2828,7 @@ private slots:
         auto future=profile_;future.database=dir_.filePath("future-cache.sqlite");{QFile empty(future.database);QVERIFY(empty.open(QIODevice::WriteOnly));}{auto owned=connectDatabase(future);owned->execute("PRAGMA user_version=99",{},token);}QFile file(future.database);QVERIFY(file.open(QIODevice::ReadOnly));auto before=file.readAll();file.close();QVERIFY_THROWS_EXCEPTION(std::runtime_error,MetadataStore{future.database});QVERIFY(file.open(QIODevice::ReadOnly));QCOMPARE(file.readAll(),before);
     }
     void metadataCompletenessExpiryAndIdentityAreConservative(){
-        using namespace navidog;using namespace navidog::sql::compiler;auto db=connectDatabase(profile_);auto value=collectMetadata(*db,profile_,{},cancellation());
+        using namespace quesail;using namespace quesail::sql::compiler;auto db=connectDatabase(profile_);auto value=collectMetadata(*db,profile_,{},cancellation());
         auto changed=profile_;changed.name="renamed";changed.groupId="moved";changed.password="runtime-secret";QCOMPARE(metadataKey(changed,profile_.database,{}),value.key);changed.host="elsewhere";QVERIFY(metadataKey(changed,profile_.database,{})!=value.key);
         auto partial=value;partial.tablesComplete=false;partial.columnsComplete=false;MetadataCatalog catalog(std::make_shared<const MetadataSnapshot>(partial));NameResolutionContext context{profile_.database.toStdString(),{},Dialect::SQLite};
         auto c=compile(Dialect::SQLite,"SELECT missing FROM never_cached",{},&catalog,context);QVERIFY(c->ok());
@@ -2799,13 +2837,13 @@ private slots:
         auto valid=compile(Dialect::SQLite,"SELECT length('hello')",{},&fresh,context);QVERIFY(valid->ok());auto invalid=compile(Dialect::SQLite,"SELECT length()",{},&fresh,context);QVERIFY(!invalid->ok());QCOMPARE(invalid->diagnostics[0].code,DiagnosticCode::RoutineArgumentCount);
     }
     void aggregateFiltersMatchOwnedSqliteAndPostgresConversion() {
-      using namespace navidog;using namespace navidog::sql::compiler;auto db=connectDatabase(profile_);auto token=cancellation();
+      using namespace quesail;using namespace quesail::sql::compiler;auto db=connectDatabase(profile_);auto token=cancellation();
       const std::string text="WITH t(x) AS(SELECT 1 UNION ALL SELECT 2 UNION ALL SELECT NULL) SELECT COUNT(*) FILTER(WHERE x>1),SUM(x) FILTER(WHERE x IS NOT NULL) FROM t;";
       auto converted=convertSql(Dialect::PostgreSQL,Dialect::SQLite,text);QVERIFY2(converted.ok(),converted.diagnostics.empty()?"no conversion":converted.diagnostics.front().message.c_str());
       auto expected=db->execute(QString::fromStdString(text),{},token), actual=db->execute(QString::fromStdString(converted.sql),{},token);QVERIFY2(actual.error.isEmpty(),qPrintable(actual.error));QCOMPARE(actual.rows,expected.rows);QCOMPARE(actual.rows[0][0].toInt(),1);QCOMPARE(actual.rows[0][1].toInt(),3);
     }
     void metadataTypeFamiliesAvoidSubstringGuesses() {
-      using namespace navidog;using namespace navidog::sql::compiler;
+      using namespace quesail;using namespace quesail::sql::compiler;
       auto snapshot=std::make_shared<MetadataSnapshot>();snapshot->driver=DatabaseKind::PostgreSQL;snapshot->database="owned";snapshot->schema="public";snapshot->searchPath={"public"};snapshot->verified=snapshot->tablesComplete=snapshot->columnsComplete=snapshot->routinesComplete=true;snapshot->refreshedMs=QDateTime::currentMSecsSinceEpoch();
       MetadataObject table;table.kind="table";table.database="owned";table.schema="public";table.name="t";
       for(const auto &type:{"point","interval","integer[]","integer","numeric(10,2)","double precision","character varying(30)"})table.columns.push_back({QString("c%1").arg(table.columns.size()),type});
@@ -2815,7 +2853,7 @@ private slots:
       auto result=compile(Dialect::PostgreSQL,"SELECT public.calculate(1);",{},&catalog,names);QVERIFY(result->ok());const auto &q=result->model[0];QCOMPARE(q.expressions.at(q.projections[0].expression).type,ValueType::Integer);
     }
     void metadataServiceDiskReadsNeverConnectAndDdlInvalidates(){
-        using namespace navidog;QueryService service;service.setMetadataCachePath(dir_.filePath("service-metadata/catalog.sqlite"));QSignalSpy ready(&service,&QueryService::metadataCompleted);QSignalSpy invalidated(&service,&QueryService::metadataInvalidated);
+        using namespace quesail;QueryService service;service.setMetadataCachePath(dir_.filePath("service-metadata/catalog.sqlite"));QSignalSpy ready(&service,&QueryService::metadataCompleted);QSignalSpy invalidated(&service,&QueryService::metadataInvalidated);
         auto unreachable=profile_;unreachable.driver=DatabaseKind::PostgreSQL;unreachable.host="invalid.invalid";unreachable.password.clear();QVERIFY(service.metadata(unreachable,"offline","public","disk",false));QVERIFY(ready.wait(3000));QCOMPARE(service.sessionCount(),0);QVERIFY(!qvariant_cast<MetadataResult>(ready.takeFirst()[1]).snapshot);
         QVERIFY(service.metadata(profile_,profile_.database,{},"refresh",true));QVERIFY(ready.wait(5000));auto result=qvariant_cast<MetadataResult>(ready.takeFirst()[1]);QVERIFY2(result.error.isEmpty(),qPrintable(result.error));QVERIFY(result.snapshot && result.snapshot->usable());
         QSignalSpy done(&service,&QueryService::completed);QVERIFY(service.run(profile_,"CREATE TABLE metadata_service_owned(n)"));QVERIFY(done.wait(3000));QVERIFY(invalidated.count()>=1);auto outcome=qvariant_cast<QueryOutcome>(done.takeFirst()[0]);QVERIFY(outcome.metadataChanged);
@@ -2833,7 +2871,7 @@ private slots:
         auto db=connectDatabase(profile_);db->execute("DROP TABLE metadata_service_owned",{},cancellation());
     }
     void nativeNonNullFactsRequireCurrentSnapshotAndSurviveCache() {try {
-      using namespace navidog;using namespace navidog::sql::compiler;namespace opt=navidog::sql::optimizer;
+      using namespace quesail;using namespace quesail::sql::compiler;namespace opt=quesail::sql::optimizer;
       QTemporaryDir owned;ConnectionProfile p=profile_;p.id="owned-non-null-cache";p.database=owned.filePath("data.sqlite");{QFile file(p.database);QVERIFY(file.open(QIODevice::WriteOnly));}auto db=connectDatabase(p);auto token=cancellation();
       auto actual=db->execute("CREATE TABLE proof_owned(id INTEGER NOT NULL,n INTEGER)",{},token);QVERIFY(actual.error.isEmpty());
       auto snapshot=collectMetadata(*db,p,"main",token);QVERIFY(snapshot.usable());
@@ -2851,7 +2889,7 @@ private slots:
       {MetadataStore store(cache);auto legacy=store.load(snapshot.key);QVERIFY(legacy && !find(*legacy,"id"));store.replace(snapshot);auto updated=store.load(snapshot.key);QVERIFY(updated && find(*updated,"id"));}
     }catch(const std::exception &e){QFAIL(e.what());}}
     void sqliteNullablePrimaryKeysCannotProveEmptyFilters() {try {
-      using namespace navidog;using namespace navidog::sql::compiler;namespace opt=navidog::sql::optimizer;
+      using namespace quesail;using namespace quesail::sql::compiler;namespace opt=quesail::sql::optimizer;
       auto db=connectDatabase(profile_);auto token=cancellation();
       auto run=[&](const std::string &sql){auto r=db->execute(QString::fromStdString(sql),{},token);if(!r.error.isEmpty())throw std::runtime_error(r.error.toStdString());return r;};
       ScriptContext context(Dialect::SQLite,nullptr,{});
@@ -2869,7 +2907,7 @@ private slots:
       c=compile(Dialect::SQLite,"SELECT id FROM ctas_null_owned WHERE id IS NULL",{},&context);QVERIFY(c->ok());planned=opt::optimize(c->model);QVERIFY(planned.ok());QVERIFY(!fired(planned,"HepFilterNullability"));QCOMPARE(run("SELECT id FROM ctas_null_owned WHERE id IS NULL").rows.size(),1);
     }catch(const std::exception &e){QFAIL(e.what());}}
     void windowExclusionsMatchOwnedSqlitePeers() {try {
-      using namespace navidog;using namespace navidog::sql::compiler;
+      using namespace quesail;using namespace quesail::sql::compiler;
       auto db=connectDatabase(profile_);auto token=cancellation();const auto dialect=Dialect::SQLite;
       for(const auto &mode:{QString("NO OTHERS"),QString("CURRENT ROW"),QString("GROUP"),QString("TIES")}) {
         const auto sql=QString("WITH t(x) AS(SELECT 1 UNION ALL SELECT 1 UNION ALL SELECT 2) SELECT x,COUNT(*) OVER(ORDER BY x ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING EXCLUDE %1) AS n FROM t ORDER BY x").arg(mode);
@@ -2882,7 +2920,7 @@ private slots:
       auto boolean=compile(dialect,"SELECT COUNT(*) OVER(ROWS TRUE PRECEDING)");QVERIFY(boolean->ok());QVERIFY(db->execute("SELECT COUNT(*) OVER(ROWS TRUE PRECEDING)",{},token).error.isEmpty());
     }catch(const std::exception &e){QFAIL(e.what());}}
     void sqliteAggregateDomainsAndTotalRunOnOwnedDatabase() {try {
-      using namespace navidog;using namespace navidog::sql::compiler;
+      using namespace quesail;using namespace quesail::sql::compiler;
       auto profile=profile_;profile.id="owned-aggregate-domains";profile.database=dir_.filePath("aggregate-owned.sqlite");QFile file(profile.database);QVERIFY(file.open(QIODevice::WriteOnly));file.close();
       auto db=connectDatabase(profile);auto token=cancellation();
       const auto sql="SELECT typeof(AVG(1)),typeof(SUM(1)),typeof(TOTAL(NULL)),TOTAL(NULL),COUNT(*)";
@@ -2892,7 +2930,7 @@ private slots:
       auto canonical=db->execute(QString::fromStdString(generated.sql),{},token);QVERIFY(canonical.error.isEmpty());QCOMPARE(canonical.rows[0][2].toDouble(),0.0);
     }catch(const std::exception &e){QFAIL(e.what());}}
     void generatedCanonicalSqlRunsOnOwnedSqlite(){
-        using namespace navidog;using namespace navidog::sql::compiler;auto db=connectDatabase(profile_);auto token=cancellation();
+        using namespace quesail;using namespace quesail::sql::compiler;auto db=connectDatabase(profile_);auto token=cancellation();
         auto run=[&](const std::string& sql){auto c=compile(Dialect::SQLite,sql);if(!c->ok())throw std::runtime_error(c->diagnostics.front().message);auto generated=generateSql(c->model,Dialect::SQLite);if(!generated.ok())throw std::runtime_error(generated.diagnostics.front().message);auto result=db->execute(QString::fromStdString(generated.sql),{},token);if(!result.error.isEmpty())throw std::runtime_error(result.error.toStdString());return result;};
         run("CREATE TEMP TABLE gen_items(id INTEGER PRIMARY KEY,title TEXT NOT NULL,n INTEGER DEFAULT 0,CHECK(n>=0))");
         run("INSERT INTO gen_items(id,title) VALUES(1,'one'),(2,'two')");run("UPDATE gen_items SET n=id+1 WHERE EXISTS(SELECT 1 FROM gen_items x WHERE x.id=gen_items.id)");
@@ -2903,8 +2941,8 @@ private slots:
         run("DROP VIEW gen_view");run("DROP INDEX gen_ix");run("ALTER TABLE gen_items RENAME COLUMN title TO label");run("DROP TABLE gen_items");
     }
     void sqliteVirtualTableArgumentsPreserveModuleInput() {try {
-        using namespace navidog;
-        using namespace navidog::sql::compiler;
+        using namespace quesail;
+        using namespace quesail::sql::compiler;
         const std::string source="create virtual table temp.virtual_sql_owned using 'fts5'"
             "(title, /* visible to the formatter */ body   UNINDEXED, prefix  =   '2 3');";
         const auto compiled=compile(Dialect::SQLite,source);
@@ -2952,8 +2990,8 @@ private slots:
         }
     }catch(const std::exception &e){QFAIL(e.what());}}
     void sqliteTriggerRowsBindAndExecuteAsOneStatement() {try {
-        using namespace navidog;
-        using namespace navidog::sql::compiler;
+        using namespace quesail;
+        using namespace quesail::sql::compiler;
         auto profile=profile_;
         profile.id="owned-trigger-compiler";
         profile.database=dir_.filePath("trigger-compiler.sqlite");
@@ -3042,7 +3080,7 @@ private slots:
             "BEGIN SELECT id FROM attached.changes; END;")->ok());
     }catch(const std::exception &e){QFAIL(e.what());}}
     void localAstAnalysisDoesNotConnectExecuteOrChangeTransactions(){
-        using namespace navidog;QueryService service;QSignalSpy done(&service,&QueryService::completed);QueryExecutionOptions options;options.sessionId="owned-ast-local";options.analyzeOnly=true;
+        using namespace quesail;QueryService service;QSignalSpy done(&service,&QueryService::completed);QueryExecutionOptions options;options.sessionId="owned-ast-local";options.analyzeOnly=true;
         auto unreachable=profile_;unreachable.driver=DatabaseKind::PostgreSQL;unreachable.host="invalid.invalid";unreachable.database="never_connected";unreachable.password.clear();
         QVERIFY(service.run(unreachable,"INSERT INTO items(id) SELECT id FROM other; UPDATE items SET id=2; DELETE FROM items",{},options));QVERIFY(done.wait(3000));
         auto parsed=qvariant_cast<QueryOutcome>(done.takeFirst()[0]);QVERIFY(parsed.analyzedOnly);QVERIFY(parsed.result.error.isEmpty());QCOMPARE(parsed.attemptedStatements,0);QCOMPARE(parsed.executedStatements,0);QCOMPARE(service.sessionCount(),0);
@@ -3054,7 +3092,7 @@ private slots:
         options.transaction=TransactionAction::Rollback;r=run({});QVERIFY(r.result.error.isEmpty());QCOMPARE(r.transactionState,TransactionState::Idle);
     }
     void compilerAnalysisRunsInsideExecutionWithoutChangingSql(){
-        using namespace navidog;QueryService service;QSignalSpy done(&service,&QueryService::completed);
+        using namespace quesail;QueryService service;QSignalSpy done(&service,&QueryService::completed);
         QueryExecutionOptions options;options.sessionId="owned-compiler-pipeline";
         auto run=[&](const QString& sql){
             if(!service.run(profile_,sql,{},options) || !done.wait(3000))throw std::runtime_error("owned compiler pipeline timeout");
@@ -3099,7 +3137,7 @@ private slots:
         QCOMPARE(bounded.result.rows[0][0].toInt(),69);QVERIFY(bounded.analysis.truncated);QCOMPARE(bounded.analysis.statements.size(),64);
     }
     void sqlServerMergeRetainsOriginalTerminatorAcrossAnalysisAndExecutionSlices(){
-        using namespace navidog;const std::string source="MERGE INTO t USING s ON t.id=s.id WHEN MATCHED THEN DELETE; SELECT 1;";
+        using namespace quesail;const std::string source="MERGE INTO t USING s ON t.id=s.id WHEN MATCHED THEN DELETE; SELECT 1;";
         auto spans=sql::splitStatements(source,sql::Dialect::SQLServer);QCOMPARE(spans.size(),std::size_t(2));
         auto text=sql::statementSource(source,spans[0],sql::Dialect::SQLServer);QVERIFY(text.back()==';');
         QCOMPARE(sql::statementSource(source,spans[1],sql::Dialect::SQLServer),std::string_view(" SELECT 1;"));
@@ -3112,7 +3150,7 @@ private slots:
         auto batches=sql::splitStatements(procedure,sql::Dialect::SQLServer);QCOMPARE(batches.size(),std::size_t(2));QVERIFY(batches[0].compound);
     }
     void firebirdScriptTerminatorsPreserveCompoundStatements() {
-        using namespace navidog;
+        using namespace quesail;
         constexpr auto firebird = sql::Dialect::Firebird;
         QCOMPARE(scriptDialect(DatabaseKind::Firebird), firebird);
         const std::string source = "SET TERM ^;\n"
@@ -3139,7 +3177,7 @@ private slots:
         QCOMPARE(sql::statementSource(ordinary, raw[1], firebird), std::string_view(" UPDATE logs SET term = 'new'"));
     }
     void firebirdBlockBindsOnlyHeaderParameters() {
-        using namespace navidog;
+        using namespace quesail;
         const auto statement = QStringLiteral("EXECUTE BLOCK (base_value INTEGER = ?, caption VARCHAR(40) = ?) "
             "RETURNS (result INTEGER, label VARCHAR(40)) AS BEGIN result = :base_value + 1; "
             "label = caption || '?'; SUSPEND; END;");
@@ -3156,7 +3194,7 @@ private slots:
         QCOMPARE(values.front().values.size(), 2);
     }
     void queryScriptAnalysisCarriesHypotheticalDeclarationsForward(){
-        using namespace navidog;auto p=profile_;p.driver=DatabaseKind::PostgreSQL;
+        using namespace quesail;auto p=profile_;p.driver=DatabaseKind::PostgreSQL;
         const std::string source="CREATE TABLE analysis_owned(id INTEGER); SELECT missing FROM analysis_owned;";
         auto analysis=analyzeQueryScript(p,"public",source,sql::splitStatements(source,sql::Dialect::PostgreSQL),cancellation());
         QCOMPARE(analysis.statements.size(),2);QCOMPARE(analysis.statements[0].state,SqlAnalysisState::Parsed);
@@ -3167,7 +3205,7 @@ private slots:
         QCOMPARE(analysis.statements[1].state,SqlAnalysisState::NotCovered);QVERIFY(analysis.statements[1].detail.contains("argument"));
     }
     void queryAnalysisUsesDb2Frontend() {
-        using namespace navidog;
+        using namespace quesail;
         auto profile = profile_;
         profile.driver = DatabaseKind::Db2;
         const std::string source =
@@ -3181,8 +3219,8 @@ private slots:
         QVERIFY(!result.statements.front().unifiedAst.isEmpty());
     }
     void hologresUsesTheNativePostgresProtocolAndItsOwnParser() {
-        using namespace navidog;
-        using namespace navidog::sql::compiler;
+        using namespace quesail;
+        using namespace quesail::sql::compiler;
         const auto kind = DatabaseKind::Hologres;
         QCOMPARE(databaseKindFromKey("hologres"), kind);
         QCOMPARE(scriptDialect(kind), sql::Dialect::PostgreSQL);
@@ -3193,8 +3231,8 @@ private slots:
     }
 
     void singleStoreUsesTheNativeMySqlProtocolAndItsOwnParser() {
-        using namespace navidog;
-        using namespace navidog::sql::compiler;
+        using namespace quesail;
+        using namespace quesail::sql::compiler;
         const auto kind = DatabaseKind::SingleStore;
         QCOMPARE(databaseKindKey(kind), QString("singlestore"));
         QCOMPARE(databaseKindFromKey("singlestore"), kind);
@@ -3205,7 +3243,7 @@ private slots:
         QCOMPARE(profile->extension, SqlExtension::SingleStore);
     }
     void kyuubiQueryEngineUsesTheExplicitSessionConfiguration() {
-        using namespace navidog;
+        using namespace quesail;
         using namespace sql::compiler;
         const auto selected = kyuubiQueryProfile(
             "jdbc:hive2://host:10009/default;transportMode=http?kyuubi.engine.type=flink_sql#kyuubi.engine.type=TRINO");
@@ -3230,7 +3268,7 @@ private slots:
         QVERIFY(!kyuubiQueryProfile("jdbc:hive2://host:10009/default#var=x?kyuubi.engine.type=TRINO"));
     }
     void h2JdbcCompatibilityModeIsSharedByEditorAndExecutionAnalysis() {
-        using namespace navidog;
+        using namespace quesail;
         using namespace sql::compiler;
         ConnectionProfile profile;
         profile.driver = DatabaseKind::H2Legacy;
@@ -3266,7 +3304,7 @@ private slots:
         QVERIFY(result.statements.front().detail.contains("LIMIT"));
     }
     void h2ScriptLexingAndParameterBindingAgree() {
-        using namespace navidog;
+        using namespace quesail;
         const std::string source = "SELECT $$ignore ; ?9$$, 1 AS `a;b`; "
             "// ignore ; $9\r SELECT ?2, $2, CAST(?5 AS INTEGER) /* /* ; */ ; */;";
         for (auto kind : {DatabaseKind::H2, DatabaseKind::H2Legacy}) {
@@ -3290,10 +3328,10 @@ private slots:
         }
     }
     void h2BracketLexingRespectsConnectionAndScriptModes() {
-        using namespace navidog;
+        using namespace quesail;
         ConnectionProfile profile;
         profile.driver = DatabaseKind::H2Legacy;
-        profile.jdbcConnectionUrl = "jdbc:h2:mem:navidog_fixture;MODE=MSSQLServer";
+        profile.jdbcConnectionUrl = "jdbc:h2:mem:quesail_fixture;MODE=MSSQLServer";
         const auto dialect = connectionScriptDialect(profile);
         QCOMPARE(dialect, sql::Dialect::H2MsSqlServer);
         const std::string source = "SELECT CAST(? AS INTEGER) AS [alias; ?]; SET MODE REGULAR; "
@@ -3320,7 +3358,7 @@ private slots:
         QCOMPARE(danger.front().risk, QueryRisk::NoFilter);
     }
     void queryAnalysisUsesTheKyuubiFlinkFrontend() {
-        using namespace navidog;
+        using namespace quesail;
         ConnectionProfile profile;
         profile.driver = DatabaseKind::Kyuubi;
         profile.database = "default";
@@ -3342,7 +3380,7 @@ private slots:
         QVERIFY(missing.statements.isEmpty());
     }
     void queryAnalysisRecognizesPostgresDoSource() {
-        using namespace navidog;
+        using namespace quesail;
         auto profile = profile_;
         profile.driver = DatabaseKind::PostgreSQL;
         const std::string source = "SELECT 1; DO LANGUAGE plpgsql $body$ "
@@ -3357,7 +3395,7 @@ private slots:
         QCOMPARE(analysis.statements[2].state, SqlAnalysisState::Parsed);
     }
     void queryAnalysisRecognizesMySqlCompoundTrigger() {
-        using namespace navidog;
+        using namespace quesail;
         auto profile = profile_;
         profile.driver = DatabaseKind::MySQL;
         const std::string source =
@@ -3378,7 +3416,7 @@ private slots:
         QCOMPARE(analysis.statements[1].state, SqlAnalysisState::Parsed);
     }
     void queryAnalysisShowsSqlServerDynamicResultColumns() {
-        using namespace navidog;
+        using namespace quesail;
         auto profile = profile_;
         profile.driver = DatabaseKind::SQLServer;
         const std::string source = "EXEC sys.sp_executesql N'SELECT @count AS item_count;', N'@count int', 4;";
@@ -3397,7 +3435,7 @@ private slots:
         QCOMPARE(columns.first().toObject()["name"].toString(), QString("item_count"));
     }
     void queryAnalysisKeepsSqlServerControlBatchesTogether() {
-        using namespace navidog;
+        using namespace quesail;
         auto profile = profile_;
         profile.driver = DatabaseKind::SQLServer;
         const auto dialect = sql::Dialect::SQLServer;
@@ -3437,7 +3475,7 @@ private slots:
         QCOMPARE(bindQueryParameters(parameters, {1, 2}).size(), 2);
     }
     void sqlServerControlBatchPreservesWriteWarnings() {
-        using namespace navidog;
+        using namespace quesail;
         const auto kind = DatabaseKind::SQLServer;
         const QuerySafetyPolicy policy;
         const QString source = "-- 中文\nDECLARE @id int = 1;\nIF @id > 0 BEGIN\n"
@@ -3460,7 +3498,7 @@ private slots:
         QVERIFY(requiresQueryConfirmation(unsupported.front(), policy));
     }
     void routineQueryAnalysisExposesScopesBindingsAndNestedSqlWithoutConnecting(){
-        using namespace navidog;
+        using namespace quesail;
         const QVector<QPair<DatabaseKind,QString>> cases={
           {DatabaseKind::MySQL,"CREATE FUNCTION ast_owned(p INTEGER) RETURNS INTEGER DETERMINISTIC RETURN p+1;"},
           {DatabaseKind::PostgreSQL,"CREATE FUNCTION ast_owned(p INTEGER) RETURNS INTEGER LANGUAGE plpgsql AS $$ DECLARE v INTEGER:=p; BEGIN RETURN v+1; END; $$;"},
@@ -3478,7 +3516,7 @@ private slots:
         }
     }
     void oracleAnonymousBlockAnalysisUsesProceduralModel() {
-        using namespace navidog;
+        using namespace quesail;
         auto profile = profile_;
         profile.driver = DatabaseKind::Oracle;
         const std::string source = "<<outer_block>> DECLARE amount NUMBER := 3;\n"
@@ -3495,7 +3533,7 @@ private slots:
         QVERIFY(item.generatedSql.contains("REPORT_VALUE"));
     }
     void queryAnalysisUsesDialectContextAndHasBounds(){
-        using namespace navidog;auto token=cancellation();
+        using namespace quesail;auto token=cancellation();
         const QVector<QPair<DatabaseKind,QString>> cases={{DatabaseKind::MySQL,"SELECT `id` FROM `items` LIMIT 1,2"},
             {DatabaseKind::PostgreSQL,"SELECT id::numeric FROM items"}, {DatabaseKind::Oracle,"SELECT q'[value]' FROM dual FETCH FIRST 1 ROW ONLY"},
             {DatabaseKind::SQLServer,"SELECT TOP (2) [id] FROM [items]"}, {DatabaseKind::SQLite,"SELECT 1"},
@@ -3514,22 +3552,22 @@ private slots:
         QCOMPARE(limited.statements[0].state,SqlAnalysisState::LimitReached);
     }
     void catalogLoadingDoesNotBlockQueryLanesAndCancelIsScoped(){
-        using namespace navidog;QueryService service;QSignalSpy queries(&service,&QueryService::completed),catalogs(&service,&QueryService::catalogCompleted);CatalogNode node;node.kind="connection";QVERIFY(service.catalog(profile_,node,"owned-context-list"));QVERIFY(service.catalogBusy());QVERIFY(!service.operationBusy());QueryExecutionOptions options;options.sessionId="owned-context-parallel";QVERIFY(service.run(profile_,"SELECT 53",{},options));service.cancelCatalog();QTRY_COMPARE_WITH_TIMEOUT(catalogs.count(),1,3000);QTRY_COMPARE_WITH_TIMEOUT(queries.count(),1,3000);auto result=qvariant_cast<QueryOutcome>(queries[0][0]);QVERIFY2(result.result.error.isEmpty(),qPrintable(result.result.error));QVERIFY(!result.result.cancelled);QCOMPARE(result.result.rows[0][0].toInt(),53);QVERIFY(!service.catalogBusy());QVERIFY(!service.operationBusy());
+        using namespace quesail;QueryService service;QSignalSpy queries(&service,&QueryService::completed),catalogs(&service,&QueryService::catalogCompleted);CatalogNode node;node.kind="connection";QVERIFY(service.catalog(profile_,node,"owned-context-list"));QVERIFY(service.catalogBusy());QVERIFY(!service.operationBusy());QueryExecutionOptions options;options.sessionId="owned-context-parallel";QVERIFY(service.run(profile_,"SELECT 53",{},options));service.cancelCatalog();QTRY_COMPARE_WITH_TIMEOUT(catalogs.count(),1,3000);QTRY_COMPARE_WITH_TIMEOUT(queries.count(),1,3000);auto result=qvariant_cast<QueryOutcome>(queries[0][0]);QVERIFY2(result.result.error.isEmpty(),qPrintable(result.result.error));QVERIFY(!result.result.cancelled);QCOMPARE(result.result.rows[0][0].toInt(),53);QVERIFY(!service.catalogBusy());QVERIFY(!service.operationBusy());
     }
     void initTestCase() {
         QVERIFY(dir_.isValid()); profile_.id = "test"; profile_.name = "Test";
-        profile_.database = navidog::ensureDemoDatabase(dir_.path());
-        QCOMPARE(navidog::ensureDemoDatabase(dir_.path()), profile_.database);
+        profile_.database = quesail::ensureDemoDatabase(dir_.path());
+        QCOMPARE(quesail::ensureDemoDatabase(dir_.path()), profile_.database);
     }
     void connectionOptionsRoundTripExcludesSecrets(){
-        using namespace navidog;ConnectionProfile p;p.driver=DatabaseKind::MySQL;p.notes="owned notes";p.password="runtime-db-secret";p.ssh.password="runtime-ssh-secret";p.ssh.passphrase="runtime-key-secret";p.http.password="runtime-http-secret";p.http.proxyPassword="runtime-proxy-secret";p.ssh.hostKey="ssh-ed25519 owned-public-pin";p.advanced.keepAlive=true;p.advanced.connectTimeout=17;p.advanced.maxSessions=3;p.ssl.serverName="db.example";p.savePassword=true;p.ssh.savePassword=true;p.http.base64=true;auto json=connectionOptionsJson(p);auto bytes=QJsonDocument(json).toJson();QVERIFY(!bytes.contains("runtime-"));ConnectionProfile actual;actual.driver=p.driver;readConnectionOptions(actual,json);QCOMPARE(actual.notes,p.notes);QCOMPARE(actual.advanced,p.advanced);QCOMPARE(actual.ssl,p.ssl);QCOMPARE(actual.ssh.hostKey,p.ssh.hostKey);QVERIFY(actual.ssh.password.isEmpty());QVERIFY(actual.savePassword);QVERIFY(actual.http.base64);
+        using namespace quesail;ConnectionProfile p;p.driver=DatabaseKind::MySQL;p.notes="owned notes";p.password="runtime-db-secret";p.ssh.password="runtime-ssh-secret";p.ssh.passphrase="runtime-key-secret";p.http.password="runtime-http-secret";p.http.proxyPassword="runtime-proxy-secret";p.ssh.hostKey="ssh-ed25519 owned-public-pin";p.advanced.keepAlive=true;p.advanced.connectTimeout=17;p.advanced.maxSessions=3;p.ssl.serverName="db.example";p.savePassword=true;p.ssh.savePassword=true;p.http.base64=true;auto json=connectionOptionsJson(p);auto bytes=QJsonDocument(json).toJson();QVERIFY(!bytes.contains("runtime-"));ConnectionProfile actual;actual.driver=p.driver;readConnectionOptions(actual,json);QCOMPARE(actual.notes,p.notes);QCOMPARE(actual.advanced,p.advanced);QCOMPARE(actual.ssl,p.ssl);QCOMPARE(actual.ssh.hostKey,p.ssh.hostKey);QVERIFY(actual.ssh.password.isEmpty());QVERIFY(actual.savePassword);QVERIFY(actual.http.base64);
         p.ssh.enabled=true;p.http.enabled=true;QVERIFY_THROWS_EXCEPTION(std::runtime_error,validateConnectionOptions(p));
     }
     void sqliteQueryTypesUseDeclarationsEvenForEmptyResults(){
-        auto db=navidog::connectDatabase(profile_);auto result=db->execute("SELECT id,order_no FROM orders WHERE 0",{},navidog::cancellation());QVERIFY(result.rows.isEmpty());QCOMPARE(result.columnTypes,QStringList({"INTEGER","TEXT"}));result=db->execute("SELECT 1 AS expression",{},navidog::cancellation());QCOMPARE(result.columnTypes.size(),1);QVERIFY(result.columnTypes[0].isEmpty());
+        auto db=quesail::connectDatabase(profile_);auto result=db->execute("SELECT id,order_no FROM orders WHERE 0",{},quesail::cancellation());QVERIFY(result.rows.isEmpty());QCOMPARE(result.columnTypes,QStringList({"INTEGER","TEXT"}));result=db->execute("SELECT 1 AS expression",{},quesail::cancellation());QCOMPARE(result.columnTypes.size(),1);QVERIFY(result.columnTypes[0].isEmpty());
     }
     void sqlDocumentsPreserveEncodingsAndRejectConcurrentFileChanges(){
-        using namespace navidog;QTemporaryDir owned;const auto text=QString::fromUtf8("-- 中文与 emoji 😀\nSELECT 'a;b';\n");
+        using namespace quesail;QTemporaryDir owned;const auto text=QString::fromUtf8("-- 中文与 emoji 😀\nSELECT 'a;b';\n");
         int index=0;for(auto encoding:{ScriptEncoding::Utf8,ScriptEncoding::Utf8Bom,ScriptEncoding::Utf16LE,ScriptEncoding::Utf16BE}){
             ScriptDocument original;original.encoding=encoding;original.crlf=true;auto path=owned.filePath(QString::number(index++)+".sql");auto saved=writeScriptDocument(original,path,text);auto loaded=readScriptDocument(path);QCOMPARE(loaded.text,text);QCOMPARE(loaded.encoding,encoding);QVERIFY(loaded.crlf);QCOMPARE(loaded.fingerprint,saved.fingerprint);
             QFile external(path);QVERIFY(external.open(QIODevice::WriteOnly|QIODevice::Truncate));external.write("SELECT 'external';");external.close();QVERIFY_THROWS_EXCEPTION(ScriptConflict,writeScriptDocument(loaded,path,"SELECT 'mine';"));QCOMPARE(readScriptDocument(path).text,QString("SELECT 'external';"));
@@ -3540,7 +3578,7 @@ private slots:
         QVERIFY(invalid.open(QIODevice::WriteOnly|QIODevice::Truncate));invalid.write(QByteArray(4*1024*1024+1,'a'));invalid.close();QVERIFY_THROWS_EXCEPTION(std::runtime_error,readScriptDocument(path));
     }
     void mariaDbPlanRejectsSequenceAdvancementBeforeConnecting() {
-        using namespace navidog;
+        using namespace quesail;
         ConnectionProfile profile;
         profile.driver = DatabaseKind::MariaDB;
         auto cancel = cancellation();
@@ -3562,35 +3600,35 @@ private slots:
         QVERIFY(readQueryPlan(profile, "SELECT LASTVAL(order_seq)", {}, cancel).cancelled);
     }
     void executionPlansDoNotExecuteDmlOrCommitQueryTransactions(){
-        using namespace navidog;auto token=cancellation();PlanRequestTrace trace;auto plan=readQueryPlan(profile_,"DELETE FROM orders WHERE id=1",{},token,{}, {},&trace);QVERIFY(trace.issued && trace.received);QVERIFY(trace.commands.front().startsWith("EXPLAIN QUERY PLAN DELETE"));QVERIFY(!trace.serverVersion.isEmpty());QVERIFY2(plan.error.isEmpty(),qPrintable(plan.error));QVERIFY(!plan.rows.isEmpty());auto db=connectDatabase(profile_);QCOMPARE(db->execute("SELECT count(*) FROM orders",{},token).rows[0][0].toInt(),100000);
+        using namespace quesail;auto token=cancellation();PlanRequestTrace trace;auto plan=readQueryPlan(profile_,"DELETE FROM orders WHERE id=1",{},token,{}, {},&trace);QVERIFY(trace.issued && trace.received);QVERIFY(trace.commands.front().startsWith("EXPLAIN QUERY PLAN DELETE"));QVERIFY(!trace.serverVersion.isEmpty());QVERIFY2(plan.error.isEmpty(),qPrintable(plan.error));QVERIFY(!plan.rows.isEmpty());auto db=connectDatabase(profile_);QCOMPARE(db->execute("SELECT count(*) FROM orders",{},token).rows[0][0].toInt(),100000);
         QVERIFY_THROWS_EXCEPTION(std::runtime_error,readQueryPlan(profile_,"DELETE FROM orders; DELETE FROM customers",{},token));QVERIFY_THROWS_EXCEPTION(std::runtime_error,readQueryPlan(profile_,"DROP TABLE orders",{},token));
         QueryService service;QSignalSpy done(&service,&QueryService::completed);QueryExecutionOptions options;options.sessionId="owned-plan-tx";options.autoCommit=false;auto run=[&](QString text){if(!service.run(profile_,text,{},options) || !done.wait(3000))throw std::runtime_error("owned plan query failed");return qvariant_cast<QueryOutcome>(done.takeFirst()[0]);};
         auto result=run("CREATE TEMP TABLE plan_uncommitted(n); INSERT INTO plan_uncommitted VALUES(1)");QCOMPARE(result.transactionState,TransactionState::Active);options.explain=true;result=run("SELECT * FROM orders WHERE id=1");QVERIFY(result.explained);QVERIFY2(result.result.error.isEmpty(),qPrintable(result.result.error));QCOMPARE(result.transactionState,TransactionState::Active);options.explain=false;result=run("SELECT n FROM plan_uncommitted");QCOMPARE(result.result.rows[0][0].toInt(),1);options.transaction=TransactionAction::Rollback;result=run({});QCOMPARE(result.transactionState,TransactionState::Idle);
     }
     void generatedStatementDraftsQuoteNamesAndGuardUnfilledWrites(){
-        using namespace navidog;auto p=profile_;p.driver=DatabaseKind::PostgreSQL;TableDefinition d;d.node.kind="table";d.node.schema="odd.schema";d.node.object="a\"b";TableColumn id;id.name="id";id.primaryKey=1;id.autoIncrement=true;d.columns<<id;TableColumn text;text.name="display name";d.columns<<text;TableColumn generated;generated.name="computed";generated.generatedExpression="1";d.columns<<generated;
+        using namespace quesail;auto p=profile_;p.driver=DatabaseKind::PostgreSQL;TableDefinition d;d.node.kind="table";d.node.schema="odd.schema";d.node.object="a\"b";TableColumn id;id.name="id";id.primaryKey=1;id.autoIncrement=true;d.columns<<id;TableColumn text;text.name="display name";d.columns<<text;TableColumn generated;generated.name="computed";generated.generatedExpression="1";d.columns<<generated;
         auto select=statementTemplate(p,d,StatementTemplate::Select);QVERIFY(select.contains("\"odd.schema\".\"a\"\"b\""));
         auto insert=statementTemplate(p,d,StatementTemplate::Insert);QVERIFY(!insert.contains("\"id\""));QVERIFY(!insert.contains("computed"));
         auto update=statementTemplate(p,d,StatementTemplate::Update);QVERIFY(update.contains("WHERE \"id\" = NULL"));QVERIFY(update.contains("SET \"display name\" = NULL"));d.columns[0].primaryKey=0;QVERIFY(statementTemplate(p,d,StatementTemplate::Delete).contains("WHERE 1 = 0"));
     }
     void sessionLimitsCoverDirectConnectionsAndReleaseFailedOpens(){
-        using namespace navidog;auto p=profile_;p.id="owned-limit";p.advanced.maxSessions=1;
+        using namespace quesail;auto p=profile_;p.id="owned-limit";p.advanced.maxSessions=1;
         auto first=connectDatabase(p);QVERIFY_THROWS_EXCEPTION(std::runtime_error,connectDatabase(p));
         first.reset();auto next=connectDatabase(p);QCOMPARE(next->execute("SELECT 1",{},cancellation()).rows[0][0].toInt(),1);next.reset();
         auto missing=p;missing.database=dir_.filePath("owned-no-file");QVERIFY_THROWS_EXCEPTION(std::runtime_error,connectDatabase(missing));
         next=connectDatabase(p);QVERIFY(next!=nullptr);
     }
     void initialScriptsPreserveSessionAndQuotedDelimiters(){
-        using namespace navidog;auto p=profile_;p.id="owned-initial";p.advanced.initialSql="CREATE TEMP TABLE owned_initial(n TEXT); INSERT INTO owned_initial VALUES('a;b');";
+        using namespace quesail;auto p=profile_;p.id="owned-initial";p.advanced.initialSql="CREATE TEMP TABLE owned_initial(n TEXT); INSERT INTO owned_initial VALUES('a;b');";
         auto db=connectDatabase(p);auto r=db->execute("SELECT n FROM owned_initial",{},cancellation());QCOMPARE(r.rows[0][0].toString(),QString("a;b"));db.reset();
         p.advanced.maxSessions=1;p.advanced.initialSql="SELECT 1; SELECT missing_owned_column;";QVERIFY_THROWS_EXCEPTION(std::runtime_error,connectDatabase(p));
         p.advanced.initialSql.clear();QVERIFY(connectDatabase(p)!=nullptr);
     }
     void oracleDescriptorsCoverSidServiceTnsAndTls(){
-        using namespace navidog;ConnectionProfile p;p.driver=DatabaseKind::Oracle;p.host="db.example";p.database="FREEPDB1";p.port=1521;auto text=oracleConnectDescriptor(p);QVERIFY(text.contains("(SERVICE_NAME=FREEPDB1)"));p.oracle.addressKind=OracleAddressKind::SID;QVERIFY(oracleConnectDescriptor(p).contains("(SID=FREEPDB1)"));p.transportHost="127.0.0.1";p.transportPort=41111;QVERIFY(oracleConnectDescriptor(p).contains("(HOST=127.0.0.1)(PORT=41111)"));p.tls=true;p.ssl.verification=SslVerification::Identity;p.ssl.serverDN="CN=db.example";QVERIFY(oracleConnectDescriptor(p).contains("(SSL_SERVER_CERT_DN=\"CN=db.example\")"));p.oracle.addressKind=OracleAddressKind::TNS;p.database="owned_alias";QCOMPARE(oracleConnectDescriptor(p),QString("owned_alias"));p.ssh.enabled=true;QVERIFY_THROWS_EXCEPTION(std::runtime_error,oracleConnectDescriptor(p));p.ssh.enabled=false;p.database="alias)(HOST=evil";QVERIFY_THROWS_EXCEPTION(std::runtime_error,oracleConnectDescriptor(p));
+        using namespace quesail;ConnectionProfile p;p.driver=DatabaseKind::Oracle;p.host="db.example";p.database="FREEPDB1";p.port=1521;auto text=oracleConnectDescriptor(p);QVERIFY(text.contains("(SERVICE_NAME=FREEPDB1)"));p.oracle.addressKind=OracleAddressKind::SID;QVERIFY(oracleConnectDescriptor(p).contains("(SID=FREEPDB1)"));p.transportHost="127.0.0.1";p.transportPort=41111;QVERIFY(oracleConnectDescriptor(p).contains("(HOST=127.0.0.1)(PORT=41111)"));p.tls=true;p.ssl.verification=SslVerification::Identity;p.ssl.serverDN="CN=db.example";QVERIFY(oracleConnectDescriptor(p).contains("(SSL_SERVER_CERT_DN=\"CN=db.example\")"));p.oracle.addressKind=OracleAddressKind::TNS;p.database="owned_alias";QCOMPARE(oracleConnectDescriptor(p),QString("owned_alias"));p.ssh.enabled=true;QVERIFY_THROWS_EXCEPTION(std::runtime_error,oracleConnectDescriptor(p));p.ssh.enabled=false;p.database="alias)(HOST=evil";QVERIFY_THROWS_EXCEPTION(std::runtime_error,oracleConnectDescriptor(p));
     }
     void scriptsRespectQuotedBodiesAndClientDelimiters(){
-        using namespace navidog::sql;auto text=std::string("SELECT ';'; -- ; comment\n SELECT 2;");auto spans=splitStatements(text,Dialect::SQLite);QCOMPARE(spans.size(),std::size_t(2));QCOMPARE(text.substr(spans[1].begin,spans[1].end-spans[1].begin),std::string(" -- ; comment\n SELECT 2"));
+        using namespace quesail::sql;auto text=std::string("SELECT ';'; -- ; comment\n SELECT 2;");auto spans=splitStatements(text,Dialect::SQLite);QCOMPARE(spans.size(),std::size_t(2));QCOMPARE(text.substr(spans[1].begin,spans[1].end-spans[1].begin),std::string(" -- ; comment\n SELECT 2"));
         text="CREATE TRIGGER owned AFTER INSERT ON t BEGIN SELECT CASE WHEN 1 THEN 2 END; SELECT 2; END; SELECT 3;";spans=splitStatements(text,Dialect::SQLite);QCOMPARE(spans.size(),std::size_t(2));QVERIFY(spans[0].compound);QVERIFY(!spans[1].compound);
         text="DELIMITER $$\nCREATE PROCEDURE owned() BEGIN SELECT 1; SELECT 'x$$y'; END$$\nDELIMITER ;\nCALL owned();";spans=splitStatements(text,Dialect::MySQL);QCOMPARE(spans.size(),std::size_t(2));QVERIFY(spans[0].compound);QVERIFY(text.substr(spans[0].begin,spans[0].end-spans[0].begin).find("END")!=std::string::npos);
         text="DELIMITER $ND123$\nALTER DEFINER=`owner`@`localhost` EVENT `scheduled` DO BEGIN SELECT 1; SELECT 2; END\n$ND123$\nDELIMITER ;\nSELECT 3;";
@@ -3613,7 +3651,7 @@ private slots:
         text=std::string(100000,' ')+"SELECT 1; SELECT 2";QCOMPARE(splitStatements(text,Dialect::SQLite).size(),std::size_t(2));
     }
     void queryLanesRunConcurrentlyCancelIndependentlyAndBoundConcurrency(){
-        using namespace navidog;QueryService service;QSignalSpy done(&service,&QueryService::completed);QueryExecutionOptions slow,fast;slow.sessionId="owned-slow";fast.sessionId="owned-fast";
+        using namespace quesail;QueryService service;QSignalSpy done(&service,&QueryService::completed);QueryExecutionOptions slow,fast;slow.sessionId="owned-slow";fast.sessionId="owned-fast";
         const QString work="WITH RECURSIVE t(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM t WHERE x<1000000000) SELECT sum(x) FROM t";
         QVERIFY(service.run(profile_,work,{},slow));QVERIFY(service.busy());QVERIFY(!service.operationBusy());QTRY_COMPARE_WITH_TIMEOUT(service.sessionCount(),1,3000);QVERIFY(service.run(profile_,"CREATE TEMP TABLE lane_owned(n); INSERT INTO lane_owned VALUES(23); SELECT n FROM lane_owned",{},fast));
         QTRY_COMPARE_WITH_TIMEOUT(done.count(),1,3000);auto quick=qvariant_cast<QueryOutcome>(done.takeFirst()[0]);QCOMPARE(quick.sessionId,fast.sessionId);QVERIFY2(quick.result.error.isEmpty(),qPrintable(quick.result.error));QCOMPARE(quick.result.rows[0][0].toInt(),23);QVERIFY(service.busy());
@@ -3624,46 +3662,46 @@ private slots:
         service.disconnectProfile(profile_.id);QTRY_COMPARE_WITH_TIMEOUT(service.sessionCount(),0,3000);QTRY_VERIFY(!service.busy());
     }
     void queryScriptsKeepIndependentSessionsAndRollbackAfterErrors(){
-        using namespace navidog;QueryService service;QSignalSpy done(&service,&QueryService::completed);auto options=QueryExecutionOptions{};options.sessionId="owned-one";auto run=[&](QString sql){bool accepted=service.run(profile_,sql,{},options);if(!accepted)throw std::runtime_error("service busy");if(!done.wait(3000))throw std::runtime_error("timed out");return qvariant_cast<QueryOutcome>(done.takeFirst()[0]);};
+        using namespace quesail;QueryService service;QSignalSpy done(&service,&QueryService::completed);auto options=QueryExecutionOptions{};options.sessionId="owned-one";auto run=[&](QString sql){bool accepted=service.run(profile_,sql,{},options);if(!accepted)throw std::runtime_error("service busy");if(!done.wait(3000))throw std::runtime_error("timed out");return qvariant_cast<QueryOutcome>(done.takeFirst()[0]);};
         auto result=run("CREATE TEMP TABLE owned_session(n); INSERT INTO owned_session VALUES(7); SELECT n FROM owned_session; SELECT 8;");QVERIFY2(result.result.error.isEmpty(),qPrintable(result.result.error));QCOMPARE(result.executedStatements,4);QCOMPARE(result.results.size(),4);QCOMPARE(result.results[2].rows[0][0].toInt(),7);QCOMPARE(result.results[3].rows[0][0].toInt(),8);
         options.autoCommit=false;result=run("INSERT INTO owned_session VALUES(9)");QCOMPARE(result.transactionState,TransactionState::Active);result=run("bad sql owned");QVERIFY(!result.result.error.isEmpty());QCOMPARE(result.transactionState,TransactionState::Active);QCOMPARE(service.sessionCount(),1);
         options.transaction=TransactionAction::Rollback;result=run({});QVERIFY(result.result.error.isEmpty());QCOMPARE(result.transactionState,TransactionState::Idle);options.transaction=TransactionAction::None;options.autoCommit=true;result=run("SELECT count(*) FROM owned_session");QCOMPARE(result.result.rows[0][0].toInt(),1);
         options.sessionId="owned-two";result=run("SELECT * FROM owned_session");QVERIFY(!result.result.error.isEmpty());QCOMPARE(service.sessionCount(),2);options.sessionId="owned-one";result=run("SELECT count(*) FROM owned_session");QCOMPARE(result.result.rows[0][0].toInt(),1);service.disconnectSession(profile_.id,profile_.database,options.sessionId);QTRY_COMPARE(service.sessionCount(),1);
     }
     void cachedResultExportsPreserveEscapingBinaryAndLargeIntegers(){
-        using namespace navidog;QueryResult r;r.columns={"quote","binary","big","empty","null"};r.rows={{QString("x'\\y\nz"),QByteArray::fromHex("00ff"),QVariant::fromValue<qlonglong>(9223372036854775806LL),QString(""),QVariant{}}};auto bytes=exportResult(r,ResultExportFormat::Json,DatabaseKind::SQLite);auto json=QJsonDocument::fromJson(bytes).object();auto row=json["rows"].toArray()[0].toArray();QCOMPARE(row[2].toObject()["integer"].toString(),QString("9223372036854775806"));QCOMPARE(row[1].toObject()["base64"].toString(),QString::fromLatin1(QByteArray::fromHex("00ff").toBase64()));QVERIFY(row[4].isNull());QCOMPARE(row[3].toString(),QString(""));
+        using namespace quesail;QueryResult r;r.columns={"quote","binary","big","empty","null"};r.rows={{QString("x'\\y\nz"),QByteArray::fromHex("00ff"),QVariant::fromValue<qlonglong>(9223372036854775806LL),QString(""),QVariant{}}};auto bytes=exportResult(r,ResultExportFormat::Json,DatabaseKind::SQLite);auto json=QJsonDocument::fromJson(bytes).object();auto row=json["rows"].toArray()[0].toArray();QCOMPARE(row[2].toObject()["integer"].toString(),QString("9223372036854775806"));QCOMPARE(row[1].toObject()["base64"].toString(),QString::fromLatin1(QByteArray::fromHex("00ff").toBase64()));QVERIFY(row[4].isNull());QCOMPARE(row[3].toString(),QString(""));
         QTemporaryDir own;ConnectionProfile p;p.database=ensureDemoDatabase(own.path());auto db=connectDatabase(p);db->execute("CREATE TABLE exported_owned(quote TEXT,binary BLOB,big INTEGER,empty TEXT,null_value TEXT)",{},cancellation());r.columns[4]="null_value";auto sql=exportResult(r,ResultExportFormat::Sql,DatabaseKind::SQLite,"exported_owned");auto actual=db->execute(QString::fromUtf8(sql),{},cancellation());QVERIFY(actual.error.isEmpty());actual=db->execute("SELECT quote,binary,big,empty,null_value FROM exported_owned",{},cancellation());QCOMPARE(actual.rows[0],r.rows[0]);auto mysql=exportResult(r,ResultExportFormat::Sql,DatabaseKind::MySQL,"owned");QVERIFY(mysql.contains("CONVERT(X'"));QVERIFY(mysql.contains("X'00ff'"));
     }
     void sqliteViewDesignerPreservesTriggersAndRollsBackFailures(){
-        using namespace navidog;QTemporaryDir own;auto p=profile_;p.database=ensureDemoDatabase(own.path());auto token=cancellation();auto db=connectDatabase(p);CatalogNode node;node.kind="view";node.schema="main";node.object=node.name="view_owned";SourceDefinition empty;auto result=applySourceChanges(p,empty,node,sourceTemplate(p,node),false,token);QVERIFY2(result.applied,qPrintable(result.error));QVERIFY(result.refreshError.isEmpty());QVERIFY(result.definition.sql.contains("CREATE VIEW"));db->executeDefinition("CREATE TRIGGER view_owned_insert INSTEAD OF INSERT ON view_owned BEGIN SELECT NEW.id; END",{},token);
+        using namespace quesail;QTemporaryDir own;auto p=profile_;p.database=ensureDemoDatabase(own.path());auto token=cancellation();auto db=connectDatabase(p);CatalogNode node;node.kind="view";node.schema="main";node.object=node.name="view_owned";SourceDefinition empty;auto result=applySourceChanges(p,empty,node,sourceTemplate(p,node),false,token);QVERIFY2(result.applied,qPrintable(result.error));QVERIFY(result.refreshError.isEmpty());QVERIFY(result.definition.sql.contains("CREATE VIEW"));db->executeDefinition("CREATE TRIGGER view_owned_insert INSTEAD OF INSERT ON view_owned BEGIN SELECT NEW.id; END",{},token);
         auto before=readSourceDefinition(*db,p,node,token);auto sql=rewriteSourceTarget("CREATE VIEW old_name AS SELECT 2 AS id",p,node);result=applySourceChanges(p,before,node,sql,false,token);QVERIFY2(result.applied,qPrintable(result.error));QCOMPARE(db->execute("SELECT id FROM view_owned",{},token).rows[0][0].toInt(),2);QCOMPARE(db->execute("SELECT count(*) FROM sqlite_schema WHERE type='trigger' AND name='view_owned_insert'",{},token).rows[0][0].toInt(),1);
         before=result.definition;result=applySourceChanges(p,before,node,"CREATE VIEW view_owned AS SELECT FROM invalid",false,token);QVERIFY(!result.applied);QVERIFY(result.rolledBack);QCOMPARE(db->execute("SELECT id FROM view_owned",{},token).rows[0][0].toInt(),2);result=applySourceChanges(p,before,node,{},true,token);QVERIFY2(result.deleted,qPrintable(result.error));QCOMPARE(db->execute("SELECT count(*) FROM sqlite_schema WHERE name='view_owned'",{},token).rows[0][0].toInt(),0);
     }
     void routineCallScriptsHandleInOutAndOracleImplicitResults(){
-        using namespace navidog;ConnectionProfile p;p.driver=DatabaseKind::MySQL;SourceDefinition d;d.node.kind="procedure";d.node.database="owned";d.node.object="call_owned";CatalogNode input;input.name="input";input.detail="IN int";CatalogNode output;output.name="output";output.detail="OUT int";d.parameters={input,output};auto text=sourceCallSql(p,d);QVERIFY(text.contains("SET @p1"));QVERIFY(text.contains("CALL `owned`.`call_owned`(@p1, @p2)"));QVERIFY(text.contains("SELECT @p2 AS `output`"));
+        using namespace quesail;ConnectionProfile p;p.driver=DatabaseKind::MySQL;SourceDefinition d;d.node.kind="procedure";d.node.database="owned";d.node.object="call_owned";CatalogNode input;input.name="input";input.detail="IN int";CatalogNode output;output.name="output";output.detail="OUT int";d.parameters={input,output};auto text=sourceCallSql(p,d);QVERIFY(text.contains("SET @p1"));QVERIFY(text.contains("CALL `owned`.`call_owned`(@p1, @p2)"));QVERIFY(text.contains("SELECT @p2 AS `output`"));
         p.driver=DatabaseKind::Oracle;d.node.schema="OWNED";input.detail="IN NUMBER";output.detail="OUT NUMBER";d.parameters={input,output};text=sourceCallSql(p,d);QVERIFY(text.contains("v_p2 NUMBER"));QVERIFY(text.contains("OPEN v_output FOR SELECT v_p2"));QVERIFY(text.contains("DBMS_SQL.RETURN_RESULT(v_output)"));QCOMPARE(sql::splitStatements(text.toStdString(),sql::Dialect::Oracle).size(),std::size_t(1));p.version=DatabaseVersion::Oracle11;QVERIFY_THROWS_EXCEPTION(std::runtime_error,sourceCallSql(p,d));
         p.version=DatabaseVersion::Auto;p.driver=DatabaseKind::PostgreSQL;d.parameters={input,output};text=sourceCallSql(p,d);QVERIFY(text.contains("CALL"));QCOMPARE(text.count("NULL"),2);
     }
     void sampleHas100000Rows() {
-        auto db = navidog::connectDatabase(profile_);
-        auto result = db->execute("SELECT count(*) FROM orders", {}, navidog::cancellation());
+        auto db = quesail::connectDatabase(profile_);
+        auto result = db->execute("SELECT count(*) FROM orders", {}, quesail::cancellation());
         QVERIFY(result.error.isEmpty()); QCOMPARE(result.rows[0][0].toInt(), 100000);
         QVERIFY(db->tables().contains("customers")); QVERIFY(db->tables().contains("orders"));
     }
     void rowCap() {
-        auto db = navidog::connectDatabase(profile_); navidog::QueryLimits limits; limits.maxRows = 20;
-        auto r = db->execute("SELECT * FROM orders", limits, navidog::cancellation());
+        auto db = quesail::connectDatabase(profile_); quesail::QueryLimits limits; limits.maxRows = 20;
+        auto r = db->execute("SELECT * FROM orders", limits, quesail::cancellation());
         QCOMPARE(r.rows.size(), 20); QVERIFY(r.truncated); QVERIFY(r.cachedBytes <= limits.maxBytes);
     }
     void sqliteBoundParametersPreserveTypesAndDoNotExecuteValues() {
-        auto db=navidog::connectDatabase(profile_);auto token=navidog::cancellation();QString text="'); DROP TABLE orders; --";auto blob=QByteArray::fromHex("0001ff");
+        auto db=quesail::connectDatabase(profile_);auto token=quesail::cancellation();QString text="'); DROP TABLE orders; --";auto blob=QByteArray::fromHex("0001ff");
         auto r=db->executeBound("SELECT ?1,?2,?3,?4,?5",{text,blob,QVariant{},QString(""),QVariant::fromValue<qlonglong>(9223372036854775806LL)},{},token);
         QCOMPARE(r.rows[0][0].toString(),text);QCOMPARE(r.rows[0][1].toByteArray(),blob);QVERIFY(!r.rows[0][2].isValid());QVERIFY(r.rows[0][3].isValid());QCOMPARE(r.rows[0][4].toLongLong(),9223372036854775806LL);QVERIFY(db->tables().contains("orders"));
         QVERIFY_THROWS_EXCEPTION(std::runtime_error,db->executeBound("SELECT ?1",{}, {},token));
     }
     void sqliteDataEditingPagingCommitConflictAndRollback() {
-        QTemporaryDir owned;auto profile=profile_;profile.database=navidog::ensureDemoDatabase(owned.path());
-        using namespace navidog;auto db=connectDatabase(profile);auto token=cancellation();
+        QTemporaryDir owned;auto profile=profile_;profile.database=quesail::ensureDemoDatabase(owned.path());
+        using namespace quesail;auto db=connectDatabase(profile);auto token=cancellation();
         db->execute("CREATE TABLE data_owned(id INTEGER PRIMARY KEY,label TEXT UNIQUE NOT NULL DEFAULT 'new',note TEXT,payload BLOB)",{},token);
         for(int i=1;i<=6;++i){auto result=db->executeBound("INSERT INTO data_owned(id,label,note,payload) VALUES(?1,?2,?3,?4)",{i,"item-"+QString::number(i),i==1?QVariant{}:QVariant(QString("")),QByteArray::fromHex("00ff")},{},token);QVERIFY(result.error.isEmpty());}
         DataPageRequest request;request.node.kind="table";request.node.schema="main";request.node.name=request.node.object="data_owned";request.pageSize=2;
@@ -3684,47 +3722,47 @@ private slots:
         auto cancelled=cancellation();cancelled->store(true);result=commitDataChanges(profile,first.schema,{update},cancelled);QVERIFY(result.cancelled);QVERIFY(!result.error.isEmpty());
     }
     void dataPagesWithoutKeysViewsAndTruncationAreReadOnly() {
-        QTemporaryDir owned;auto profile=profile_;profile.database=navidog::ensureDemoDatabase(owned.path());
-        using namespace navidog;auto db=connectDatabase(profile);auto token=cancellation();db->execute("CREATE TABLE no_key_owned(note TEXT)",{},token);db->execute("CREATE VIEW view_owned AS SELECT id,order_no FROM orders",{},token);
+        QTemporaryDir owned;auto profile=profile_;profile.database=quesail::ensureDemoDatabase(owned.path());
+        using namespace quesail;auto db=connectDatabase(profile);auto token=cancellation();db->execute("CREATE TABLE no_key_owned(note TEXT)",{},token);db->execute("CREATE VIEW view_owned AS SELECT id,order_no FROM orders",{},token);
         DataPageRequest request;request.node.kind="table";request.node.schema="main";request.node.object="no_key_owned";auto page=readDataPage(profile,request,token);QVERIFY(page.error.isEmpty());QVERIFY(!page.editable);QVERIFY(page.readOnlyReason.contains("主键"));
         request.node.kind="view";request.node.object="view_owned";page=readDataPage(profile,request,token);QVERIFY(page.error.isEmpty());QVERIFY(!page.editable);
         db->execute("CREATE TABLE large_owned(id INTEGER PRIMARY KEY,note TEXT)",{},token);db->execute("INSERT INTO large_owned VALUES(1,printf('%0100000d',1))",{},token);request.node.kind="table";request.node.object="large_owned";page=readDataPage(profile,request,token);QVERIFY(page.result.cellTruncated);QVERIFY(!page.editable);
     }
     void byteAndCellCap() {
-        auto db = navidog::connectDatabase(profile_); navidog::QueryLimits limits; limits.maxBytes = 256; limits.maxCellBytes = 16;
-        auto r = db->execute("SELECT printf('%010000d', id) FROM orders", limits, navidog::cancellation());
+        auto db = quesail::connectDatabase(profile_); quesail::QueryLimits limits; limits.maxBytes = 256; limits.maxCellBytes = 16;
+        auto r = db->execute("SELECT printf('%010000d', id) FROM orders", limits, quesail::cancellation());
         QVERIFY(r.cellTruncated); QVERIFY(r.truncated); QVERIFY(r.cachedBytes <= limits.maxBytes);
     }
     void nullAndBlob() {
-        auto db = navidog::connectDatabase(profile_);
-        auto r = db->execute("SELECT NULL, '', X'00FF', 42, 1.25", {}, navidog::cancellation());
+        auto db = quesail::connectDatabase(profile_);
+        auto r = db->execute("SELECT NULL, '', X'00FF', 42, 1.25", {}, quesail::cancellation());
         QVERIFY(!r.rows[0][0].isValid()); QVERIFY(r.rows[0][1].isValid()); QCOMPARE(r.rows[0][1].toString(), QString());
         QCOMPARE(r.rows[0][2].toByteArray(), QByteArray::fromHex("00ff")); QCOMPARE(r.rows[0][3].toInt(), 42);
     }
     void realSyntaxErrors() {
-        auto db = navidog::connectDatabase(profile_);
-        QVERIFY_THROWS_EXCEPTION(std::runtime_error, db->execute("SELEC nope", {}, navidog::cancellation()));
+        auto db = quesail::connectDatabase(profile_);
+        QVERIFY_THROWS_EXCEPTION(std::runtime_error, db->execute("SELEC nope", {}, quesail::cancellation()));
     }
     void connectionDoesNotCreateMissingFile() {
         auto p = profile_; p.database = dir_.filePath("missing.db");
-        QVERIFY_THROWS_EXCEPTION(std::runtime_error, navidog::connectDatabase(p));
+        QVERIFY_THROWS_EXCEPTION(std::runtime_error, quesail::connectDatabase(p));
         QVERIFY(!QFile::exists(p.database));
     }
     void demoDoesNotOverwriteUnknownFile() {
         QTemporaryDir other; QFile file(other.filePath("harbor-demo.db")); QVERIFY(file.open(QIODevice::WriteOnly)); file.write("do not overwrite"); file.close();
-        QVERIFY_THROWS_EXCEPTION(std::runtime_error, navidog::ensureDemoDatabase(other.path()));
+        QVERIFY_THROWS_EXCEPTION(std::runtime_error, quesail::ensureDemoDatabase(other.path()));
         QVERIFY(file.open(QIODevice::ReadOnly)); QCOMPARE(file.readAll(), QByteArray("do not overwrite"));
     }
     void profilesNeverSavePasswords() {
         auto p = profile_; p.password = "private-test-secret-123";
-        navidog::ProfileStore store(dir_.filePath("profiles.json")); store.save({p});
+        quesail::ProfileStore store(dir_.filePath("profiles.json")); store.save({p});
         QFile file(dir_.filePath("profiles.json")); QVERIFY(file.open(QIODevice::ReadOnly));
         QVERIFY(!file.readAll().contains(p.password.toUtf8()));
         auto loaded = store.load(); QCOMPARE(loaded.size(), 1); QVERIFY(loaded[0].password.isEmpty()); QCOMPARE(loaded[0].database, p.database);
     }
 
     void connectionArchivePreservesOptionsAndProtectsEveryCredential() {
-        using namespace navidog;
+        using namespace quesail;
         QTemporaryDir directory;
         QVERIFY(directory.isValid());
         const auto credential = [] { return QUuid::createUuid().toString(QUuid::WithoutBraces) + " 密码 "; };
@@ -3853,7 +3891,7 @@ private slots:
     }
 
     void workspaceMigrationAndEmptyGroups() {
-        const auto path=dir_.filePath("legacy.json"); navidog::ProfileStore store(path); store.save({profile_});
+        const auto path=dir_.filePath("legacy.json"); quesail::ProfileStore store(path); store.save({profile_});
         QFile file(path); QVERIFY(file.open(QIODevice::ReadOnly)); auto json=QJsonDocument::fromJson(file.readAll()); file.close();
         QVERIFY(file.open(QIODevice::WriteOnly|QIODevice::Truncate)); file.write(QJsonDocument(json.object()["connections"].toArray()).toJson()); file.close();
         auto workspace=store.loadWorkspace(); QCOMPARE(workspace.connections.size(),1); QVERIFY(workspace.groups.isEmpty());
@@ -3862,7 +3900,7 @@ private slots:
         store.save(restored.connections); QCOMPARE(store.loadWorkspace().groups.size(),2);
     }
     void nativeEventSqlHonorsDatabaseCapabilities() {
-        using namespace navidog;
+        using namespace quesail;
         QVERIFY(supportsMysqlEvents(DatabaseKind::PolarDbMySql));
         QVERIFY(!supportsMysqlEventServer(DatabaseKind::OceanBase, "5.7.25-OceanBase_CE-v4.3.5.0"));
         QVERIFY(supportsMysqlEventServer(DatabaseKind::OceanBase, "4.6.3.0"));
@@ -3890,7 +3928,7 @@ private slots:
         }
     }
     void vendorScheduledJobsUseNativeOperations() {
-        using namespace navidog;
+        using namespace quesail;
         for (const auto kind : {DatabaseKind::Dameng, DatabaseKind::Kingbase, DatabaseKind::Db2, DatabaseKind::OceanBaseOracle})
             QVERIFY(supportsScheduledJobs(kind));
         QVERIFY(!supportsScheduledJobToggle(DatabaseKind::Db2));
@@ -3903,7 +3941,7 @@ private slots:
         job.enabled = true;
         auto sql = scheduledJobSql(DatabaseKind::Dameng, request);
         QVERIFY(sql.contains("CALL SP_CREATE_JOB('daily_job', 0"));
-        QVERIFY(sql.contains("CALL SP_ADD_JOB_STEP('daily_job', 'NAVIDOG_SQL', 0"));
+        QVERIFY(sql.contains("CALL SP_ADD_JOB_STEP('daily_job', 'QUESAIL_SQL', 0"));
         QVERIFY(sql.contains("'03:15:00', NULL, '2032-02-04'"));
         QVERIFY(sql.indexOf("SP_JOB_CONFIG_COMMIT") < sql.indexOf("SP_ENABLE_JOB"));
         job.once = true;
@@ -3958,7 +3996,7 @@ private slots:
         QVERIFY(!sql.contains("SET_JOB_ATTRIBUTES"));
     }
     void scheduledJobSqlHonorsDialectAndSafeEdits() {
-        using namespace navidog;
+        using namespace quesail;
         ScheduledJobRequest request;
         request.action = ScheduledJobAction::Save;
         request.draft.name = "daily_refresh";
@@ -4028,58 +4066,58 @@ private slots:
     }
 
     void nativeDriverRegistry() {
-        auto drivers=navidog::driverRegistry(); QCOMPARE(drivers.size(),139); QVector<navidog::DatabaseKind> ids;
+        auto drivers=quesail::driverRegistry(); QCOMPARE(drivers.size(),139); QVector<quesail::DatabaseKind> ids;
         for(const auto& d:drivers) { QVERIFY(!d.provider.isEmpty()); QVERIFY(!d.status.isEmpty()); ids<<d.id; }
-        QVERIFY(ids.contains(navidog::DatabaseKind::Oracle)); QVERIFY(ids.contains(navidog::DatabaseKind::SQLServer)); QVERIFY(ids.contains(navidog::DatabaseKind::OceanBase));
+        QVERIFY(ids.contains(quesail::DatabaseKind::Oracle)); QVERIFY(ids.contains(quesail::DatabaseKind::SQLServer)); QVERIFY(ids.contains(quesail::DatabaseKind::OceanBase));
         const auto tidb = std::find_if(drivers.begin(), drivers.end(), [](const auto &driver) {
-            return driver.id == navidog::DatabaseKind::TiDB;
+            return driver.id == quesail::DatabaseKind::TiDB;
         });
         QVERIFY(tidb != drivers.end());
         QCOMPARE(tidb->defaultPort, 4000);
         const auto dameng = std::find_if(drivers.begin(), drivers.end(), [](const auto& driver) {
-            return driver.id == navidog::DatabaseKind::Dameng;
+            return driver.id == quesail::DatabaseKind::Dameng;
         });
         QVERIFY(dameng != drivers.end());
         QCOMPARE(dameng->defaultPort, 5236);
-        for (const auto &[kind, port] : {std::pair{navidog::DatabaseKind::IvorySql, 1521},
-                                         std::pair{navidog::DatabaseKind::MogDb, 5432},
-                                         std::pair{navidog::DatabaseKind::Hologres, 80}}) {
+        for (const auto &[kind, port] : {std::pair{quesail::DatabaseKind::IvorySql, 1521},
+                                         std::pair{quesail::DatabaseKind::MogDb, 5432},
+                                         std::pair{quesail::DatabaseKind::Hologres, 80}}) {
             const auto driver = std::find_if(drivers.cbegin(), drivers.cend(),
                 [kind](const auto &entry) { return entry.id == kind; });
             QVERIFY(driver != drivers.cend());
             QCOMPARE(driver->defaultPort, port);
-            QCOMPARE(navidog::databaseKindFromKey(navidog::databaseKindKey(kind)), kind);
+            QCOMPARE(quesail::databaseKindFromKey(quesail::databaseKindKey(kind)), kind);
         }
     }
     void sqliteCatalogUsesRealMetadataAndQuotedNames() {
-        auto db=navidog::connectDatabase(profile_); auto cancel=navidog::cancellation(); navidog::CatalogNode root;
-        auto databases=navidog::loadCatalog(*db,profile_,root,cancel); QCOMPARE(databases.nodes.size(),1);
-        auto folders=navidog::loadCatalog(*db,profile_,databases.nodes[0],cancel); QCOMPARE(folders.nodes.size(),4);
-        auto tables=navidog::loadCatalog(*db,profile_,folders.nodes[0],cancel); QCOMPARE(tables.nodes.size(),2);
-        auto children=navidog::loadCatalog(*db,profile_,tables.nodes[1],cancel); QCOMPARE(children.nodes.size(),5);
-        auto columns=navidog::loadCatalog(*db,profile_,children.nodes[0],cancel); QVERIFY(columns.nodes.size()>=6); QCOMPARE(columns.nodes[0].name,QString("id"));
-        auto indexes=navidog::loadCatalog(*db,profile_,children.nodes[1],cancel); QVERIFY(indexes.nodes.size()>0);
-        auto functions=navidog::loadCatalog(*db,profile_,folders.nodes[2],cancel); QVERIFY(functions.nodes.size()>0);
+        auto db=quesail::connectDatabase(profile_); auto cancel=quesail::cancellation(); quesail::CatalogNode root;
+        auto databases=quesail::loadCatalog(*db,profile_,root,cancel); QCOMPARE(databases.nodes.size(),1);
+        auto folders=quesail::loadCatalog(*db,profile_,databases.nodes[0],cancel); QCOMPARE(folders.nodes.size(),4);
+        auto tables=quesail::loadCatalog(*db,profile_,folders.nodes[0],cancel); QCOMPARE(tables.nodes.size(),2);
+        auto children=quesail::loadCatalog(*db,profile_,tables.nodes[1],cancel); QCOMPARE(children.nodes.size(),5);
+        auto columns=quesail::loadCatalog(*db,profile_,children.nodes[0],cancel); QVERIFY(columns.nodes.size()>=6); QCOMPARE(columns.nodes[0].name,QString("id"));
+        auto indexes=quesail::loadCatalog(*db,profile_,children.nodes[1],cancel); QVERIFY(indexes.nodes.size()>0);
+        auto functions=quesail::loadCatalog(*db,profile_,folders.nodes[2],cancel); QVERIFY(functions.nodes.size()>0);
         db->execute("CREATE TEMP TABLE \"odd.name'\" (\"semi;column\" INTEGER)",{},cancel);
-        navidog::CatalogNode n; n.kind="table"; n.object="odd.name'";
-        auto preview=db->execute(navidog::previewSql(profile_,n),{},cancel); QCOMPARE(preview.columns[0],QString("semi;column"));
-        auto p=profile_; p.driver=navidog::DatabaseKind::SQLServer; n.schema="a.b]"; QCOMPARE(navidog::previewSql(p,n),QString("SELECT TOP (100) * FROM [a.b]]].[odd.name'];"));
+        quesail::CatalogNode n; n.kind="table"; n.object="odd.name'";
+        auto preview=db->execute(quesail::previewSql(profile_,n),{},cancel); QCOMPARE(preview.columns[0],QString("semi;column"));
+        auto p=profile_; p.driver=quesail::DatabaseKind::SQLServer; n.schema="a.b]"; QCOMPARE(quesail::previewSql(p,n),QString("SELECT TOP (100) * FROM [a.b]]].[odd.name'];"));
     }
     void catalogAsyncAndRenamingKeepsSession() {
-        navidog::QueryService service; QSignalSpy queries(&service,&navidog::QueryService::completed), catalogs(&service,&navidog::QueryService::catalogCompleted);
+        quesail::QueryService service; QSignalSpy queries(&service,&quesail::QueryService::completed), catalogs(&service,&quesail::QueryService::catalogCompleted);
         QVERIFY(service.run(profile_,"CREATE TEMP TABLE rename_test(value)")); QTRY_COMPARE_WITH_TIMEOUT(queries.count(),1,3000); queries.clear();
         auto renamed=profile_; renamed.name="Renamed"; renamed.groupId="some-group";
         QVERIFY(service.run(renamed,"INSERT INTO rename_test VALUES(42)")); QTRY_COMPARE_WITH_TIMEOUT(queries.count(),1,3000);
-        QVERIFY(qvariant_cast<navidog::QueryOutcome>(queries.takeFirst()[0]).result.error.isEmpty()); QCOMPARE(service.sessionCount(),1);
+        QVERIFY(qvariant_cast<quesail::QueryOutcome>(queries.takeFirst()[0]).result.error.isEmpty()); QCOMPARE(service.sessionCount(),1);
         QVERIFY(service.catalog(renamed,{},"request-1")); QVERIFY(!service.run(renamed,"SELECT 1")); QTRY_COMPARE_WITH_TIMEOUT(catalogs.count(),1,3000);
-        QCOMPARE(catalogs[0][0].toString(),QString("request-1")); QCOMPARE(qvariant_cast<navidog::CatalogResult>(catalogs[0][1]).nodes.size(),1);
+        QCOMPARE(catalogs[0][0].toString(),QString("request-1")); QCOMPARE(qvariant_cast<quesail::CatalogResult>(catalogs[0][1]).nodes.size(),1);
         service.disconnectProfile(profile_.id); QTRY_COMPARE_WITH_TIMEOUT(service.sessionCount(),0,3000);
     }
 
     void oceanBaseForeignKeyPreflightExplainsTheConflictingColumns() {
-        using namespace navidog;
+        using namespace quesail;
         bool configured = false;
-        const auto port = qEnvironmentVariableIntValue("NAVIDOG_TEST_OCEANBASE_MYSQL_PORT", &configured);
+        const auto port = qEnvironmentVariableIntValue("QUESAIL_TEST_OCEANBASE_MYSQL_PORT", &configured);
         if (!configured) QSKIP("Requires a disposable OceanBase CE fixture");
         ConnectionProfile profile;
         profile.driver = DatabaseKind::OceanBase;
@@ -4102,7 +4140,7 @@ private slots:
         QVERIFY(std::any_of(catalog.nodes.cbegin(), catalog.nodes.cend(),
             [](const CatalogNode& entry) { return entry.kind == "serverAccounts"; }));
         auto scope = QUuid::createUuid().toString(QUuid::Id128);
-        scope.prepend("navidog_fk_");
+        scope.prepend("quesail_fk_");
         const auto quoted = quoteIdentifier(scope, profile.driver);
         auto created = database->execute("CREATE DATABASE " + quoted, {}, cancel);
         QVERIFY2(created.error.isEmpty(), qPrintable(created.error));
@@ -4145,8 +4183,8 @@ private slots:
     }
 
     void oceanBaseReadsViewsAndProtectsMaterializedContainers() {
-        using namespace navidog;
-        const auto port = qEnvironmentVariableIntValue("NAVIDOG_TEST_OCEANBASE_MYSQL_PORT");
+        using namespace quesail;
+        const auto port = qEnvironmentVariableIntValue("QUESAIL_TEST_OCEANBASE_MYSQL_PORT");
         if (!port) QSKIP("Requires a disposable OceanBase CE fixture");
         ConnectionProfile profile;
         profile.driver=DatabaseKind::OceanBase;
@@ -4166,7 +4204,7 @@ private slots:
             QVERIFY(!result.nodes.isEmpty());
         }
         auto server=connectDatabase(profile);
-        const auto name="navidog_owned_"+QUuid::createUuid().toString(QUuid::Id128);
+        const auto name="quesail_owned_"+QUuid::createUuid().toString(QUuid::Id128);
         const auto sqlName=quoteIdentifier(name,profile.driver);
         const auto created=server->execute("CREATE DATABASE "+sqlName,{},cancel);
         QVERIFY2(created.error.isEmpty(),qPrintable(created.error));
@@ -4207,7 +4245,7 @@ private slots:
     }
 
     void oceanBaseOracleProfilesChooseOracleSql() {
-        using namespace navidog;
+        using namespace quesail;
         using K = DatabaseKind;
         using V = DatabaseVersion;
         QCOMPARE(databaseKindFromKey("oceanbase"), K::OceanBase);
@@ -4251,9 +4289,9 @@ private slots:
     }
 
     void oceanBaseOracleRejectsMySqlTenant() {
-        using namespace navidog;
+        using namespace quesail;
         bool configured=false;
-        const auto port=qEnvironmentVariableIntValue("NAVIDOG_TEST_OCEANBASE_MYSQL_PORT",&configured);
+        const auto port=qEnvironmentVariableIntValue("QUESAIL_TEST_OCEANBASE_MYSQL_PORT",&configured);
         if(!configured)QSKIP("Provide a disposable localhost OceanBase CE test port");
         QVERIFY(port>0 && port<=65535);
         QVERIFY(availableDrivers().contains(DatabaseKind::OceanBaseOracle));
@@ -4280,15 +4318,15 @@ private slots:
     }
 
     void distributedNativeEngines() {
-        using namespace navidog;
+        using namespace quesail;
         using K = DatabaseKind;
         using V = DatabaseVersion;
-        namespace sc = navidog::sql::compiler;
+        namespace sc = quesail::sql::compiler;
         bool checked = false;
         for (const auto kind : {K::TiDB, K::OceanBase}) {
             bool hasPort = false;
             const auto port = qEnvironmentVariableIntValue(
-                kind == K::TiDB ? "NAVIDOG_TEST_TIDB_PORT" : "NAVIDOG_TEST_OCEANBASE_PORT", &hasPort);
+                kind == K::TiDB ? "QUESAIL_TEST_TIDB_PORT" : "QUESAIL_TEST_OCEANBASE_PORT", &hasPort);
             if (!hasPort) continue;
             QVERIFY(port > 0 && port < 65536);
             checked = true;
@@ -4300,7 +4338,7 @@ private slots:
             profile.host = "127.0.0.1";
             profile.port = port;
             profile.user = tidb ? "root" : "root@test";
-            profile.database = "navidog_demo";
+            profile.database = "quesail_demo";
             profile.tls = false;
             profile.credentialSource = CredentialSource::Passwordless;
             const auto cancel = cancellation();
@@ -4332,14 +4370,14 @@ private slots:
                         "SELECT * FROM dialect_probe WHERE item_count=4", {}, cancel));
                     QVERIFY2(plan.complete, qPrintable(plan.warning));
                 } else {
-                    run("CREATE TABLEGROUP IF NOT EXISTS navidog_probe_group SHARDING='NONE'");
+                    run("CREATE TABLEGROUP IF NOT EXISTS quesail_probe_group SHARDING='NONE'");
                     run("CREATE TABLE IF NOT EXISTS dialect_probe (id INT PRIMARY KEY, item_count INT) "
-                        "TABLEGROUP=navidog_probe_group");
+                        "TABLEGROUP=quesail_probe_group");
                     run("CREATE INDEX dialect_probe_local ON dialect_probe(item_count) LOCAL");
-                    const auto result = run("SHOW CREATE TABLEGROUP navidog_probe_group");
+                    const auto result = run("SHOW CREATE TABLEGROUP quesail_probe_group");
                     QVERIFY(!result.rows.isEmpty());
                     run("ALTER TABLE dialect_probe SET TABLEGROUP=''");
-                    run("DROP TABLEGROUP navidog_probe_group");
+                    run("DROP TABLEGROUP quesail_probe_group");
                     run("INSERT INTO dialect_probe VALUES (1,5), (2,10)");
                     const auto basic = run("EXPLAIN BASIC REPLACE INTO dialect_probe VALUES (1,9)");
                     QCOMPARE(basic.columns, QStringList{"Query Plan"});
@@ -4361,7 +4399,7 @@ private slots:
                 }
                 auto snapshot = std::make_shared<const MetadataSnapshot>(collectMetadata(*db, profile, profile.database, cancel));
                 const MetadataCatalog catalog(snapshot);
-                const sc::NameResolutionContext names{"navidog_demo", "navidog_demo", dialect};
+                const sc::NameResolutionContext names{"quesail_demo", "quesail_demo", dialect};
                 const auto table = catalog.findTable(names, {"dialect_probe"});
                 QVERIFY(table.has_value());
                 QVERIFY(table->complete);
@@ -4380,67 +4418,67 @@ private slots:
     }
 
     void connectionTestsUseIsolatedSessionsAndFailureDoesNotCreateFiles() {
-        navidog::QueryService service;QSignalSpy queries(&service,&navidog::QueryService::completed),tests(&service,&navidog::QueryService::connectionTestCompleted);
+        quesail::QueryService service;QSignalSpy queries(&service,&quesail::QueryService::completed),tests(&service,&quesail::QueryService::connectionTestCompleted);
         QVERIFY(service.run(profile_,"CREATE TEMP TABLE connection_test_guard(id INTEGER)"));QTRY_COMPARE_WITH_TIMEOUT(queries.count(),1,3000);QVERIFY(service.isConnected(profile_.id));
-        QVERIFY(service.testConnection(profile_,"success"));QTRY_COMPARE_WITH_TIMEOUT(tests.count(),1,3000);QVERIFY(qvariant_cast<navidog::QueryOutcome>(tests[0][1]).result.error.isEmpty());QCOMPARE(service.sessionCount(),1);QVERIFY(service.isConnected(profile_.id));
-        auto bad=profile_;bad.database=profile_.database+".missing";QVERIFY(service.testConnection(bad,"failure"));QTRY_COMPARE_WITH_TIMEOUT(tests.count(),2,3000);QVERIFY(!qvariant_cast<navidog::QueryOutcome>(tests[1][1]).result.error.isEmpty());QVERIFY(!QFileInfo::exists(bad.database));QCOMPARE(service.sessionCount(),1);
-        QVERIFY(service.run(profile_,"SELECT * FROM connection_test_guard"));QTRY_COMPARE_WITH_TIMEOUT(queries.count(),2,3000);QVERIFY(qvariant_cast<navidog::QueryOutcome>(queries[1][0]).result.error.isEmpty());
+        QVERIFY(service.testConnection(profile_,"success"));QTRY_COMPARE_WITH_TIMEOUT(tests.count(),1,3000);QVERIFY(qvariant_cast<quesail::QueryOutcome>(tests[0][1]).result.error.isEmpty());QCOMPARE(service.sessionCount(),1);QVERIFY(service.isConnected(profile_.id));
+        auto bad=profile_;bad.database=profile_.database+".missing";QVERIFY(service.testConnection(bad,"failure"));QTRY_COMPARE_WITH_TIMEOUT(tests.count(),2,3000);QVERIFY(!qvariant_cast<quesail::QueryOutcome>(tests[1][1]).result.error.isEmpty());QVERIFY(!QFileInfo::exists(bad.database));QCOMPARE(service.sessionCount(),1);
+        QVERIFY(service.run(profile_,"SELECT * FROM connection_test_guard"));QTRY_COMPARE_WITH_TIMEOUT(queries.count(),2,3000);QVERIFY(qvariant_cast<quesail::QueryOutcome>(queries[1][0]).result.error.isEmpty());
         service.disconnectProfile(profile_.id);QTRY_VERIFY_WITH_TIMEOUT(!service.isConnected(profile_.id),3000);QCOMPARE(service.sessionCount(),0);
     }
     void databaseEnumsAndVersionDetection() {
-        using K=navidog::DatabaseKind;using V=navidog::DatabaseVersion;
+        using K=quesail::DatabaseKind;using V=quesail::DatabaseVersion;
         for(auto kind:{K::SQLite,K::MySQL,K::PostgreSQL,K::Oracle,K::OceanBase,K::SQLServer,K::MariaDB,K::TiDB}) {
-            QCOMPARE(navidog::databaseKindFromKey(navidog::databaseKindKey(kind)),kind);
-            for(auto v:navidog::versionsFor(kind)) {QCOMPARE(navidog::versionFromKey(navidog::versionKey(v.version)),v.version);QVERIFY(navidog::versionBelongsTo(v.version,kind));}
+            QCOMPARE(quesail::databaseKindFromKey(quesail::databaseKindKey(kind)),kind);
+            for(auto v:quesail::versionsFor(kind)) {QCOMPARE(quesail::versionFromKey(quesail::versionKey(v.version)),v.version);QVERIFY(quesail::versionBelongsTo(v.version,kind));}
         }
-        QCOMPARE(navidog::databaseKindFromKey("mispelled-driver"),K::Unknown);
-        QCOMPARE(navidog::detectVersion(K::MySQL,"8.4.9"),V::MySQL8_4);
-        QCOMPARE(navidog::detectVersion(K::MySQL,"8.0.46"),V::MySQL8_0);
-        QCOMPARE(navidog::detectVersion(K::PostgreSQL,"15.18 (Alpine)"),V::PostgreSQL15);
-        QCOMPARE(navidog::detectVersion(K::PostgreSQL,"19.0 (Debian 19.0-2.pgdg13+1)"),V::PostgreSQL19);
-        QCOMPARE(navidog::detectVersion(K::Oracle,"23.26.1"),V::Oracle23);
-        QCOMPARE(navidog::detectVersion(K::OceanBase,"5.7.25-OceanBase_CE-v4.3.5.5"),V::OceanBase4);
-        QCOMPARE(navidog::detectVersion(K::TiDB,"8.0.11-TiDB-v8.5.3"),V::TiDB8);
-        QCOMPARE(navidog::detectVersion(K::TiDB,"5.7.25-TiDB-v7.5.2"),V::TiDB7);
-        QCOMPARE(navidog::detectVersion(K::TiDB,"8.0.46"),V::Unknown);
-        QCOMPARE(navidog::detectVersion(K::MySQL,"8.0.11-TiDB-v8.5.3"),V::Unknown);
-        QCOMPARE(navidog::detectVersion(K::SQLServer,"16.00.1000"),V::SQLServer2022);
-        QCOMPARE(navidog::detectVersion(K::MySQL,"10.11.0-MariaDB"),V::Unknown);
-        QCOMPARE(navidog::detectVersion(K::MariaDB,"5.5.5-11.4.11-MariaDB-ubu2404"),V::MariaDB11_4);QCOMPARE(navidog::detectVersion(K::MariaDB,"10.11.9-MariaDB"),V::MariaDB10_11);
-        QCOMPARE(navidog::detectVersion(K::MariaDB,"13.0.2-MariaDB"),V::MariaDB13);
-        QCOMPARE(navidog::versionFromKey("mariadb13"),V::MariaDB13);
-        QVERIFY((navidog::compilerMariaDbVersion(K::MariaDB,V::Auto,V::Unknown,"5.5.5-11.6.2-MariaDB") ==
+        QCOMPARE(quesail::databaseKindFromKey("mispelled-driver"),K::Unknown);
+        QCOMPARE(quesail::detectVersion(K::MySQL,"8.4.9"),V::MySQL8_4);
+        QCOMPARE(quesail::detectVersion(K::MySQL,"8.0.46"),V::MySQL8_0);
+        QCOMPARE(quesail::detectVersion(K::PostgreSQL,"15.18 (Alpine)"),V::PostgreSQL15);
+        QCOMPARE(quesail::detectVersion(K::PostgreSQL,"19.0 (Debian 19.0-2.pgdg13+1)"),V::PostgreSQL19);
+        QCOMPARE(quesail::detectVersion(K::Oracle,"23.26.1"),V::Oracle23);
+        QCOMPARE(quesail::detectVersion(K::OceanBase,"5.7.25-OceanBase_CE-v4.3.5.5"),V::OceanBase4);
+        QCOMPARE(quesail::detectVersion(K::TiDB,"8.0.11-TiDB-v8.5.3"),V::TiDB8);
+        QCOMPARE(quesail::detectVersion(K::TiDB,"5.7.25-TiDB-v7.5.2"),V::TiDB7);
+        QCOMPARE(quesail::detectVersion(K::TiDB,"8.0.46"),V::Unknown);
+        QCOMPARE(quesail::detectVersion(K::MySQL,"8.0.11-TiDB-v8.5.3"),V::Unknown);
+        QCOMPARE(quesail::detectVersion(K::SQLServer,"16.00.1000"),V::SQLServer2022);
+        QCOMPARE(quesail::detectVersion(K::MySQL,"10.11.0-MariaDB"),V::Unknown);
+        QCOMPARE(quesail::detectVersion(K::MariaDB,"5.5.5-11.4.11-MariaDB-ubu2404"),V::MariaDB11_4);QCOMPARE(quesail::detectVersion(K::MariaDB,"10.11.9-MariaDB"),V::MariaDB10_11);
+        QCOMPARE(quesail::detectVersion(K::MariaDB,"13.0.2-MariaDB"),V::MariaDB13);
+        QCOMPARE(quesail::versionFromKey("mariadb13"),V::MariaDB13);
+        QVERIFY((quesail::compilerMariaDbVersion(K::MariaDB,V::Auto,V::Unknown,"5.5.5-11.6.2-MariaDB") ==
                  std::pair<int,int>{11,6}));
-        QVERIFY((navidog::compilerMariaDbVersion(K::MariaDB,V::MariaDB11_4,V::MariaDB13,"13.0.2-MariaDB") ==
+        QVERIFY((quesail::compilerMariaDbVersion(K::MariaDB,V::MariaDB11_4,V::MariaDB13,"13.0.2-MariaDB") ==
                  std::pair<int,int>{11,4}));
-        QVERIFY(!navidog::compilerMariaDbVersion(K::MySQL,V::Auto,V::Unknown,"13.0.2-MariaDB"));
-        const auto mysqlPatch = navidog::compilerMySqlVersion(K::MySQL,V::MySQL8_0,V::MySQL8_0,"8.0.16-report");
+        QVERIFY(!quesail::compilerMariaDbVersion(K::MySQL,V::Auto,V::Unknown,"13.0.2-MariaDB"));
+        const auto mysqlPatch = quesail::compilerMySqlVersion(K::MySQL,V::MySQL8_0,V::MySQL8_0,"8.0.16-report");
         QVERIFY(mysqlPatch && mysqlPatch->patch == 16);
-        const auto mysqlFamily = navidog::compilerMySqlVersion(K::MySQL,V::MySQL5_7,V::MySQL8_4,"8.4.11");
+        const auto mysqlFamily = quesail::compilerMySqlVersion(K::MySQL,V::MySQL5_7,V::MySQL8_4,"8.4.11");
         QVERIFY(mysqlFamily && mysqlFamily->major == 5 && mysqlFamily->minor == 7 && !mysqlFamily->patch);
-        QVERIFY(!navidog::compilerMySqlVersion(K::MySQL,V::Auto,V::Unknown,"8.0.11-TiDB-v8.5.3"));
-        const auto tidb = navidog::compilerServerVersions(K::TiDB,V::Auto,V::TiDB8,"8.0.11-TiDB-v8.5.7");
+        QVERIFY(!quesail::compilerMySqlVersion(K::MySQL,V::Auto,V::Unknown,"8.0.11-TiDB-v8.5.3"));
+        const auto tidb = quesail::compilerServerVersions(K::TiDB,V::Auto,V::TiDB8,"8.0.11-TiDB-v8.5.7");
         QVERIFY(tidb.tiDbVersion && tidb.tiDbVersion->major == 8 && tidb.tiDbVersion->patch == 7);
         QVERIFY(!tidb.mySqlVersion && !tidb.oceanBaseVersion);
-        const auto tidbFamily = navidog::compilerServerVersions(K::TiDB,V::TiDB7,V::TiDB8,"8.0.11-TiDB-v8.5.7");
+        const auto tidbFamily = quesail::compilerServerVersions(K::TiDB,V::TiDB7,V::TiDB8,"8.0.11-TiDB-v8.5.7");
         QVERIFY(tidbFamily.tiDbVersion && tidbFamily.tiDbVersion->major == 7 && !tidbFamily.tiDbVersion->minor);
-        const auto bareOb = navidog::compilerServerVersions(K::OceanBase,V::Auto,V::Unknown,"4.3.5.5");
-        const auto taggedOb = navidog::compilerServerVersions(K::OceanBaseOracle,V::OceanBase4,V::OceanBase4,
+        const auto bareOb = quesail::compilerServerVersions(K::OceanBase,V::Auto,V::Unknown,"4.3.5.5");
+        const auto taggedOb = quesail::compilerServerVersions(K::OceanBaseOracle,V::OceanBase4,V::OceanBase4,
                                                               "5.7.25-OceanBase_CE-v4.3.5.5");
         QVERIFY(bareOb == taggedOb);
         QVERIFY(taggedOb.oceanBaseVersion && taggedOb.oceanBaseVersion->major == 4 &&
                 taggedOb.oceanBaseVersion->patch == 5 && taggedOb.oceanBaseVersion->revision == 5);
-        QCOMPARE(navidog::detectVersion(K::OceanBase,"5.7.25"),V::Unknown);
-        QCOMPARE(navidog::detectVersion(K::OceanBase,"8.0.11-TiDB-v8.5.7"),V::Unknown);
-        QVERIFY(!navidog::compilerServerVersions(K::OceanBase,V::Auto,V::OceanBase5,"5.7.25").oceanBaseVersion);
-        QVERIFY(!navidog::compilerServerVersions(K::OceanBase,V::Auto,V::Unknown,"4.3.5.5.2").oceanBaseVersion);
-        QVERIFY(navidog::isMySqlFamily(K::MariaDB));QVERIFY(!navidog::isMySqlFamily(K::PostgreSQL));QCOMPARE(navidog::quoteIdentifier("a`b",K::MariaDB),QString("`a``b`"));
-        QCOMPARE(navidog::detectVersion(K::PostgreSQL,"unknown"),V::Unknown);
-        QVERIFY(!navidog::versionBelongsTo(V::MySQL8_4,K::PostgreSQL));
-        auto bad=profile_;bad.version=V::MySQL8_4;QVERIFY_THROWS_EXCEPTION(std::runtime_error,navidog::connectDatabase(bad));
+        QCOMPARE(quesail::detectVersion(K::OceanBase,"5.7.25"),V::Unknown);
+        QCOMPARE(quesail::detectVersion(K::OceanBase,"8.0.11-TiDB-v8.5.7"),V::Unknown);
+        QVERIFY(!quesail::compilerServerVersions(K::OceanBase,V::Auto,V::OceanBase5,"5.7.25").oceanBaseVersion);
+        QVERIFY(!quesail::compilerServerVersions(K::OceanBase,V::Auto,V::Unknown,"4.3.5.5.2").oceanBaseVersion);
+        QVERIFY(quesail::isMySqlFamily(K::MariaDB));QVERIFY(!quesail::isMySqlFamily(K::PostgreSQL));QCOMPARE(quesail::quoteIdentifier("a`b",K::MariaDB),QString("`a``b`"));
+        QCOMPARE(quesail::detectVersion(K::PostgreSQL,"unknown"),V::Unknown);
+        QVERIFY(!quesail::versionBelongsTo(V::MySQL8_4,K::PostgreSQL));
+        auto bad=profile_;bad.version=V::MySQL8_4;QVERIFY_THROWS_EXCEPTION(std::runtime_error,quesail::connectDatabase(bad));
     }
     void compilerProfilesKeepCompatibilityModeAndDialectTogether() {
-        using namespace navidog;
+        using namespace quesail;
         using namespace sql::compiler;
         using Kind = DatabaseKind;
         const auto mysql = compilerProfileFor(Kind::OceanBase);
@@ -4560,7 +4598,7 @@ private slots:
         QVERIFY(!compilerProfileFor(Kind::Unknown));
     }
     void openGaussCompilerReadsCompatibilityFromTheSelectedDatabase() {
-        using namespace navidog;
+        using namespace quesail;
         using namespace sql::compiler;
         class Fixture final : public Database {
         public:
@@ -4616,7 +4654,7 @@ private slots:
         QVERIFY(replaced && !replaced->openGaussMode);
     }
     void sqlServerTableTypeMetadataRetainsTypedColumns() {
-        using namespace navidog;
+        using namespace quesail;
         using namespace sql::compiler;
         class Fixture final : public Database {
         public:
@@ -4704,7 +4742,7 @@ private slots:
                 !knownName->sqlServerTableType->complete && !knownName->sqlServerTableType->arityKnown);
     }
     void metadataCatalogOffersOceanBaseTableGroups() {
-        using namespace navidog;
+        using namespace quesail;
         using namespace sql::compiler;
         auto snapshot = std::make_shared<MetadataSnapshot>();
         snapshot->driver = DatabaseKind::OceanBaseOracle;
@@ -4723,7 +4761,7 @@ private slots:
         QVERIFY(catalog.listObjects({"different_tenant","ORDERS",Dialect::Oracle}, CatalogObjectKind::TableGroup, 20).empty());
     }
     void tableActionsCopyRenameClearAndProtectExistingObjects() {
-        using namespace navidog;QTemporaryDir owned;auto p=profile_;p.database=ensureDemoDatabase(owned.path());auto db=connectDatabase(p);auto cancel=cancellation();
+        using namespace quesail;QTemporaryDir owned;auto p=profile_;p.database=ensureDemoDatabase(owned.path());auto db=connectDatabase(p);auto cancel=cancellation();
         QVERIFY(db->execute("CREATE TABLE actions_owned(id INTEGER PRIMARY KEY AUTOINCREMENT, label TEXT NOT NULL CHECK(length(label)>0), calc INTEGER GENERATED ALWAYS AS (id*2) STORED)",{},cancel).error.isEmpty());
         QVERIFY(db->execute("CREATE UNIQUE INDEX owned_label_idx ON actions_owned(label)",{},cancel).error.isEmpty());db->execute("INSERT INTO actions_owned(label) VALUES ('a'),('b')",{},cancel);
         TableTask task;task.node.kind="table";task.node.schema="main";task.node.object="actions_owned";task.action=TableAction::CopyData;task.targetName="copied\";value";
@@ -4738,7 +4776,7 @@ private slots:
         task.action=TableAction::DeleteRows;QVERIFY(runTableTask(p,task,cancel).applied);task.action=TableAction::Drop;QVERIFY(runTableTask(p,task,cancel).applied);QVERIFY(!db->tables().contains("renamed_owned"));
     }
     void tableCsvAndSqlExportsRoundTripAndImportFailureRollsBack() {
-        using namespace navidog;QTemporaryDir owned;auto p=profile_;p.database=ensureDemoDatabase(owned.path());auto db=connectDatabase(p);auto token=cancellation();
+        using namespace quesail;QTemporaryDir owned;auto p=profile_;p.database=ensureDemoDatabase(owned.path());auto db=connectDatabase(p);auto token=cancellation();
         db->execute("CREATE TABLE file_owned(id INTEGER PRIMARY KEY,label TEXT,empty TEXT,payload BLOB,calc INTEGER GENERATED ALWAYS AS(id*3) STORED)",{},token);
         auto text=QString("value,\"quoted\"\nnext; -- 中文");auto blob=QByteArray::fromHex("0001ff");db->executeBound("INSERT INTO file_owned(id,label,empty,payload) VALUES(?1,?2,?3,?4)",{1,text,QString(""),blob},{},token);db->executeBound("INSERT INTO file_owned(id,label,empty,payload) VALUES(?1,?2,?3,?4)",{2,QString("\\N"),QVariant{},QByteArray("",0)},{},token);
         TableTask task;task.node.kind="table";task.node.schema="main";task.node.object="file_owned";task.action=TableAction::ExportCsv;task.path=owned.filePath("data.csv");auto exported=runTableTask(p,task,token);QVERIFY2(exported.applied,qPrintable(exported.error));QCOMPARE(exported.rows,2);
@@ -4755,7 +4793,7 @@ private slots:
         task.action=TableAction::Dictionary;task.path=owned.filePath("dictionary.md");QVERIFY(runTableTask(p,task,token).applied);QFile dictionary(task.path);QVERIFY(dictionary.open(QIODevice::ReadOnly));QVERIFY(dictionary.readAll().contains("INTEGER"));
     }
     void tableGenerationModelsAndDistributionUseRealMetadata() {
-        using namespace navidog;QTemporaryDir owned;auto p=profile_;p.database=ensureDemoDatabase(owned.path());auto db=connectDatabase(p);auto token=cancellation();
+        using namespace quesail;QTemporaryDir owned;auto p=profile_;p.database=ensureDemoDatabase(owned.path());auto db=connectDatabase(p);auto token=cancellation();
         db->execute("CREATE TABLE parent_owned(id INTEGER PRIMARY KEY)",{},token);db->execute("INSERT INTO parent_owned VALUES(1)",{},token);db->execute("CREATE TABLE generated_owned(id INTEGER PRIMARY KEY AUTOINCREMENT,title TEXT UNIQUE NOT NULL,amount INTEGER NOT NULL,parent_id INTEGER REFERENCES parent_owned(id))",{},token);
         TableTask task;task.node.kind="table";task.node.schema="main";task.node.object="generated_owned";task.action=TableAction::GenerateData;task.maxRows=5;task.generationRules={{"title",QJsonObject{{"kind","series"},{"value","row_"}}},{"amount",QJsonObject{{"kind","sequence"},{"value","10"}}},{"parent_id",QJsonObject{{"kind","constant"},{"value","1"}}}};
         auto made=runTableTask(p,task,token);QVERIFY2(made.applied,qPrintable(made.error));QCOMPARE(made.rows,5);auto duplicate=runTableTask(p,task,token);QVERIFY(!duplicate.applied);QVERIFY(duplicate.rolledBack);QCOMPARE(db->execute("SELECT count(*) FROM generated_owned",{},token).rows[0][0].toInt(),5);
@@ -4764,7 +4802,7 @@ private slots:
         task.dimension="unknown' field";QVERIFY(!runTableTask(p,task,token).error.isEmpty());task.action=TableAction::GenerateData;task.generationRules["amount"]=QJsonObject{{"kind","sequence"},{"value","9223372036854775807"}};auto overflow=runTableTask(p,task,token);QVERIFY(!overflow.applied);QVERIFY(overflow.rolledBack);QCOMPARE(db->execute("SELECT count(*) FROM generated_owned",{},token).rows[0][0].toInt(),5);
     }
     void backgroundTasksSerializeResourcesAndCancelIndependently() {
-        using namespace navidog;
+        using namespace quesail;
         BackgroundTasks tasks;
         QTemporaryDir directory;
         const auto output = directory.filePath("reserved.csv");
@@ -4802,7 +4840,7 @@ private slots:
     }
 
     void sqlFileTaskBatchesAndRollsBackOrContinues() {
-        using namespace navidog;
+        using namespace quesail;
         QTemporaryDir directory;
         QVERIFY(directory.isValid());
         ConnectionProfile profile;
@@ -4839,7 +4877,7 @@ private slots:
     }
 
     void cancelledFileExportKeepsExistingFile() {
-        using namespace navidog;
+        using namespace quesail;
         QTemporaryDir directory;
         const auto path = directory.filePath("cached.csv");
         QFile file(path);
@@ -4864,7 +4902,7 @@ private slots:
     }
 
     void dataGenerationUsesCompositeKeysWeightedFieldsAndCapacity() {
-        using namespace navidog;
+        using namespace quesail;
         QTemporaryDir directory;
         QVERIFY(directory.isValid());
         ConnectionProfile profile;
@@ -4945,7 +4983,7 @@ private slots:
     }
 
     void generationStopsInvalidRulesAndRollsBackBatches() {
-        using namespace navidog;
+        using namespace quesail;
         QTemporaryDir directory;
         ConnectionProfile profile;
         profile.database = ensureDemoDatabase(directory.path());
@@ -4987,7 +5025,7 @@ private slots:
         QVERIFY(invalid.error.contains("正则"));
     }
     void tablePlansQuoteIdentifiersAndGuardMaintenanceOptions() {
-        using namespace navidog;ConnectionProfile p;p.driver=DatabaseKind::MySQL;TableTask task;task.node.kind="table";task.node.database="owned`db";task.node.object="table`name";task.action=TableAction::Rename;task.targetName="target`name";
+        using namespace quesail;ConnectionProfile p;p.driver=DatabaseKind::MySQL;TableTask task;task.node.kind="table";task.node.database="owned`db";task.node.object="table`name";task.action=TableAction::Rename;task.targetName="target`name";
         QCOMPARE(tableTaskSql(p,task),QString("RENAME TABLE `owned``db`.`table``name` TO `owned``db`.`target``name`"));
         task.action=TableAction::Check;task.option="EXTENDED; DROP TABLE other";QVERIFY_THROWS_EXCEPTION(std::runtime_error,tableTaskSql(p,task));task.option="QUICK";QVERIFY(tableTaskSql(p,task).endsWith(" QUICK"));
         p.driver=DatabaseKind::SQLServer;task.action=TableAction::CountRows;QVERIFY(tableTaskSql(p,task).startsWith("SELECT COUNT_BIG(*)"));
@@ -4995,7 +5033,7 @@ private slots:
         p.driver=DatabaseKind::Oracle;task.action=TableAction::DeleteRows;QVERIFY(tableTaskSql(p,task).startsWith("DELETE FROM"));
     }
     void namespacePlansQuoteNamesAndRespectCapabilities() {
-        using namespace navidog;ConnectionProfile p;NamespaceDraft d;d.name="new`db";p.driver=DatabaseKind::MySQL;d.charset="utf8mb4";d.collation="utf8mb4_unicode_ci";
+        using namespace quesail;ConnectionProfile p;NamespaceDraft d;d.name="new`db";p.driver=DatabaseKind::MySQL;d.charset="utf8mb4";d.collation="utf8mb4_unicode_ci";
         QCOMPARE(namespaceSql(p,d),QString("CREATE DATABASE `new``db` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;"));
         d.collation="utf8mb4; DROP DATABASE other";QVERIFY_THROWS_EXCEPTION(std::runtime_error,namespaceSql(p,d));d.collation.clear();d.charset.clear();
         p.driver=DatabaseKind::PostgreSQL;d.name="db\"; SELECT 1; --";d.owner="owner\"name";
@@ -5010,13 +5048,13 @@ private slots:
         QVERIFY(!nodeActions("database",false,DatabaseKind::PostgreSQL).contains(NodeAction::NewTable));QVERIFY(nodeActions("schema",false,DatabaseKind::PostgreSQL).contains(NodeAction::NewTable));
     }
     void oracleNamespacePreviewNeverContainsCredentials(){
-        using namespace navidog;ConnectionProfile p;p.driver=DatabaseKind::Oracle;NamespaceDraft d;d.kind=NamespaceKind::Schema;d.name="OWNED_USER";d.password="N9_"+QUuid::createUuid().toString(QUuid::Id128).left(16);d.defaultTablespace="DATA SPACE";d.temporaryTablespace="TEMP";d.quotaMiB=50;
+        using namespace quesail;ConnectionProfile p;p.driver=DatabaseKind::Oracle;NamespaceDraft d;d.kind=NamespaceKind::Schema;d.name="OWNED_USER";d.password="N9_"+QUuid::createUuid().toString(QUuid::Id128).left(16);d.defaultTablespace="DATA SPACE";d.temporaryTablespace="TEMP";d.quotaMiB=50;
         auto sql=namespaceSql(p,d);QVERIFY(!sql.contains(d.password));QVERIFY(sql.contains("IDENTIFIED BY \"<password>\""));QVERIFY(sql.contains("QUOTA 50M ON \"DATA SPACE\""));QVERIFY(sql.contains("GRANT CREATE SESSION TO \"OWNED_USER\""));QVERIFY(nodeActions("connection",false,p.driver).contains(NodeAction::NewSchema));
         d.accountLocked=true;d.grantSession=false;sql=namespaceSql(p,d);QVERIFY(sql.contains("ACCOUNT LOCK"));QVERIFY(!sql.contains("GRANT"));d.defaultTablespace.clear();QVERIFY_THROWS_EXCEPTION(std::runtime_error,namespaceSql(p,d));d.quotaMiB=0;d.password+='"';QVERIFY_THROWS_EXCEPTION(std::runtime_error,namespaceSql(p,d));
         d.password="N9_"+QUuid::createUuid().toString(QUuid::Id128).left(16);d.name="C##OWNED";QVERIFY_THROWS_EXCEPTION(std::runtime_error,namespaceSql(p,d));d.name=QString(11,QChar(0x4e2d));QVERIFY_THROWS_EXCEPTION(std::runtime_error,namespaceSql(p,d));
     }
     void sqliteCreationNeverOverwritesFilesAndRunsOffThread() {
-        using namespace navidog;QTemporaryDir dir;ConnectionProfile p;NamespaceDraft d;d.name="Owned";d.filePath=dir.filePath("new.sqlite");QueryService service;QSignalSpy done(&service,&QueryService::namespaceCompleted);
+        using namespace quesail;QTemporaryDir dir;ConnectionProfile p;NamespaceDraft d;d.name="Owned";d.filePath=dir.filePath("new.sqlite");QueryService service;QSignalSpy done(&service,&QueryService::namespaceCompleted);
         QVERIFY(service.createNamespace(p,d,"create-owned"));QTRY_COMPARE_WITH_TIMEOUT(done.count(),1,3000);auto result=qvariant_cast<NamespaceResult>(done.takeFirst()[1]);QVERIFY2(result.applied,qPrintable(result.error));QCOMPARE(service.sessionCount(),0);
         p.database=d.filePath;auto db=connectDatabase(p);QVERIFY(db->execute("CREATE TABLE marker(id INTEGER)",{},cancellation()).error.isEmpty());db.reset();
         QFile file(d.filePath);QVERIFY(file.open(QIODevice::ReadOnly));auto before=file.readAll();file.close();QVERIFY(before.startsWith("SQLite format 3"));
@@ -5025,7 +5063,7 @@ private slots:
         p.readOnly=true;result=createNamespace(p,d,cancellation());QVERIFY(!result.error.isEmpty());QVERIFY(!QFile::exists(d.filePath));
     }
     void crossDatabaseTriggerCapabilitiesAndTemplates() {
-        using namespace navidog;
+        using namespace quesail;
         for(auto k:{DatabaseKind::SQLite,DatabaseKind::PostgreSQL,DatabaseKind::PolarDbPostgres,DatabaseKind::PolarDbMySql,
                     DatabaseKind::Kingbase,DatabaseKind::UxDb,DatabaseKind::GaussDb,DatabaseKind::OpenGauss,
                     DatabaseKind::YugabyteDb,DatabaseKind::CockroachDb,DatabaseKind::Oracle,
@@ -5073,7 +5111,7 @@ private slots:
             QVERIFY(!supportsSourceDesign(k,"trigger"));
     }
     void triggerMetadataKeepsSqlServerAndOracleOwnershipAndState() {
-        using namespace navidog;
+        using namespace quesail;
         const auto rows=[](QVector<QVector<QVariant>> values){QueryResult r;r.rows=std::move(values);return r;};
         ConnectionProfile p;p.driver=DatabaseKind::SQLServer;
         CatalogNode n;n.kind="trigger";n.schema="trigger_owner";n.name=n.object="audit_owned";n.key="target_owned";
@@ -5099,7 +5137,7 @@ private slots:
         }
     }
     void sqliteTriggerSourceRoundtripAndRollback() {
-        using namespace navidog;
+        using namespace quesail;
         QTemporaryDir owned;auto p=profile_;p.database=ensureDemoDatabase(owned.path());
         auto db=connectDatabase(p);auto token=cancellation();
         const auto run=[&](const QString& text){auto r=db->executeDefinition(text,{},token);if(!r.error.isEmpty())throw std::runtime_error(r.error.toStdString());return r;};
@@ -5125,7 +5163,7 @@ private slots:
         }catch(const std::exception& e){QFAIL(e.what());}
     }
     void mysqlAndMariaDbTriggersHaveSourceMenusAndKeepOrdering() {
-        using namespace navidog;
+        using namespace quesail;
         for (auto kind : {DatabaseKind::MySQL, DatabaseKind::MariaDB}) {
             ConnectionProfile profile; profile.driver=kind; profile.database="owned.db";
             CatalogNode trigger; trigger.kind="trigger"; trigger.database=profile.database;
@@ -5172,36 +5210,36 @@ private slots:
         QVERIFY(nodeActions("trigger",true,DatabaseKind::SQLite).contains(NodeAction::EditSource));
     }
     void contextActionsRespectNodeMeaning() {
-        using A=navidog::NodeAction;
+        using A=quesail::NodeAction;
         for(const auto& kind:{"table","view","column","index","parameter","variable","function","procedure","database","schema","tables"}) {
-            auto actions=navidog::nodeActions(kind); QVERIFY(!actions.contains(A::NewConnection));QVERIFY(!actions.contains(A::DeleteConnection));QVERIFY(!actions.contains(A::RenameConnection));
+            auto actions=quesail::nodeActions(kind); QVERIFY(!actions.contains(A::NewConnection));QVERIFY(!actions.contains(A::DeleteConnection));QVERIFY(!actions.contains(A::RenameConnection));
         }
-        QVERIFY(navidog::nodeActions("connection").contains(A::NewConnection));QVERIFY(navidog::nodeActions("group").contains(A::NewConnection));
-        QVERIFY(navidog::nodeActions("database",false).contains(A::OpenDatabase));QVERIFY(navidog::nodeActions("database",true).contains(A::CloseDatabase));
+        QVERIFY(quesail::nodeActions("connection").contains(A::NewConnection));QVERIFY(quesail::nodeActions("group").contains(A::NewConnection));
+        QVERIFY(quesail::nodeActions("database",false).contains(A::OpenDatabase));QVERIFY(quesail::nodeActions("database",true).contains(A::CloseDatabase));
     }
     void typedProfilesMigrateAndDoNotStoreDockerPasswords() {
-        auto p=profile_;p.driver=navidog::DatabaseKind::MySQL;p.version=navidog::DatabaseVersion::MySQL8_4;p.detectedVersion=p.version;p.serverVersion="8.4.9";
-        p.credentialSource=navidog::CredentialSource::LocalDocker;p.credentialContainer="owned-test-container";p.credentialVariable="MYSQL_ROOT_PASSWORD";p.password="never-save-this";
-        navidog::ProfileStore store(dir_.filePath("typed.json"));store.save({p});auto loaded=store.load()[0];
+        auto p=profile_;p.driver=quesail::DatabaseKind::MySQL;p.version=quesail::DatabaseVersion::MySQL8_4;p.detectedVersion=p.version;p.serverVersion="8.4.9";
+        p.credentialSource=quesail::CredentialSource::LocalDocker;p.credentialContainer="owned-test-container";p.credentialVariable="MYSQL_ROOT_PASSWORD";p.password="never-save-this";
+        quesail::ProfileStore store(dir_.filePath("typed.json"));store.save({p});auto loaded=store.load()[0];
         QCOMPARE(loaded.driver,p.driver);QCOMPARE(loaded.version,p.version);QCOMPARE(loaded.serverVersion,p.serverVersion);QCOMPARE(loaded.credentialSource,p.credentialSource);QVERIFY(loaded.password.isEmpty());
         QFile file(dir_.filePath("typed.json"));QVERIFY(file.open(QIODevice::ReadOnly));QVERIFY(!file.readAll().contains(p.password.toUtf8()));
     }
     void tableDesignerSQLiteRoundtripStaleDetectionAndRollback() {
-        auto cancel=navidog::cancellation();navidog::TableDefinition empty,after;after.node.kind="table";after.node.schema="main";after.node.object=after.node.name="design.owned";
-        navidog::TableColumn id;id.name="id";id.type="INTEGER";id.nullable=false;id.primaryKey=1;
-        navidog::TableColumn note;note.name="note";note.type="TEXT";note.defaultExpression="'hello'";after.columns={id,note};
-        auto created=navidog::applyTableChanges(profile_,empty,after,cancel);QVERIFY2(created.error.isEmpty(),qPrintable(created.error));QVERIFY(created.definition.exists);QCOMPARE(created.definition.columns.size(),2);
-        auto baseline=created.definition;auto changed=baseline;changed.columns[1].name="renamed note";navidog::TableColumn extra;extra.name="added";extra.type="INTEGER";changed.columns<<extra;
-        auto saved=navidog::applyTableChanges(profile_,baseline,changed,cancel);QVERIFY2(saved.error.isEmpty(),qPrintable(saved.error));QCOMPARE(saved.appliedStatements,2);QCOMPARE(saved.definition.columns[1].name,QString("renamed note"));
-        auto stale=navidog::applyTableChanges(profile_,baseline,changed,cancel);QVERIFY(stale.error.contains("已被其他操作修改"));
+        auto cancel=quesail::cancellation();quesail::TableDefinition empty,after;after.node.kind="table";after.node.schema="main";after.node.object=after.node.name="design.owned";
+        quesail::TableColumn id;id.name="id";id.type="INTEGER";id.nullable=false;id.primaryKey=1;
+        quesail::TableColumn note;note.name="note";note.type="TEXT";note.defaultExpression="'hello'";after.columns={id,note};
+        auto created=quesail::applyTableChanges(profile_,empty,after,cancel);QVERIFY2(created.error.isEmpty(),qPrintable(created.error));QVERIFY(created.definition.exists);QCOMPARE(created.definition.columns.size(),2);
+        auto baseline=created.definition;auto changed=baseline;changed.columns[1].name="renamed note";quesail::TableColumn extra;extra.name="added";extra.type="INTEGER";changed.columns<<extra;
+        auto saved=quesail::applyTableChanges(profile_,baseline,changed,cancel);QVERIFY2(saved.error.isEmpty(),qPrintable(saved.error));QCOMPARE(saved.appliedStatements,2);QCOMPARE(saved.definition.columns[1].name,QString("renamed note"));
+        auto stale=quesail::applyTableChanges(profile_,baseline,changed,cancel);QVERIFY(stale.error.contains("已被其他操作修改"));
         baseline=saved.definition;changed=baseline;changed.columns.removeAt(1);extra.name="bad";extra.type="INTEGER";extra.defaultExpression="not_a_valid_default()";changed.columns<<extra;
-        auto rolled=navidog::applyTableChanges(profile_,baseline,changed,cancel);QVERIFY(!rolled.error.isEmpty());QVERIFY(rolled.rolledBack);QVERIFY(!rolled.partial);
-        auto db=navidog::connectDatabase(profile_);auto actual=navidog::readTableDefinition(*db,profile_,baseline.node,cancel);QCOMPARE(actual.columns,baseline.columns);
-        changed=baseline;changed.columns[1].type="INTEGER";QVERIFY(navidog::tableChangeSql(profile_,baseline,changed).join(' ' ).contains("INSERT INTO"));
-        auto readonly=profile_;readonly.readOnly=true;auto denied=navidog::applyTableChanges(readonly,empty,after,cancel);QVERIFY(denied.error.contains("只读"));
+        auto rolled=quesail::applyTableChanges(profile_,baseline,changed,cancel);QVERIFY(!rolled.error.isEmpty());QVERIFY(rolled.rolledBack);QVERIFY(!rolled.partial);
+        auto db=quesail::connectDatabase(profile_);auto actual=quesail::readTableDefinition(*db,profile_,baseline.node,cancel);QCOMPARE(actual.columns,baseline.columns);
+        changed=baseline;changed.columns[1].type="INTEGER";QVERIFY(quesail::tableChangeSql(profile_,baseline,changed).join(' ' ).contains("INSERT INTO"));
+        auto readonly=profile_;readonly.readOnly=true;auto denied=quesail::applyTableChanges(readonly,empty,after,cancel);QVERIFY(denied.error.contains("只读"));
     }
     void sqliteDesignerRebuildKeepsDataConstraintsTriggersViewsAndSequence() {
-        using namespace navidog;QTemporaryDir owned;auto p=profile_;p.database=ensureDemoDatabase(owned.path());auto db=connectDatabase(p);auto token=cancellation();
+        using namespace quesail;QTemporaryDir owned;auto p=profile_;p.database=ensureDemoDatabase(owned.path());auto db=connectDatabase(p);auto token=cancellation();
         auto run=[&](const QString& text){auto r=db->executeDefinition(text,{},token);if(!r.error.isEmpty())throw std::runtime_error(r.error.toStdString());};
         run("CREATE TABLE parent_design(id INTEGER PRIMARY KEY)");run("INSERT INTO parent_design VALUES(1)");
         run("CREATE TABLE detail_design(id INTEGER PRIMARY KEY AUTOINCREMENT,parent_id INTEGER REFERENCES parent_design(id),code TEXT COLLATE NOCASE UNIQUE,qty INTEGER NOT NULL DEFAULT 1 CHECK(qty>=0),calc INTEGER GENERATED ALWAYS AS(qty*2) STORED)");
@@ -5217,26 +5255,26 @@ private slots:
         after=before;after.columns[3].defaultExpression="9";run("CREATE INDEX concurrent_design ON detail_design(code)");result=applyTableChanges(p,before,after,token);QVERIFY(result.error.contains("已被其他操作修改"));QVERIFY(result.rolledBack);
     }
     void sqliteTableObjectsCanBeCreatedEditedDroppedAndRolledBack() {
-        using namespace navidog;QTemporaryDir owned;auto p=profile_;p.database=ensureDemoDatabase(owned.path());auto db=connectDatabase(p);auto token=cancellation();TableDefinition empty,after;after.node.kind="table";after.node.schema="main";after.node.object="objects_design";TableColumn c;c.name="id";c.type="INTEGER";c.primaryKey=1;after.columns<<c;c.name="value";c.type="TEXT";c.primaryKey=0;after.columns<<c;
+        using namespace quesail;QTemporaryDir owned;auto p=profile_;p.database=ensureDemoDatabase(owned.path());auto db=connectDatabase(p);auto token=cancellation();TableDefinition empty,after;after.node.kind="table";after.node.schema="main";after.node.object="objects_design";TableColumn c;c.name="id";c.type="INTEGER";c.primaryKey=1;after.columns<<c;c.name="value";c.type="TEXT";c.primaryKey=0;after.columns<<c;
         TableObject idx;idx.name="object_idx_design";idx.expression="\"value\"";idx.unique=true;after.objects<<idx;auto r=applyTableChanges(p,empty,after,token);QVERIFY2(r.error.isEmpty(),qPrintable(r.error));QCOMPARE(r.definition.objects.size(),1);auto before=r.definition;after=before;after.objects[0].name="renamed_idx_design";after.objects[0].unique=false;r=applyTableChanges(p,before,after,token);QVERIFY2(r.error.isEmpty(),qPrintable(r.error));QCOMPARE(r.definition.objects[0].name,QString("renamed_idx_design"));
         before=r.definition;after=before;after.objects[0].expression="missing_column";r=applyTableChanges(p,before,after,token);QVERIFY(!r.error.isEmpty());QVERIFY(r.rolledBack);QVERIFY(sameTableStructure(before,readTableDefinition(*db,p,before.node,token)));
         after=before;after.objects.clear();r=applyTableChanges(p,before,after,token);QVERIFY2(r.error.isEmpty(),qPrintable(r.error));QVERIFY(r.definition.objects.isEmpty());
     }
     void tableDesignerDialectPlansAndValidation() {
-        using K=navidog::DatabaseKind;
+        using K=quesail::DatabaseKind;
         for(auto kind:{K::SQLite,K::MySQL,K::PostgreSQL,K::Oracle,K::OceanBase,K::SQLServer,
                        K::Kingbase,K::GaussDb,K::UxDb,K::Db2,K::OceanBaseOracle,K::Firebird}) {
-            auto p=profile_;p.driver=kind;navidog::TableDefinition empty,after;after.node.object="odd.table";after.node.schema="owned";after.node.database="db";navidog::TableColumn c;c.name="a]b";c.type=kind==K::Oracle?"NUMBER":"INTEGER";after.columns={c};
-            auto sql=navidog::tableChangeSql(p,empty,after);QCOMPARE(sql.size(),1);QVERIFY(sql[0].startsWith("CREATE TABLE "));QVERIFY(sql[0].contains(navidog::quoteIdentifier("odd.table",kind)));
-            c.defaultExpression="0); DROP TABLE orders; --";after.columns={c};QVERIFY_THROWS_EXCEPTION(std::runtime_error,navidog::tableChangeSql(p,empty,after));
-            c.defaultExpression.clear();c.type="INTEGER); DROP TABLE orders";after.columns={c};QVERIFY_THROWS_EXCEPTION(std::runtime_error,navidog::tableChangeSql(p,empty,after));
+            auto p=profile_;p.driver=kind;quesail::TableDefinition empty,after;after.node.object="odd.table";after.node.schema="owned";after.node.database="db";quesail::TableColumn c;c.name="a]b";c.type=kind==K::Oracle?"NUMBER":"INTEGER";after.columns={c};
+            auto sql=quesail::tableChangeSql(p,empty,after);QCOMPARE(sql.size(),1);QVERIFY(sql[0].startsWith("CREATE TABLE "));QVERIFY(sql[0].contains(quesail::quoteIdentifier("odd.table",kind)));
+            c.defaultExpression="0); DROP TABLE orders; --";after.columns={c};QVERIFY_THROWS_EXCEPTION(std::runtime_error,quesail::tableChangeSql(p,empty,after));
+            c.defaultExpression.clear();c.type="INTEGER); DROP TABLE orders";after.columns={c};QVERIFY_THROWS_EXCEPTION(std::runtime_error,quesail::tableChangeSql(p,empty,after));
         }
         for(auto kind:{K::MySQL,K::OceanBase,K::PostgreSQL,K::Oracle,K::SQLServer}) {
-            auto p=profile_;p.driver=kind;navidog::TableDefinition before;before.exists=true;before.node.object="owned";navidog::TableColumn c;c.name=c.originalName="n";c.type="INTEGER";before.columns={c};auto after=before;after.columns[0].type="BIGINT";auto sql=navidog::tableChangeSql(p,before,after);QVERIFY(!sql.isEmpty());QVERIFY(sql.join(' ').contains("BIGINT"));
+            auto p=profile_;p.driver=kind;quesail::TableDefinition before;before.exists=true;before.node.object="owned";quesail::TableColumn c;c.name=c.originalName="n";c.type="INTEGER";before.columns={c};auto after=before;after.columns[0].type="BIGINT";auto sql=quesail::tableChangeSql(p,before,after);QVERIFY(!sql.isEmpty());QVERIFY(sql.join(' ').contains("BIGINT"));
         }
     }
     void vendorTableDesignerPlansAndMenus() {
-        using namespace navidog;
+        using namespace quesail;
         using K = DatabaseKind;
         using O = TableObjectKind;
         using A = NodeAction;
@@ -5294,27 +5332,27 @@ private slots:
         }
     }
     void tableDesignerServerRoundTrip_data() {
-        using K = navidog::DatabaseKind;
+        using K = quesail::DatabaseKind;
         QTest::addColumn<int>("driver");
         QTest::addColumn<QByteArray>("portVariable");
-        QTest::newRow("mysql") << int(K::MySQL) << QByteArray("NAVIDOG_TABLE_TEST_MYSQL_PORT");
-        QTest::newRow("mariadb") << int(K::MariaDB) << QByteArray("NAVIDOG_TABLE_TEST_MARIA_PORT");
-        QTest::newRow("postgres") << int(K::PostgreSQL) << QByteArray("NAVIDOG_TABLE_TEST_PG_PORT");
-        QTest::newRow("opengauss") << int(K::OpenGauss) << QByteArray("NAVIDOG_TABLE_TEST_GAUSS_PORT");
-        QTest::newRow("oracle") << int(K::Oracle) << QByteArray("NAVIDOG_TABLE_TEST_ORACLE_PORT");
-        QTest::newRow("sqlserver") << int(K::SQLServer) << QByteArray("NAVIDOG_TABLE_TEST_SQLSERVER_PORT");
-        QTest::newRow("firebird") << int(K::Firebird) << QByteArray("NAVIDOG_TABLE_TEST_FIREBIRD_PORT");
-        QTest::newRow("db2") << int(K::Db2) << QByteArray("NAVIDOG_TABLE_TEST_DB2_PORT");
-        QTest::newRow("kingbase") << int(K::Kingbase) << QByteArray("NAVIDOG_TABLE_TEST_KINGBASE_PORT");
-        QTest::newRow("gaussdb") << int(K::GaussDb) << QByteArray("NAVIDOG_TABLE_TEST_GAUSSDB_PORT");
-        QTest::newRow("uxdb") << int(K::UxDb) << QByteArray("NAVIDOG_TABLE_TEST_UXDB_PORT");
-        QTest::newRow("oceanbase-oracle") << int(K::OceanBaseOracle) << QByteArray("NAVIDOG_TABLE_TEST_OBO_PORT");
-        QTest::newRow("cockroach") << int(K::CockroachDb) << QByteArray("NAVIDOG_TABLE_TEST_CRDB_PORT");
-        QTest::newRow("yugabyte") << int(K::YugabyteDb) << QByteArray("NAVIDOG_TABLE_TEST_YB_PORT");
+        QTest::newRow("mysql") << int(K::MySQL) << QByteArray("QUESAIL_TABLE_TEST_MYSQL_PORT");
+        QTest::newRow("mariadb") << int(K::MariaDB) << QByteArray("QUESAIL_TABLE_TEST_MARIA_PORT");
+        QTest::newRow("postgres") << int(K::PostgreSQL) << QByteArray("QUESAIL_TABLE_TEST_PG_PORT");
+        QTest::newRow("opengauss") << int(K::OpenGauss) << QByteArray("QUESAIL_TABLE_TEST_GAUSS_PORT");
+        QTest::newRow("oracle") << int(K::Oracle) << QByteArray("QUESAIL_TABLE_TEST_ORACLE_PORT");
+        QTest::newRow("sqlserver") << int(K::SQLServer) << QByteArray("QUESAIL_TABLE_TEST_SQLSERVER_PORT");
+        QTest::newRow("firebird") << int(K::Firebird) << QByteArray("QUESAIL_TABLE_TEST_FIREBIRD_PORT");
+        QTest::newRow("db2") << int(K::Db2) << QByteArray("QUESAIL_TABLE_TEST_DB2_PORT");
+        QTest::newRow("kingbase") << int(K::Kingbase) << QByteArray("QUESAIL_TABLE_TEST_KINGBASE_PORT");
+        QTest::newRow("gaussdb") << int(K::GaussDb) << QByteArray("QUESAIL_TABLE_TEST_GAUSSDB_PORT");
+        QTest::newRow("uxdb") << int(K::UxDb) << QByteArray("QUESAIL_TABLE_TEST_UXDB_PORT");
+        QTest::newRow("oceanbase-oracle") << int(K::OceanBaseOracle) << QByteArray("QUESAIL_TABLE_TEST_OBO_PORT");
+        QTest::newRow("cockroach") << int(K::CockroachDb) << QByteArray("QUESAIL_TABLE_TEST_CRDB_PORT");
+        QTest::newRow("yugabyte") << int(K::YugabyteDb) << QByteArray("QUESAIL_TABLE_TEST_YB_PORT");
     }
 
     void tableDesignerServerRoundTrip() {
-        using namespace navidog;
+        using namespace quesail;
         QFETCH(int, driver);
         QFETCH(QByteArray, portVariable);
         ConnectionProfile profile;
@@ -5322,18 +5360,18 @@ private slots:
         profile.host = "127.0.0.1";
         profile.port = qEnvironmentVariableIntValue(portVariable.constData());
         if (profile.port <= 0)
-            QSKIP("Set a NAVIDOG_TABLE_TEST_*_PORT for a disposable loopback database");
+            QSKIP("Set a QUESAIL_TABLE_TEST_*_PORT for a disposable loopback database");
         QVERIFY(availableDrivers().contains(profile.driver));
-        profile.user = qEnvironmentVariable("NAVIDOG_TABLE_TEST_USER");
-        profile.password = qEnvironmentVariable("NAVIDOG_TABLE_TEST_PASSWORD");
+        profile.user = qEnvironmentVariable("QUESAIL_TABLE_TEST_USER");
+        profile.password = qEnvironmentVariable("QUESAIL_TABLE_TEST_PASSWORD");
         QVERIFY(!profile.user.isEmpty() && (isDistributedPostgres(profile.driver) || !profile.password.isEmpty()));
-        profile.database = qEnvironmentVariable("NAVIDOG_TABLE_TEST_DATABASE");
+        profile.database = qEnvironmentVariable("QUESAIL_TABLE_TEST_DATABASE");
         profile.secretsLoaded = true;
-        profile.jdbcDriverJar = qEnvironmentVariable("NAVIDOG_TABLE_TEST_JAR");
-        profile.oracle.clientDirectory = qEnvironmentVariable("NAVIDOG_ORACLE_CLIENT_DIR");
+        profile.jdbcDriverJar = qEnvironmentVariable("QUESAIL_TABLE_TEST_JAR");
+        profile.oracle.clientDirectory = qEnvironmentVariable("QUESAIL_ORACLE_CLIENT_DIR");
         profile.tls = profile.driver == DatabaseKind::MySQL;
         profile.ssl.verification = SslVerification::Encryption;
-        const auto schema = qEnvironmentVariable("NAVIDOG_TABLE_TEST_SCHEMA");
+        const auto schema = qEnvironmentVariable("QUESAIL_TABLE_TEST_SCHEMA");
         QVERIFY(!profile.database.isEmpty() || !schema.isEmpty());
         const auto cancel = cancellation();
         try {
@@ -5567,17 +5605,17 @@ private slots:
     }
 
     void uxDbTableDesignerReadsNativeCatalog() {
-        using namespace navidog;
+        using namespace quesail;
         ConnectionProfile profile;
         profile.driver=DatabaseKind::UxDb;
         profile.host="127.0.0.1";
         profile.tls=false;
-        profile.port=qEnvironmentVariableIntValue("NAVIDOG_TABLE_TEST_UXDB_CATALOG_PORT");
+        profile.port=qEnvironmentVariableIntValue("QUESAIL_TABLE_TEST_UXDB_CATALOG_PORT");
         if (profile.port<=0) QSKIP("Set the optional UXDB catalog test endpoint");
-        profile.user=qEnvironmentVariable("NAVIDOG_TABLE_TEST_USER");
-        profile.password=qEnvironmentVariable("NAVIDOG_TABLE_TEST_PASSWORD");
-        profile.database=qEnvironmentVariable("NAVIDOG_TABLE_TEST_DATABASE");
-        profile.jdbcDriverJar=qEnvironmentVariable("NAVIDOG_TABLE_TEST_JAR");
+        profile.user=qEnvironmentVariable("QUESAIL_TABLE_TEST_USER");
+        profile.password=qEnvironmentVariable("QUESAIL_TABLE_TEST_PASSWORD");
+        profile.database=qEnvironmentVariable("QUESAIL_TABLE_TEST_DATABASE");
+        profile.jdbcDriverJar=qEnvironmentVariable("QUESAIL_TABLE_TEST_JAR");
         profile.secretsLoaded=true;
         try {
             auto db=connectDatabase(profile);
@@ -5598,7 +5636,7 @@ private slots:
     }
 
     void objectPlansUseNativeConstraintAndTriggerForms() {
-        using namespace navidog;for(auto kind:{DatabaseKind::Oracle,DatabaseKind::SQLServer,DatabaseKind::PostgreSQL,DatabaseKind::MySQL}){
+        using namespace quesail;for(auto kind:{DatabaseKind::Oracle,DatabaseKind::SQLServer,DatabaseKind::PostgreSQL,DatabaseKind::MySQL}){
             ConnectionProfile p;p.driver=kind;TableDefinition before;before.exists=before.detailsLoaded=true;before.node.object="owned_table";before.node.schema="owned_schema";before.node.database="owned_db";TableColumn c;c.originalName=c.name="id";c.type=kind==DatabaseKind::Oracle?"NUMBER":"INT";before.columns<<c;auto after=before;
             TableObject fk;fk.kind=TableObjectKind::ForeignKey;fk.name="fk'owned";fk.columns={"id"};fk.referenceSchema=kind==DatabaseKind::MySQL?"owned_db":"owned_schema";fk.referenceTable="parent";fk.referenceColumns={"id"};fk.onDelete="CASCADE";after.objects<<fk;
             TableObject check;check.kind=TableObjectKind::Check;check.name="check_owned";check.expression="id>0";after.objects<<check;auto plan=tableChangeSql(p,before,after).join(' ');QVERIFY(plan.contains("FOREIGN KEY"));QVERIFY(plan.contains("ON DELETE CASCADE"));QVERIFY(plan.contains("CHECK (id>0)"));if(kind==DatabaseKind::Oracle)QVERIFY(!plan.contains("ON UPDATE"));
@@ -5608,27 +5646,27 @@ private slots:
         ConnectionProfile p;p.driver=DatabaseKind::SQLServer;TableDefinition before;before.exists=true;before.node.object="t";before.node.schema="dbo";TableColumn c;c.originalName=c.name="old";c.type="INT";c.defaultExpression="(1)";c.defaultConstraint="DF_owned";before.columns={c};auto after=before;after.columns[0].name="new";after.columns[0].defaultExpression="2";auto sql=tableChangeSql(p,before,after).join(' ');QVERIFY(sql.contains("sp_rename"));QVERIFY(sql.contains("DROP CONSTRAINT [DF_owned]"));QVERIFY(sql.contains("ADD DEFAULT 2 FOR [new]"));
     }
     void mysqlTableMetadataKeepsNumericAndExpressionDefaults() {
-        class MetadataDb final:public navidog::Database {
+        class MetadataDb final:public quesail::Database {
         public:
-            navidog::QueryResult result;
-            navidog::QueryResult execute(const QString& query,navidog::QueryLimits,const navidog::Cancellation&)override{return query.startsWith("SELECT column_name,column_type")?result:navidog::QueryResult{};}
+            quesail::QueryResult result;
+            quesail::QueryResult execute(const QString& query,quesail::QueryLimits,const quesail::Cancellation&)override{return query.startsWith("SELECT column_name,column_type")?result:quesail::QueryResult{};}
             QStringList tables()override{return {};}
             QString serverVersion()override{return "8.4";}
         } db;
         db.result.rows={{"amount","int","YES","42","","","", ""},{"uuid","varchar(36)","YES","uuid()","","DEFAULT_GENERATED","utf8mb4_bin",""},{"label","varchar(255)","YES","quote'\\text","","","utf8mb4_bin",""}};
-        auto p=profile_;p.driver=navidog::DatabaseKind::MySQL;navidog::CatalogNode n;n.kind="table";n.database="owned";n.object="t";
-        auto before=navidog::readTableDefinition(db,p,n,navidog::cancellation());QCOMPARE(before.columns[0].defaultExpression,QString("42"));QCOMPARE(before.columns[1].defaultExpression,QString("(uuid())"));QVERIFY(before.columns[2].defaultExpression.startsWith("0x"));
-        auto after=before;after.columns[0].type="BIGINT";auto sql=navidog::tableChangeSql(p,before,after).join('\n');QVERIFY(sql.contains("DEFAULT 42"));QVERIFY(!sql.contains("0x3432"));
-        after=before;after.columns[1].type="VARCHAR(100)";sql=navidog::tableChangeSql(p,before,after).join('\n');QVERIFY(sql.contains("DEFAULT (uuid())"));QVERIFY(sql.contains("COLLATE `utf8mb4_bin`"));
+        auto p=profile_;p.driver=quesail::DatabaseKind::MySQL;quesail::CatalogNode n;n.kind="table";n.database="owned";n.object="t";
+        auto before=quesail::readTableDefinition(db,p,n,quesail::cancellation());QCOMPARE(before.columns[0].defaultExpression,QString("42"));QCOMPARE(before.columns[1].defaultExpression,QString("(uuid())"));QVERIFY(before.columns[2].defaultExpression.startsWith("0x"));
+        auto after=before;after.columns[0].type="BIGINT";auto sql=quesail::tableChangeSql(p,before,after).join('\n');QVERIFY(sql.contains("DEFAULT 42"));QVERIFY(!sql.contains("0x3432"));
+        after=before;after.columns[1].type="VARCHAR(100)";sql=quesail::tableChangeSql(p,before,after).join('\n');QVERIFY(sql.contains("DEFAULT (uuid())"));QVERIFY(sql.contains("COLLATE `utf8mb4_bin`"));
     }
     void readonlyConnection() {
-        auto p = profile_; p.readOnly = true; auto db = navidog::connectDatabase(p);
-        auto result = db->execute("DELETE FROM orders WHERE id = 1", {}, navidog::cancellation());
+        auto p = profile_; p.readOnly = true; auto db = quesail::connectDatabase(p);
+        auto result = db->execute("DELETE FROM orders WHERE id = 1", {}, quesail::cancellation());
         QVERIFY(!result.error.isEmpty());
     }
     void statementBoundary_data() {
         QTest::addColumn<QString>("sql"); QTest::addColumn<int>("dialect"); QTest::addColumn<bool>("valid");
-        using D = navidog::sql::Dialect;
+        using D = quesail::sql::Dialect;
         QTest::newRow("quoted semicolon") << "SELECT ';' AS x; -- trailing" << int(D::SQLite) << true;
         QTest::newRow("script") << "SELECT 1; DELETE FROM orders" << int(D::SQLite) << false;
         QTest::newRow("unclosed") << "SELECT 'hello" << int(D::SQLite) << false;
@@ -5645,10 +5683,10 @@ private slots:
     }
     void statementBoundary() {
         QFETCH(QString, sql); QFETCH(int, dialect); QFETCH(bool, valid);
-        std::string error; auto bytes = sql.toUtf8(); QCOMPARE(navidog::sql::isSingleStatement(bytes.toStdString(), static_cast<navidog::sql::Dialect>(dialect), error), valid);
+        std::string error; auto bytes = sql.toUtf8(); QCOMPARE(quesail::sql::isSingleStatement(bytes.toStdString(), static_cast<quesail::sql::Dialect>(dialect), error), valid);
     }
     void formatterPreservesTokensAndComments() {
-        using namespace navidog::sql;
+        using namespace quesail::sql;
         const std::string original = "select E'a\\'b' as x, '-- do not alter' from t /*+ hint */ where x != 2 -- comment\n order by x";
         auto output = format(original, Dialect::PostgreSQL);
         auto a = lex(original, Dialect::PostgreSQL), b = lex(output, Dialect::PostgreSQL);
@@ -5657,7 +5695,7 @@ private slots:
         QCOMPARE(format(output, Dialect::PostgreSQL), output);
     }
     void streamedQueryShowsRowsBeforeCompletionAndCanBeCancelledIndependently() {
-        using namespace navidog;
+        using namespace quesail;
         QueryService service;
         QSignalSpy previews(&service, &QueryService::previewReady);
         QSignalSpy completed(&service, &QueryService::completed);
@@ -5693,7 +5731,7 @@ private slots:
         QVERIFY(outcome.result.rows.isEmpty());
     }
     void sqliteDataPageCombinesConditionsAndPaginatesMultipleSortFields() {
-        using namespace navidog;
+        using namespace quesail;
         QTemporaryDir directory;
         ConnectionProfile profile;
         profile.database = ensureDemoDatabase(directory.path());
@@ -5752,7 +5790,7 @@ private slots:
     }
 
     void cachedDataReaderPaginatesStableDescendingOrderAndReloadsStructure() {
-        using namespace navidog;
+        using namespace quesail;
         QTemporaryDir owned;
         auto profile = profile_;
         profile.database = ensureDemoDatabase(owned.path());
@@ -5813,21 +5851,21 @@ private slots:
         }
     }
     void serviceKeepsSessionAndGuiResponsive() {
-        navidog::QueryService service; QSignalSpy spy(&service, &navidog::QueryService::completed);
+        quesail::QueryService service; QSignalSpy spy(&service, &quesail::QueryService::completed);
         QVERIFY(service.run(profile_, "CREATE TEMP TABLE transient_test(n)"));
-        QTRY_COMPARE_WITH_TIMEOUT(spy.count(), 1, 3000); QVERIFY(qvariant_cast<navidog::QueryOutcome>(spy.takeFirst()[0]).result.error.isEmpty());
+        QTRY_COMPARE_WITH_TIMEOUT(spy.count(), 1, 3000); QVERIFY(qvariant_cast<quesail::QueryOutcome>(spy.takeFirst()[0]).result.error.isEmpty());
         QVERIFY(service.run(profile_, "INSERT INTO transient_test VALUES(7)"));
         QTRY_COMPARE_WITH_TIMEOUT(spy.count(), 1, 3000); spy.clear();
         QVERIFY(service.run(profile_, "SELECT n FROM transient_test"));
-        QTRY_COMPARE_WITH_TIMEOUT(spy.count(), 1, 3000); QCOMPARE(qvariant_cast<navidog::QueryOutcome>(spy.takeFirst()[0]).result.rows[0][0].toInt(), 7);
+        QTRY_COMPARE_WITH_TIMEOUT(spy.count(), 1, 3000); QCOMPARE(qvariant_cast<quesail::QueryOutcome>(spy.takeFirst()[0]).result.rows[0][0].toInt(), 7);
         int ticks = 0; QTimer heartbeat; heartbeat.setInterval(1); connect(&heartbeat, &QTimer::timeout, [&] { ++ticks; }); heartbeat.start();
         QVERIFY(service.run(profile_, "WITH RECURSIVE x(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM x WHERE n<1000000000) SELECT sum(n) FROM x"));
         QVERIFY(!service.run(profile_, "SELECT 2"));
-        QTimer::singleShot(30, &service, &navidog::QueryService::cancel);
+        QTimer::singleShot(30, &service, &quesail::QueryService::cancel);
         QTRY_COMPARE_WITH_TIMEOUT(spy.count(), 1, 3000);
-        auto outcome = qvariant_cast<navidog::QueryOutcome>(spy.takeFirst()[0]); QVERIFY(outcome.result.cancelled); QVERIFY(ticks > 0); QVERIFY(!service.busy());
+        auto outcome = qvariant_cast<quesail::QueryOutcome>(spy.takeFirst()[0]); QVERIFY(outcome.result.cancelled); QVERIFY(ticks > 0); QVERIFY(!service.busy());
         QVERIFY(service.run(profile_, "SELECT 9")); QTRY_COMPARE_WITH_TIMEOUT(spy.count(), 1, 3000);
-        QCOMPARE(qvariant_cast<navidog::QueryOutcome>(spy.takeFirst()[0]).result.rows[0][0].toInt(), 9);
+        QCOMPARE(qvariant_cast<quesail::QueryOutcome>(spy.takeFirst()[0]).result.rows[0][0].toInt(), 9);
     }
 };
 QTEST_GUILESS_MAIN(CoreTest)

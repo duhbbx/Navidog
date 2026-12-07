@@ -1,23 +1,23 @@
-#include "navidog/database_sql.hpp"
-#include "navidog/redis_commands.hpp"
-#include "navidog/document_commands.hpp"
+#include "quesail/database_sql.hpp"
+#include "quesail/redis_commands.hpp"
+#include "quesail/document_commands.hpp"
 #include <QRegularExpression>
 #include "editor_completion.hpp"
 #include <QRunnable>
 #include <QSemaphore>
-#include "navidog/sql/compiler/worker_stack.hpp"
+#include "quesail/sql/compiler/worker_stack.hpp"
 #include <QThreadPool>
 #include <chrono>
 #include <algorithm>
 #include <unordered_map>
 namespace {
-namespace sc = navidog::sql::compiler;
+namespace sc = quesail::sql::compiler;
 QSemaphore completionSlots(4);
 QThreadPool &pool() {
   static QThreadPool p;
   static bool init = [] {
     p.setMaxThreadCount(2);
-    p.setStackSize(navidog::sql::compiler::workerStackBytes);
+    p.setStackSize(quesail::sql::compiler::workerStackBytes);
     p.setExpiryTimeout(10000);
     return true;
   }();
@@ -30,11 +30,11 @@ public:
   QString text, database, schema;
   QVector<QByteArray> redisKeys;
   int cursor = 0;
-  navidog::DatabaseKind kind;
+  quesail::DatabaseKind kind;
   bool calciteExtensions = false;
-  navidog::sql::compiler::ServerVersionOptions versions;
-  navidog::MetadataSnapshotPtr metadata;
-  QVector<navidog::MetadataSnapshotPtr> related;
+  quesail::sql::compiler::ServerVersionOptions versions;
+  quesail::MetadataSnapshotPtr metadata;
+  QVector<quesail::MetadataSnapshotPtr> related;
   SqlCompletionController::Activation activation = SqlCompletionController::Activation::Automatic;
   std::shared_ptr<std::atomic_bool> cancel;
   void run() override;
@@ -50,7 +50,7 @@ void CompletionTask::run() {
     completionSlots.release();
     return;
   }
-  if (navidog::isMongoFamily(kind)) {
+  if (quesail::isMongoFamily(kind)) {
     const auto source = text.left(cursor);
     static const QRegularExpression key(QStringLiteral("([{,])\\s*(\"?)([a-zA-Z0-9_$]*)$"));
     static const QRegularExpression first(QStringLiteral("^\\s*\\{\\s*\"([a-zA-Z]+)\"\\s*:"));
@@ -70,8 +70,8 @@ void CompletionTask::run() {
       }
       const bool initial = depth == 0 && match.captured(1) == "{";
       if (!inString && (initial || (depth == 1 && match.captured(1) == ","))) {
-        auto candidates = initial ? navidog::mongoCommandNames()
-            : navidog::mongoCommandOptions(first.match(source).captured(1));
+        auto candidates = initial ? quesail::mongoCommandNames()
+            : quesail::mongoCommandOptions(first.match(source).captured(1));
         const auto prefix = match.captured(3);
         auto end = cursor;
         while (end < text.size() && (text.at(end).isLetterOrNumber() || text.at(end) == '_')) ++end;
@@ -96,7 +96,7 @@ void CompletionTask::run() {
     completionSlots.release();
     return;
   }
-  if (navidog::isRedisFamily(kind)) {
+  if (quesail::isRedisFamily(kind)) {
     const auto begin = text.left(cursor).lastIndexOf('\n') + 1;
     const auto prefix = text.mid(begin, cursor - begin);
     const auto word = prefix.trimmed();
@@ -104,7 +104,7 @@ void CompletionTask::run() {
         !word.contains(' ') && !word.contains('\t') && !prefix.endsWith(' ')) {
       auto end = cursor;
       while (end < text.size() && !text.at(end).isSpace()) ++end;
-      for (const auto& name : navidog::redisCommandNames()) {
+      for (const auto& name : quesail::redisCommandNames()) {
         if (!name.startsWith(word, Qt::CaseInsensitive)) continue;
         EditorCompletionItem item;
         item.label = name;
@@ -142,7 +142,7 @@ void CompletionTask::run() {
         while (end < text.size() && !text.at(end).isSpace()) ++end;
         for (const auto &key : redisKeys) {
           if (!key.startsWith(argument.toUtf8()) || result.items.size() >= 50) continue;
-          const auto quoted = navidog::quoteRedisArgument(key);
+          const auto quoted = quesail::quoteRedisArgument(key);
           EditorCompletionItem item;
           item.label = quoted;
           item.insertText = quoted + ' ';
@@ -161,8 +161,8 @@ void CompletionTask::run() {
     return;
   }
   try {
-    const auto known = navidog::compilerProfileFor(kind, versions);
-    if (!known && kind == navidog::DatabaseKind::Kyuubi) {
+    const auto known = quesail::compilerProfileFor(kind, versions);
+    if (!known && kind == quesail::DatabaseKind::Kyuubi) {
       result.status = "Kyuubi 的 SQL 引擎未知";
       emit completed(result);
       completionSlots.release();
@@ -173,7 +173,7 @@ void CompletionTask::run() {
     sc::CompletionOptions options;
     options.language.calciteExtensions=calciteExtensions;
     options.language.extension=profile.extension;
-    if (kind == navidog::DatabaseKind::SQLite) navidog::configureSqliteCompiler(options.language);
+    if (kind == quesail::DatabaseKind::SQLite) quesail::configureSqliteCompiler(options.language);
     options.language.setServerVersions(versions);
     options.language.limits.sourceBytes = 256 * 1024;
     options.language.limits.tokens = 20000;
@@ -192,7 +192,7 @@ void CompletionTask::run() {
     }
     const auto byteCursor = text.left(cursor).toUtf8().size();
     const bool hasMetadata = metadata || !related.isEmpty();
-    navidog::MetadataCatalog catalog(metadata, related);
+    quesail::MetadataCatalog catalog(metadata, related);
     sc::NameResolutionContext context{database.toStdString(),
                                       schema.toStdString(), dialect};
     auto completed =
@@ -227,7 +227,7 @@ void CompletionTask::run() {
       result.items.push_back(std::move(out));
     }
     if (!completed.suppressed && activation != SqlCompletionController::Activation::ColumnList) {
-      using K = navidog::DatabaseKind;
+      using K = quesail::DatabaseKind;
       QStringList additions;
       switch (kind) {
       case K::DuckDb: additions = QStringList{"QUALIFY","read_parquet","read_csv","arg_max","list","count_if"}; break;
@@ -250,7 +250,7 @@ void CompletionTask::run() {
         if (exists) continue;
         EditorCompletionItem item;
         item.label = item.insertText = word;
-        item.detail = navidog::databaseKindName(kind);
+        item.detail = quesail::databaseKindName(kind);
         item.begin = begin;
         item.end = end;
         item.cursor = word.size();
@@ -288,10 +288,10 @@ SqlCompletionController::~SqlCompletionController() {
   if (cancel_)
     cancel_->store(true);
 }
-void SqlCompletionController::setContext(navidog::DatabaseKind kind,
+void SqlCompletionController::setContext(quesail::DatabaseKind kind,
                                          const QString &database,
                                          const QString &schema,
-                                         bool calciteExtensions, navidog::sql::compiler::ServerVersionOptions versions) {
+                                         bool calciteExtensions, quesail::sql::compiler::ServerVersionOptions versions) {
   const bool sameScope=kind_==kind && database_==database && schema_==schema &&
                        serverVersions_.iotdbTable == versions.iotdbTable &&
                        serverVersions_.queryEngine == versions.queryEngine;
@@ -310,7 +310,7 @@ void SqlCompletionController::setContext(navidog::DatabaseKind kind,
   invalidate();
 }
 void SqlCompletionController::setMetadataSnapshot(
-    navidog::MetadataSnapshotPtr metadata, QVector<navidog::MetadataSnapshotPtr> related) {
+    quesail::MetadataSnapshotPtr metadata, QVector<quesail::MetadataSnapshotPtr> related) {
   if (metadata &&
       (metadata->driver != kind_ || metadata->database != database_))
     metadata.reset();
@@ -362,7 +362,7 @@ void SqlCompletionController::start() {
     emit cleared();
     return;
   }
-  if (navidog::isMySqlFamily(kind_)) {
+  if (quesail::isMySqlFamily(kind_)) {
     static const QRegularExpression reference(QStringLiteral("\\{\\{\\s*snippet\\s*:\\s*([^{}\\n]*)$"));
     const auto match = reference.match(snapshot.first.left(snapshot.second));
     if (match.hasMatch()) {
@@ -371,9 +371,9 @@ void SqlCompletionController::start() {
       result.explicitRequest = activation_ == Activation::Manual;
       const auto bytes = snapshot.first.toUtf8();
       const auto offset = snapshot.first.left(match.capturedStart()).toUtf8().size();
-      const auto tokens = navidog::sql::lex(std::string_view(bytes.constData(),bytes.size()),navidog::sql::Dialect::MySQL).tokens;
+      const auto tokens = quesail::sql::lex(std::string_view(bytes.constData(),bytes.size()),quesail::sql::Dialect::MySQL).tokens;
       for (const auto &token : tokens) if (token.begin <= std::size_t(offset) && token.end > std::size_t(offset) &&
-          (token.kind == navidog::sql::TokenKind::String || token.kind == navidog::sql::TokenKind::Identifier || token.kind == navidog::sql::TokenKind::Comment)) {
+          (token.kind == quesail::sql::TokenKind::String || token.kind == quesail::sql::TokenKind::Identifier || token.kind == quesail::sql::TokenKind::Comment)) {
         completionSlots.release(); requested_ = false; emit ready(result); return;
       }
       const auto prefix = match.captured(1);
@@ -396,7 +396,7 @@ void SqlCompletionController::start() {
   task->cursor = snapshot.second;
   task->kind = kind_;
   task->calciteExtensions=calciteExtensions_;
-  task->versions = navidog::compilerVersionsWithMetadata(serverVersions_, kind_, database_, metadata_);
+  task->versions = quesail::compilerVersionsWithMetadata(serverVersions_, kind_, database_, metadata_);
   task->database = database_;
   task->schema = schema_;
   task->metadata = metadata_;

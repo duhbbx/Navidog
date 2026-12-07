@@ -1,4 +1,4 @@
-# Navidog 0.54.90
+# Quesail 0.54.90
 
 - Parse MySQL and MariaDB HANDLER OPEN, READ and CLOSE, including index order, key lookups, filter expressions and row limits.
 - Complete base tables, active handler aliases, index names, filter columns and allowed functions in place. Retain handler scope through transaction boundaries and close affected aliases after table or index DDL.

@@ -1,6 +1,6 @@
 #include "frontends.hpp"
 
-namespace navidog::sql::compiler {
+namespace quesail::sql::compiler {
 Statement IvorySqlParser::sessionStatement() {
   auto statement = PostgreSQLParser::sessionStatement();
   if (!statement.postgresRuntimeSetting) return statement;
@@ -31,4 +31,4 @@ Statement IvorySqlParser::sessionStatement() {
   statement.postgresRuntimeSetting = std::move(setting);
   return statement;
 }
-} // namespace navidog::sql::compiler
+} // namespace quesail::sql::compiler

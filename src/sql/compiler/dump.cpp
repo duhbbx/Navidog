@@ -3,7 +3,7 @@
 #include "bounded_output.hpp"
 #include "conversion_internal.hpp"
 #include "firebird_session.hpp"
-#include "navidog/sql/compiler/compiler.hpp"
+#include "quesail/sql/compiler/compiler.hpp"
 #include "postgres_explain.hpp"
 #include "postgres_privileges.hpp"
 #include "postgres_role.hpp"
@@ -15,7 +15,7 @@
 #include "mysql_replication.hpp"
 #include "parser.hpp"
 #include "oracle_collection.hpp"
-#include "navidog/sql/compiler/operator_catalog.hpp"
+#include "quesail/sql/compiler/operator_catalog.hpp"
 #include <algorithm>
 #include <array>
 #include <iomanip>
@@ -24,7 +24,7 @@
 #include <streambuf>
 #include <utility>
 
-namespace navidog::sql::compiler {
+namespace quesail::sql::compiler {
 void dumpDdl(std::ostream &, const Compilation &, const DdlSyntax &);
 void dumpDdl(std::ostream &, const Compilation &, const ModelDdl &);
 void dumpTypeSpec(std::ostream &,const Compilation &,const BasicTypeSpec<QualifiedName> &);
@@ -6159,4 +6159,4 @@ std::string dumpModel(const Compilation &c, std::size_t maxBytes) {
   out << "]}";
   return std::move(buffer.value);
 }
-} // namespace navidog::sql::compiler
+} // namespace quesail::sql::compiler

@@ -1,13 +1,13 @@
 #include "optimizer_internal.hpp"
-#include "navidog/sql/compiler/operator_catalog.hpp"
-#include "navidog/sql/optimizer/rel_metadata.hpp"
+#include "quesail/sql/compiler/operator_catalog.hpp"
+#include "quesail/sql/optimizer/rel_metadata.hpp"
 #include <algorithm>
 #include <array>
 #include <charconv>
 #include <cmath>
 #include <sstream>
 #include <unordered_map>
-namespace navidog::sql::optimizer {
+namespace quesail::sql::optimizer {
 namespace {
 constexpr std::size_t assumedRecursiveIterations = 8;
 using namespace compiler;
@@ -1547,7 +1547,7 @@ class Memo {
       auto &owner=logical.program.queries.at(scope.id-1);
       if (owner.expressions.size()+2>c.options.maxNodes) return;
       rewritten.operands[*position]=static_cast<ExprId>(owner.expressions.size());
-      const auto field=appendPrivateField(scope.id,{scope.id,computed},"navidog_key_");
+      const auto field=appendPrivateField(scope.id,{scope.id,computed},"quesail_key_");
       if (!field) return;
       const ExpressionRef condition{owner.id,static_cast<ExprId>(owner.expressions.size())};
       c.charge(sizeof(rewritten)+rewritten.operands.size()*sizeof(ExprId)+rewritten.value.size());
@@ -1620,7 +1620,7 @@ class Memo {
     dummy.query=owner.id;
     dummy.origin=aggregate.origin;
     for (const auto &[position,ref]:constants) {
-      const auto field=appendPrivateField(owner.id,ref,"navidog_group_");
+      const auto field=appendPrivateField(owner.id,ref,"quesail_group_");
       if (!field) return;
       dummy.keys.push_back(ref);
       dummy.outputs.push_back(*field);
@@ -2734,7 +2734,7 @@ class Memo {
     if (logical.program.queries.size()>=c.options.maxNodes) throw MemoLimit{};
     const auto queryId=static_cast<QueryId>(logical.program.queries.size()+1);
     auto definition=std::make_shared<TableDefinition>();
-    definition->name="navidog_shared_"+std::to_string(queryId);
+    definition->name="quesail_shared_"+std::to_string(queryId);
     RelNode consume;
     consume.kind=RelKind::Subquery;
     consume.query=queryId;
@@ -4340,4 +4340,4 @@ public:
 };
 } // namespace
 void searchMemo(PlannerContext &context) { Memo(context).run(); }
-} // namespace navidog::sql::optimizer
+} // namespace quesail::sql::optimizer

@@ -1,4 +1,4 @@
 #pragma once
-#include "navidog/types.hpp"
+#include "quesail/types.hpp"
 class QWidget;
-QWidget *neo4jGraphView(const navidog::QueryResult &,QWidget *parent);
+QWidget *neo4jGraphView(const quesail::QueryResult &,QWidget *parent);

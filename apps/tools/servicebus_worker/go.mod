@@ -1,4 +1,4 @@
-module navidog/servicebus-worker
+module quesail/servicebus-worker
 
 go 1.23.0
 

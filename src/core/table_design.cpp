@@ -1,60 +1,60 @@
-#include "navidog/intersystems.hpp"
-#include "navidog/materialize.hpp"
+#include "quesail/intersystems.hpp"
+#include "quesail/materialize.hpp"
 #include "h2_objects.hpp"
 #include "derby_objects.hpp"
 #include "ignite3_objects.hpp"
 #include "ignite2_objects.hpp"
 #include "dremio.hpp"
-#include "navidog/informix.hpp"
-#include "navidog/questdb.hpp"
-#include "navidog/risingwave.hpp"
-#include "navidog/tdengine.hpp"
-#include "navidog/iotdb.hpp"
-#include "navidog/cnosdb.hpp"
-#include "navidog/kwdb.hpp"
-#include "navidog/analytical_jdbc.hpp"
-#include "navidog/olap_workbench.hpp"
+#include "quesail/informix.hpp"
+#include "quesail/questdb.hpp"
+#include "quesail/risingwave.hpp"
+#include "quesail/tdengine.hpp"
+#include "quesail/iotdb.hpp"
+#include "quesail/cnosdb.hpp"
+#include "quesail/kwdb.hpp"
+#include "quesail/analytical_jdbc.hpp"
+#include "quesail/olap_workbench.hpp"
 #include "clickhouse_table.hpp"
 #include "databend_table.hpp"
-#include "navidog/spanner.hpp"
-#include "navidog/hana.hpp"
-#include "navidog/bigquery.hpp"
-#include "navidog/transwarp_catalog.hpp"
-#include "navidog/kylin_catalog.hpp"
-#include "navidog/ivorysql_identifiers.hpp"
-#include "navidog/timescale_design.hpp"
-#include "navidog/table_design.hpp"
-#include "navidog/manticore.hpp"
-#include "navidog/access.hpp"
-#include "navidog/view_design.hpp"
-#include "navidog/snowflake_catalog.hpp"
-#include "navidog/databricks_catalog.hpp"
-#include "navidog/hive_catalog.hpp"
-#include "navidog/spark_catalog.hpp"
-#include "navidog/impala_catalog.hpp"
-#include "navidog/query_context.hpp"
+#include "quesail/spanner.hpp"
+#include "quesail/hana.hpp"
+#include "quesail/bigquery.hpp"
+#include "quesail/transwarp_catalog.hpp"
+#include "quesail/kylin_catalog.hpp"
+#include "quesail/ivorysql_identifiers.hpp"
+#include "quesail/timescale_design.hpp"
+#include "quesail/table_design.hpp"
+#include "quesail/manticore.hpp"
+#include "quesail/access.hpp"
+#include "quesail/view_design.hpp"
+#include "quesail/snowflake_catalog.hpp"
+#include "quesail/databricks_catalog.hpp"
+#include "quesail/hive_catalog.hpp"
+#include "quesail/spark_catalog.hpp"
+#include "quesail/impala_catalog.hpp"
+#include "quesail/query_context.hpp"
 #include "jdbc_catalog.hpp"
 #include "postgres_catalog_names.hpp"
-#include "navidog/sql.hpp"
+#include "quesail/sql.hpp"
 #include "table_design_internal.hpp"
 #include "dolt_catalog.hpp"
-#include "navidog/database_tools.hpp"
-#include "navidog/tdsql_table.hpp"
-#include "navidog/goldendb.hpp"
-#include "navidog/database_sql.hpp"
-#include "navidog/data_edit.hpp"
+#include "quesail/database_tools.hpp"
+#include "quesail/tdsql_table.hpp"
+#include "quesail/goldendb.hpp"
+#include "quesail/database_sql.hpp"
+#include "quesail/data_edit.hpp"
 #include <QCryptographicHash>
 #include <QRegularExpression>
 #include <QVersionNumber>
 #include <QSet>
 #include <algorithm>
 #include <stdexcept>
-namespace navidog {
+namespace quesail {
 namespace {
 using K=DatabaseKind;
 QString genericJdbcPostgresTableId(Database&,const CatalogNode&,const Cancellation&);
 [[noreturn]] void fail(const QString& message) { throw std::runtime_error(message.toStdString()); }
-bool mysql(K k) { return navidog::isMySqlFamily(k); }
+bool mysql(K k) { return quesail::isMySqlFamily(k); }
 QString literal(QString s,K kind) {
     if (kind==K::Snowflake) return snowflakeLiteral(s);
     if (kind==K::DatabricksSql) return databricksLiteral(s);
@@ -1432,7 +1432,7 @@ QStringList tableChangeSql(const ConnectionProfile& p,const TableDefinition& bef
             const auto columns = qualifiedColumns(keys);
             const auto digest = QCryptographicHash::hash((table + columns).toUtf8(),
                                                          QCryptographicHash::Sha256).toHex().left(16);
-            const auto index = quoteIdentifier("navidog_primary_" + QString::fromLatin1(digest),k);
+            const auto index = quoteIdentifier("quesail_primary_" + QString::fromLatin1(digest),k);
             if (!tiDbPrimaryGuards.contains(index)) {
                 statements << "CREATE UNIQUE INDEX " + index + " ON " + table + " (" + columns + ")";
                 tiDbPrimaryGuards << index;
@@ -1651,7 +1651,7 @@ QStringList tableChangeSql(const ConnectionProfile& p,const TableDefinition& bef
     }
     if (cockroachImplicitKey) {
         const auto keyName=quoteIdentifier(before.primaryKeyName,k);
-        const auto fieldName="navidog_rowid_" + QString::fromLatin1(QCryptographicHash::hash(
+        const auto fieldName="quesail_rowid_" + QString::fromLatin1(QCryptographicHash::hash(
             (before.node.schema + '/' + before.node.object + '/' + before.primaryKeyName).toUtf8(),
             QCryptographicHash::Sha256).toHex().left(14));
         const auto field=quoteIdentifier(fieldName,k);

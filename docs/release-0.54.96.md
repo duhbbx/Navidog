@@ -1,4 +1,4 @@
-# Navidog 0.54.96
+# Quesail 0.54.96
 
 - Parse and complete replacement view definitions in MySQL, MariaDB, OceanBase MySQL mode and SQL Server. Suggestions for the existing target are limited to views. The SELECT body keeps table, alias, column and function scope.
 - Preserve MySQL/MariaDB algorithms, definers, security and check options. The formatter retains the account separator in `DEFINER=user@host`. Subsequent statements in a script see the updated view columns.

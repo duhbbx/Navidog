@@ -1,4 +1,4 @@
-#include "navidog/background_tasks.hpp"
+#include "quesail/background_tasks.hpp"
 
 #include <QDir>
 #include <QElapsedTimer>
@@ -9,7 +9,7 @@
 #include <QSet>
 #include <QUuid>
 
-namespace navidog {
+namespace quesail {
 namespace {
 constexpr int workerCount = 2;
 constexpr int activeLimit = 32;

@@ -1,9 +1,9 @@
 #include "db2i.hpp"
 #include "vitess_vschema.hpp"
 #include "vitess_inspection.hpp"
-#include "navidog/sql/compiler/dialect_features.hpp"
-#include "navidog/sql/compiler/script_context.hpp"
-#include "navidog/sql/compiler/operator_catalog.hpp"
+#include "quesail/sql/compiler/dialect_features.hpp"
+#include "quesail/sql/compiler/script_context.hpp"
+#include "quesail/sql/compiler/operator_catalog.hpp"
 #include "aggregate_functions.hpp"
 #include "index_hints.hpp"
 #include "local_scope.hpp"
@@ -45,7 +45,7 @@
 #include <unordered_map>
 #include <utility>
 
-namespace navidog::sql::compiler {
+namespace quesail::sql::compiler {
 std::vector<std::string> MemoryCatalog::listTableIndexes(const NameResolutionContext &ctx,
     const std::vector<std::string> &name, std::size_t limit) const {
   std::vector<std::string> out;
@@ -12372,4 +12372,4 @@ void lowerAndAnalyze(Compilation &c, const CatalogSnapshot *catalog,
       c.diagnostics.empty())
     c.sqlServerBatch = lower.sqlServerBatchResults();
 }
-} // namespace navidog::sql::compiler
+} // namespace quesail::sql::compiler

@@ -1,4 +1,4 @@
-#include "navidog/meilisearch.hpp"
+#include "quesail/meilisearch.hpp"
 #include "collector.hpp"
 
 #include <QCryptographicHash>
@@ -8,7 +8,7 @@
 #include <cmath>
 #include <limits>
 
-namespace navidog {
+namespace quesail {
 namespace {
 using native::fail;
 

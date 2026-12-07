@@ -1,9 +1,9 @@
 #include "parser.hpp"
-#include "navidog/sql/compiler/dialect_features.hpp"
+#include "quesail/sql/compiler/dialect_features.hpp"
 
 #include <unordered_set>
 
-namespace navidog::sql::compiler {
+namespace quesail::sql::compiler {
 std::optional<std::string> fixedCockroachTimestamp(const ModelExpression &value) {
   if (value.kind != ExprKind::Number || value.value.size() > 128 ||
       value.value.find_first_not_of("0123456789.") != std::string::npos)
@@ -108,4 +108,4 @@ void validateCockroachHistoricalReads(Compilation &c) {
     }
   }
 }
-} // namespace navidog::sql::compiler
+} // namespace quesail::sql::compiler

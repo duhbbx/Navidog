@@ -1,13 +1,13 @@
-#include "navidog/cql_indexes.hpp"
-#include "navidog/namespace_design.hpp"
-#include "navidog/data_edit.hpp"
-#include "navidog/cql_views.hpp"
+#include "quesail/cql_indexes.hpp"
+#include "quesail/namespace_design.hpp"
+#include "quesail/data_edit.hpp"
+#include "quesail/cql_views.hpp"
 #include <QJsonDocument>
 #include <QRegularExpression>
 #include <QVersionNumber>
 #include <algorithm>
 
-namespace navidog {
+namespace quesail {
 namespace {
 [[noreturn]] void fail(const QString& message) { throw std::runtime_error(message.toStdString()); }
 

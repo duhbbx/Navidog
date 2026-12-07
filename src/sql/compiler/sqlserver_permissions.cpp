@@ -2,7 +2,7 @@
 #include "frontends/frontends.hpp"
 #include <algorithm>
 
-namespace navidog::sql::compiler {
+namespace quesail::sql::compiler {
 namespace {
 using Securable = SqlServerSecurable;
 struct SecurableSyntax {
@@ -285,4 +285,4 @@ void validateSqlServerPermissions(Compilation &compilation, const ModelStatement
     validateColumns(permission.columns, permission.columnOrigins);
   }
 }
-} // namespace navidog::sql::compiler
+} // namespace quesail::sql::compiler

@@ -1,4 +1,4 @@
-# Navidog 0.54.31
+# Quesail 0.54.31
 
 - Running SQL with input placeholders opens a parameter dialog that shows each name, its references in the submitted SQL, editable input types, and values including explicit SQL NULL. Cancel closes the dialog before any statement runs.
 - The preflight understands MySQL and SQL Server positional `?` markers, PostgreSQL `$n` markers, Oracle `:name` markers, and SQLite positional, numbered, and named markers. JDBC connections use the backend's input syntax and dispatch values through prepared statements. DuckDB supports its positional and named input markers.

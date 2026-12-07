@@ -1,4 +1,4 @@
-# Navidog 0.53.60
+# Quesail 0.53.60
 
 - PostgreSQL 的“SQL 本地分析 / 优化”增加“计划 SQL”标签。可查看、复制并高亮显示从启发式逻辑计划生成的 SQL。预览在后台生成，受时间和大小限制。
 - Calcite UNPIVOT 的计划输出为 PostgreSQL 侧向 VALUES，支持已绑定基表、派生表和 CTE，保留外层过滤、排序及取页。限定名通配符在过滤后仍能按原表列顺序本地执行。

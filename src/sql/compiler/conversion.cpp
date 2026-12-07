@@ -1,27 +1,27 @@
 #include "bounded_output.hpp"
 #include "conversion_internal.hpp"
-#include "navidog/sql/sqlserver_control.hpp"
+#include "quesail/sql/sqlserver_control.hpp"
 #include "firebird_temporal.hpp"
 #include "firebird_numeric.hpp"
-#include "navidog/sql/compiler/dialect_features.hpp"
-#include "navidog/sql/firebird_terminator.hpp"
+#include "quesail/sql/compiler/dialect_features.hpp"
+#include "quesail/sql/firebird_terminator.hpp"
 #include "mysql_online_ddl.hpp"
 #include "mysql_replication.hpp"
 #include "oracle_grouping.hpp"
 #include "oracle_partition.hpp"
 #include "postgres_namespace.hpp"
-#include "navidog/sql/compiler/script_context.hpp"
+#include "quesail/sql/compiler/script_context.hpp"
 #include "parser.hpp"
 #include "sql_literal.hpp"
 #include "sqlserver_syntax.hpp"
-#include "navidog/sql/compiler/operator_catalog.hpp"
+#include "quesail/sql/compiler/operator_catalog.hpp"
 #include <algorithm>
 #include <limits>
 #include <set>
 #include <ostream>
 #include <type_traits>
 
-namespace navidog::sql::compiler {
+namespace quesail::sql::compiler {
 namespace {
 // Conversion can describe objects which have not been deployed. A supplied
 // source catalog enriches known shapes/types, but absence is not an error.
@@ -621,7 +621,7 @@ bool sqlServerControlSyntax(const std::vector<Token> &tokens, std::size_t start,
     const auto keyword = word(i);
     if ((keyword == "CREATE" || keyword == "ALTER") &&
         isRoutineStart({Dialect::SQLServer, options.extension}, tokens, i)) return false;
-    if (::navidog::sql::detail::sqlServerControlKeyword(keyword, keyword == "IF" && i > start ? word(i - 1) : "",
+    if (::quesail::sql::detail::sqlServerControlKeyword(keyword, keyword == "IF" && i > start ? word(i - 1) : "",
         keyword == "IF" || keyword == "BEGIN" ? word(i + 1) : "")) return true;
   }
   return false;
@@ -4212,4 +4212,4 @@ ConversionResult convertSql(Dialect source, Dialect target, std::string text,
   }
   return result;
 }
-} // namespace navidog::sql::compiler
+} // namespace quesail::sql::compiler

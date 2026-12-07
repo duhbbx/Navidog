@@ -1,4 +1,4 @@
-# Navidog 0.25：增删改解析与统一 AST
+# Quesail 0.25：增删改解析与统一 AST
 
 新增 INSERT、INSERT SELECT、UPDATE、DELETE，复用表达式、嵌套 / 关联子查询及 CTE。JOIN 使用显式二叉关系树，增加 USING、NATURAL、嵌套 JOIN 和逗号混用，保留来源关系与作用域。
 

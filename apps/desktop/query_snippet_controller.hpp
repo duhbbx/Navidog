@@ -1,7 +1,7 @@
 #pragma once
-#include "navidog/query_snippets.hpp"
+#include "quesail/query_snippets.hpp"
 #include "workspace_pane.hpp"
-#include "navidog/catalog.hpp"
+#include "quesail/catalog.hpp"
 #include <QObject>
 #include <QPointer>
 class NavigationPane;
@@ -11,29 +11,29 @@ class SqlEditor;
 class SqlEditorArea;
 class QBoxLayout;
 class QLabel;
-namespace navidog::ui { class TextInput; class ContextSelect; }
+namespace quesail::ui { class TextInput; class ContextSelect; }
 class QMenu;
 class QWidget;
-namespace navidog { enum class NodeAction; }
+namespace quesail { enum class NodeAction; }
 QString expandStoredQuerySnippets(const QString &storePath, const QString &profileId,
                                  const QString &database, const QString &sql);
 class QuerySnippetPane final : public WorkspacePane {
     Q_OBJECT
 public:
-    QuerySnippetPane(navidog::QuerySnippet baseline, const navidog::QuerySnippet &draft,
-                     const navidog::QuerySnippetLibrary &library, bool outlineOpen);
+    QuerySnippetPane(quesail::QuerySnippet baseline, const quesail::QuerySnippet &draft,
+                     const quesail::QuerySnippetLibrary &library, bool outlineOpen);
     QJsonObject sessionState() const override;
     QString tabTitle() const;
     bool dirty() const;
     SqlEditor *sqlEditor() const { return editor_; }
     void setSqlTools(const EditorSqlTools &);
     void openSqlTool(EditorSqlTool) override;
-    const navidog::QuerySnippet &baseline() const { return baseline_; }
-    navidog::QuerySnippet draft() const;
-    void updateGroups(const navidog::QuerySnippetLibrary &);
+    const quesail::QuerySnippet &baseline() const { return baseline_; }
+    quesail::QuerySnippet draft() const;
+    void updateGroups(const quesail::QuerySnippetLibrary &);
     void selectGroup(const QString &);
     void showSaveError(const QString &);
-    void markSaved(navidog::QuerySnippet);
+    void markSaved(quesail::QuerySnippet);
     void focusEditor();
 signals:
     void changed();
@@ -43,9 +43,9 @@ signals:
 protected:
     void resizeEvent(QResizeEvent *) override;
 private:
-    navidog::QuerySnippet baseline_;
-    navidog::ui::TextInput *name_, *description_;
-    navidog::ui::ContextSelect *groups_;
+    quesail::QuerySnippet baseline_;
+    quesail::ui::TextInput *name_, *description_;
+    quesail::ui::ContextSelect *groups_;
     SqlEditor *editor_;
     SqlEditorArea *editorArea_;
     const EditorSqlTools *sqlTools_ = nullptr;
@@ -58,11 +58,11 @@ class QuerySnippetController final : public QObject {
 public:
     QuerySnippetController(QString storePath, NavigationPane &, QWidget *owner);
     void bind(QueryPane &);
-    void populate(QMenu &, navidog::NodeAction, const QString &profileId, const navidog::CatalogNode &);
+    void populate(QMenu &, quesail::NodeAction, const QString &profileId, const quesail::CatalogNode &);
     QString expand(const QString &profileId, const QString &database, const QString &sql) const;
     void open(const QString &id);
     void restorePane(const QJsonObject &);
-    const navidog::QuerySnippetLibrary &library() const { return library_; }
+    const quesail::QuerySnippetLibrary &library() const { return library_; }
     void edit(const QString &profile, const QString &database, const QString &group = {},
               const QString &sql = {}, const QString &id = {});
     QString createGroup(const QString &profile, const QString &database, const QString &parent);
@@ -80,12 +80,12 @@ private:
     QString path_;
     NavigationPane &navigation_;
     QWidget *owner_;
-    navidog::QuerySnippetLibrary library_;
+    quesail::QuerySnippetLibrary library_;
     QVector<QPointer<QueryPane>> panes_;
     void refreshCompletions();
     void updateCompletions(const WorkspacePane &, SqlEditor &);
     void bindEditor(WorkspacePane &, SqlEditor &);
-    void openPane(navidog::QuerySnippet baseline, const navidog::QuerySnippet &draft, bool outlineOpen = true);
+    void openPane(quesail::QuerySnippet baseline, const quesail::QuerySnippet &draft, bool outlineOpen = true);
     void save(QuerySnippetPane &);
     void exportSql(const QString &id);
 };

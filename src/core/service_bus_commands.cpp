@@ -1,4 +1,4 @@
-#include "navidog/service_bus_commands.hpp"
+#include "quesail/service_bus_commands.hpp"
 
 #include "../drivers/collector.hpp"
 
@@ -12,7 +12,7 @@
 #include <QRegularExpression>
 #include <QUuid>
 
-namespace navidog {
+namespace quesail {
 namespace {
 using native::fail;
 constexpr int workerLimit=8*1024*1024;
@@ -21,14 +21,14 @@ QString helperPath() {
     auto directory=QCoreApplication::applicationDirPath();
     const QString name=
 #ifdef Q_OS_WIN
-        "navidog-servicebus-worker.exe";
+        "quesail-servicebus-worker.exe";
 #else
-        "navidog-servicebus-worker";
+        "quesail-servicebus-worker";
 #endif
 #ifdef Q_OS_MACOS
     const auto bundled=directory+"/../Helpers/"+name;
     if (QFileInfo(bundled).isExecutable()) return bundled;
-    if (directory.endsWith("/navidog.app/Contents/MacOS")) directory+="/../../..";
+    if (directory.endsWith("/quesail.app/Contents/MacOS")) directory+="/../../..";
 #endif
     const auto path=directory+'/'+name;
     return QFileInfo(path).isExecutable()?path:QString{};

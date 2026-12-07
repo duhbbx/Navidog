@@ -1,4 +1,4 @@
-# Navidog 0.57.23
+# Quesail 0.57.23
 
 - The workspace overflow button shows the number of folded tabs next to the arrow. It disappears when all tabs fit.
 - In the dropdown, each unsaved tab has an asterisk after its title. Hover over the title to see its unsaved status.

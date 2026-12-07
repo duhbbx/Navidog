@@ -1,9 +1,9 @@
-#include "navidog/query_parameters.hpp"
-#include "navidog/debugger.hpp"
-#include "navidog/object_management.hpp"
-#include "navidog/oracle_schema_export.hpp"
-#include "navidog/sql_file_task.hpp"
-#include "navidog/source_design.hpp"
+#include "quesail/query_parameters.hpp"
+#include "quesail/debugger.hpp"
+#include "quesail/object_management.hpp"
+#include "quesail/oracle_schema_export.hpp"
+#include "quesail/sql_file_task.hpp"
+#include "quesail/source_design.hpp"
 #include <algorithm>
 #include <QtTest>
 #include <QProcess>
@@ -13,49 +13,49 @@
 #include <QUuid>
 #include <QElapsedTimer>
 #include <QDir>
-#include "navidog/database.hpp"
-#include "navidog/metadata_cache.hpp"
-#include "navidog/sql.hpp"
-#include "navidog/query_service.hpp"
-#include "navidog/query_plan.hpp"
-#include "navidog/source_design.hpp"
-#include "navidog/table_design.hpp"
-#include "navidog/data_edit.hpp"
-#include "navidog/namespace_design.hpp"
-#include "navidog/sql/compiler/compiler.hpp"
-#include "navidog/sql/compiler/completion.hpp"
-#include "navidog/sql/compiler/conversion.hpp"
-#include "navidog/sql/compiler/formatter.hpp"
-#include "navidog/sql/optimizer/optimizer.hpp"
+#include "quesail/database.hpp"
+#include "quesail/metadata_cache.hpp"
+#include "quesail/sql.hpp"
+#include "quesail/query_service.hpp"
+#include "quesail/query_plan.hpp"
+#include "quesail/source_design.hpp"
+#include "quesail/table_design.hpp"
+#include "quesail/data_edit.hpp"
+#include "quesail/namespace_design.hpp"
+#include "quesail/sql/compiler/compiler.hpp"
+#include "quesail/sql/compiler/completion.hpp"
+#include "quesail/sql/compiler/conversion.hpp"
+#include "quesail/sql/compiler/formatter.hpp"
+#include "quesail/sql/optimizer/optimizer.hpp"
 // Starts only a disposable, labelled Oracle container on a random loopback port.
 // All passwords are generated in memory and passed over process stdin, never saved.
 class OracleTest final:public QObject {
     Q_OBJECT
     QProcess server_;
     QString container_,image_,adminPassword_,bootLog_;
-    navidog::ConnectionProfile p_;
+    quesail::ConnectionProfile p_;
     QTemporaryDir networkConfig_;
     bool sqlPlus(const QString& script,int timeout=8000,bool requireReady=false){
         QProcess process;process.start("docker",{"exec","-i",container_,"/bin/bash","-c","exec \"$ORACLE_HOME/bin/sqlplus\" -s / as sysdba"});if(!process.waitForStarted(3000))return false;
-        auto bytes=("WHENEVER OSERROR EXIT FAILURE\nWHENEVER SQLERROR EXIT SQL.SQLCODE\nSET ECHO OFF FEEDBACK OFF VERIFY OFF\n"+script+"\nEXIT;\n").toUtf8();process.write(bytes);bytes.fill('\0');process.closeWriteChannel();if(!process.waitForFinished(timeout)){process.kill();process.waitForFinished(1000);return false;}auto output=QString::fromUtf8(process.readAllStandardOutput()+process.readAllStandardError());const bool ok=process.exitStatus()==QProcess::NormalExit && process.exitCode()==0 && (!requireReady || output.contains("NAVIDOG_FIXTURE_READY"));if(!ok && !requireReady){output.replace(adminPassword_,"[redacted]").replace(p_.password,"[redacted]");output.replace(QRegularExpression("(?im)^.*(?:PASSWORD|IDENTIFIED BY).*$"),"[credential output omitted]");if(output.contains("ORA-"))qInfo().noquote()<<output.right(1800);}return ok;
+        auto bytes=("WHENEVER OSERROR EXIT FAILURE\nWHENEVER SQLERROR EXIT SQL.SQLCODE\nSET ECHO OFF FEEDBACK OFF VERIFY OFF\n"+script+"\nEXIT;\n").toUtf8();process.write(bytes);bytes.fill('\0');process.closeWriteChannel();if(!process.waitForFinished(timeout)){process.kill();process.waitForFinished(1000);return false;}auto output=QString::fromUtf8(process.readAllStandardOutput()+process.readAllStandardError());const bool ok=process.exitStatus()==QProcess::NormalExit && process.exitCode()==0 && (!requireReady || output.contains("QUESAIL_FIXTURE_READY"));if(!ok && !requireReady){output.replace(adminPassword_,"[redacted]").replace(p_.password,"[redacted]");output.replace(QRegularExpression("(?im)^.*(?:PASSWORD|IDENTIFIED BY).*$"),"[credential output omitted]");if(output.contains("ORA-"))qInfo().noquote()<<output.right(1800);}return ok;
     }
     QString redactedLog(){auto log=bootLog_+QString::fromUtf8(server_.readAllStandardOutput()+server_.readAllStandardError());log.replace(adminPassword_,"[redacted]");log.replace(p_.password,"[redacted]");log.replace(QRegularExpression("(?im)^.*(?:PASSWORD|IDENTIFIED BY).*$"),"[credential output omitted]");return log.right(4000);}
 private slots:
     void initTestCase(){
-        using namespace navidog;image_=qEnvironmentVariable("NAVIDOG_TEST_ORACLE_IMAGE");if(image_.isEmpty() || !availableDrivers().contains(DatabaseKind::Oracle))QSKIP("Set NAVIDOG_TEST_ORACLE_IMAGE for a disposable Oracle Database Free image");
-        auto id=QUuid::createUuid().toString(QUuid::Id128);container_="navidog-owned-oracle-"+id.left(12);adminPassword_="NavidogA9_"+id.left(16);p_.password="NavidogU9_"+QUuid::createUuid().toString(QUuid::Id128).left(16);p_.id=container_;p_.driver=DatabaseKind::Oracle;p_.host="127.0.0.1";p_.user="NAVIDOG_OWNED";p_.database="FREEPDB1";p_.tls=false;p_.oracle.clientDirectory=qEnvironmentVariable("NAVIDOG_TEST_ORACLE_CLIENT_DIR");p_.advanced.connectTimeout=3;p_.advanced.readTimeout=15;
+        using namespace quesail;image_=qEnvironmentVariable("QUESAIL_TEST_ORACLE_IMAGE");if(image_.isEmpty() || !availableDrivers().contains(DatabaseKind::Oracle))QSKIP("Set QUESAIL_TEST_ORACLE_IMAGE for a disposable Oracle Database Free image");
+        auto id=QUuid::createUuid().toString(QUuid::Id128);container_="quesail-owned-oracle-"+id.left(12);adminPassword_="QuesailA9_"+id.left(16);p_.password="QuesailU9_"+QUuid::createUuid().toString(QUuid::Id128).left(16);p_.id=container_;p_.driver=DatabaseKind::Oracle;p_.host="127.0.0.1";p_.user="QUESAIL_OWNED";p_.database="FREEPDB1";p_.tls=false;p_.oracle.clientDirectory=qEnvironmentVariable("QUESAIL_TEST_ORACLE_CLIENT_DIR");p_.advanced.connectTimeout=3;p_.advanced.readTimeout=15;
         QTcpServer reserve;QVERIFY(reserve.listen(QHostAddress::LocalHost,0));p_.port=reserve.serverPort();reserve.close();
         QVERIFY(networkConfig_.isValid());
         p_.oracle.configDirectory = networkConfig_.path();
         QFile names(networkConfig_.filePath("tnsnames.ora"));
         QVERIFY(names.open(QIODevice::WriteOnly));
-        const auto alias = "NAVIDOG_OWNED_ALIAS=" + navidog::oracleConnectDescriptor(p_).toUtf8() + "\n";
+        const auto alias = "QUESAIL_OWNED_ALIAS=" + quesail::oracleConnectDescriptor(p_).toUtf8() + "\n";
         QCOMPARE(names.write(alias), alias.size());
         names.close();
         const QString startup = image_.startsWith("gvenzl/oracle-free:")
             ? "IFS= read -r ORACLE_PASSWORD; export ORACLE_PASSWORD; exec container-entrypoint.sh"
             : "IFS= read -r ORACLE_PWD; export ORACLE_PWD; exec \"$ORACLE_BASE/$RUN_FILE\"";
-        server_.start("docker", {"run", "--rm", "-i", "--name", container_, "--label", "app.navidog.test=true",
+        server_.start("docker", {"run", "--rm", "-i", "--name", container_, "--label", "app.quesail.test=true",
             "--memory=4g", "--cpus=2", "--shm-size=1g", "-p", "127.0.0.1:" + QString::number(p_.port) + ":1521",
             "--entrypoint", "/bin/bash", image_, "-c", startup});
         QVERIFY(server_.waitForStarted(5000));
@@ -66,14 +66,14 @@ private slots:
             bootLog_+=QString::fromUtf8(server_.readAllStandardOutput()+server_.readAllStandardError());entrypointReady|=bootLog_.contains("DATABASE IS READY TO USE!");if(bootLog_.size()>32768)bootLog_=bootLog_.right(32768);
             // The PDB can briefly report READ WRITE while the official startup
             // script is still reopening the instance or resetting credentials.
-            if(entrypointReady && sqlPlus("ALTER SESSION SET CONTAINER=FREEPDB1;\nSELECT 'NAVIDOG_FIXTURE_READY' FROM v$pdbs WHERE name='FREEPDB1' AND open_mode='READ WRITE';",4000,true)){ready=true;break;}
+            if(entrypointReady && sqlPlus("ALTER SESSION SET CONTAINER=FREEPDB1;\nSELECT 'QUESAIL_FIXTURE_READY' FROM v$pdbs WHERE name='FREEPDB1' AND open_mode='READ WRITE';",4000,true)){ready=true;break;}
             if(elapsed.elapsed()/20000>announced){announced=elapsed.elapsed()/20000;qInfo()<<"Waiting for owned Oracle fixture:"<<elapsed.elapsed()/1000<<"s";}QTest::qWait(500);
         }
         if(!ready)qWarning().noquote()<<redactedLog();QVERIFY2(ready,"Owned Oracle container did not become ready");
-        QVERIFY2(sqlPlus("ALTER SESSION SET CONTAINER=FREEPDB1;\nCREATE TABLESPACE NAVIDOG_DATA DATAFILE '/opt/oracle/oradata/navidog-owned-data.dbf' SIZE 20M;\nCREATE USER NAVIDOG_OWNED IDENTIFIED BY \""+p_.password+"\";\nGRANT CREATE SESSION, CREATE TABLE, CREATE VIEW, CREATE MATERIALIZED VIEW, CREATE PROCEDURE, CREATE TRIGGER, CREATE SEQUENCE, CREATE USER, UNLIMITED TABLESPACE TO NAVIDOG_OWNED;\nCREATE USER NAVIDOG_NAMESPACE_ADMIN IDENTIFIED BY \""+adminPassword_+"\";\nGRANT CREATE USER, CREATE SESSION TO NAVIDOG_NAMESPACE_ADMIN WITH ADMIN OPTION;\nGRANT SELECT ON SYS.DBA_USERS TO NAVIDOG_NAMESPACE_ADMIN;\nGRANT SELECT ON SYS.DBA_TS_QUOTAS TO NAVIDOG_NAMESPACE_ADMIN;\nGRANT SELECT ON SYS.DBA_TABLESPACES TO NAVIDOG_NAMESPACE_ADMIN;"),"Owned Oracle bootstrap failed");qInfo()<<"Owned Oracle fixture ready";
+        QVERIFY2(sqlPlus("ALTER SESSION SET CONTAINER=FREEPDB1;\nCREATE TABLESPACE QUESAIL_DATA DATAFILE '/opt/oracle/oradata/quesail-owned-data.dbf' SIZE 20M;\nCREATE USER QUESAIL_OWNED IDENTIFIED BY \""+p_.password+"\";\nGRANT CREATE SESSION, CREATE TABLE, CREATE VIEW, CREATE MATERIALIZED VIEW, CREATE PROCEDURE, CREATE TRIGGER, CREATE SEQUENCE, CREATE USER, UNLIMITED TABLESPACE TO QUESAIL_OWNED;\nCREATE USER QUESAIL_NAMESPACE_ADMIN IDENTIFIED BY \""+adminPassword_+"\";\nGRANT CREATE USER, CREATE SESSION TO QUESAIL_NAMESPACE_ADMIN WITH ADMIN OPTION;\nGRANT SELECT ON SYS.DBA_USERS TO QUESAIL_NAMESPACE_ADMIN;\nGRANT SELECT ON SYS.DBA_TS_QUOTAS TO QUESAIL_NAMESPACE_ADMIN;\nGRANT SELECT ON SYS.DBA_TABLESPACES TO QUESAIL_NAMESPACE_ADMIN;"),"Owned Oracle bootstrap failed");qInfo()<<"Owned Oracle fixture ready";
     }
     void nativeAddressModes() {
-        using namespace navidog;
+        using namespace quesail;
         const auto current = [](Database &db, const QString &field) {
             const auto result = db.execute("SELECT SYS_CONTEXT('USERENV','" + field + "') FROM dual", {}, cancellation());
             if (!result.error.isEmpty()) throw std::runtime_error(result.error.toStdString());
@@ -84,29 +84,29 @@ private slots:
         qInfo().noquote() << "Oracle service version" << service->serverVersion();
         auto tns = p_;
         tns.oracle.addressKind = OracleAddressKind::TNS;
-        tns.database = "NAVIDOG_OWNED_ALIAS";
+        tns.database = "QUESAIL_OWNED_ALIAS";
         const auto alias = connectDatabase(tns);
         QCOMPARE(current(*alias, "CON_NAME"), QString("FREEPDB1"));
         auto sid = p_;
         sid.oracle.addressKind = OracleAddressKind::SID;
         sid.database = "FREE";
-        sid.user = "C##NAVIDOG_SID";
-        sid.password = "NavidogS9_" + QUuid::createUuid().toString(QUuid::Id128).left(16);
-        QVERIFY(sqlPlus("CREATE USER C##NAVIDOG_SID IDENTIFIED BY \"" + sid.password +
-                        "\" CONTAINER=ALL;\nGRANT CREATE SESSION TO C##NAVIDOG_SID CONTAINER=ALL;"));
+        sid.user = "C##QUESAIL_SID";
+        sid.password = "QuesailS9_" + QUuid::createUuid().toString(QUuid::Id128).left(16);
+        QVERIFY(sqlPlus("CREATE USER C##QUESAIL_SID IDENTIFIED BY \"" + sid.password +
+                        "\" CONTAINER=ALL;\nGRANT CREATE SESSION TO C##QUESAIL_SID CONTAINER=ALL;"));
         const auto instance = connectDatabase(sid);
         QCOMPARE(current(*instance, "INSTANCE_NAME"), QString("FREE"));
         QCOMPARE(current(*instance, "CON_NAME"), QString("CDB$ROOT"));
     }
     void debuggerInteractiveRoutine() {
-        using namespace navidog;
-        QVERIFY(sqlPlus("ALTER SESSION SET CONTAINER=FREEPDB1;\nGRANT DEBUG CONNECT SESSION, DEBUG ANY PROCEDURE TO NAVIDOG_OWNED;"));
+        using namespace quesail;
+        QVERIFY(sqlPlus("ALTER SESSION SET CONTAINER=FREEPDB1;\nGRANT DEBUG CONNECT SESSION, DEBUG ANY PROCEDURE TO QUESAIL_OWNED;"));
         try{
             auto db=connectDatabase(p_);const auto token=cancellation();
             auto exec=[&](const QString& sql){auto result=db->executeDefinition(sql,{},token);if(!result.error.isEmpty())throw std::runtime_error(result.error.toStdString());return result;};
-            exec("CREATE OR REPLACE FUNCTION NAVIDOG_DEBUG_TEST(p_value NUMBER) RETURN NUMBER IS\n v_total NUMBER := 0;\nBEGIN\n v_total := p_value + 1;\n RETURN v_total;\nEND;");
-            exec("ALTER FUNCTION NAVIDOG_DEBUG_TEST COMPILE DEBUG");
-            CatalogNode node;node.kind="function";node.object=node.name="NAVIDOG_DEBUG_TEST";node.schema=p_.user;node.database=p_.database;
+            exec("CREATE OR REPLACE FUNCTION QUESAIL_DEBUG_TEST(p_value NUMBER) RETURN NUMBER IS\n v_total NUMBER := 0;\nBEGIN\n v_total := p_value + 1;\n RETURN v_total;\nEND;");
+            exec("ALTER FUNCTION QUESAIL_DEBUG_TEST COMPILE DEBUG");
+            CatalogNode node;node.kind="function";node.object=node.name="QUESAIL_DEBUG_TEST";node.schema=p_.user;node.database=p_.database;
             DebugSession session(p_);auto caps=session.inspect(node,token);for(const auto& check:caps.checks)if(check.required && !check.passed)qWarning()<<check.name<<check.guidance;QVERIFY(caps.ready);
             const auto definition=readSourceDefinition(*db,p_,node,token);QVERIFY(definition.debugSql.startsWith("FUNCTION",Qt::CaseInsensitive));
             DebugStart start;start.definition=definition;start.invocation=sourceCallSql(p_,definition);start.invocation.replace("NULL","2");
@@ -114,12 +114,12 @@ private slots:
             bool value=false;for(int i=0;i<12 && snap.state==DebugState::Paused;++i){for(const auto& v:snap.variables)if(v.name.compare("v_total",Qt::CaseInsensitive)==0 && v.value=="3")value=true;snap=session.advance(DebugCommand::StepOver,token);qInfo()<<"Oracle step"<<int(snap.state)<<snap.line<<snap.error;}
             QVERIFY(value);QCOMPARE(snap.state,DebugState::Finished);
             QVERIFY(session.inspect(node,token).ready);snap=session.start(start,{}, {},token,cancellation());QCOMPARE(snap.state,DebugState::Paused);QCOMPARE(session.stop().state,DebugState::Stopped);
-            exec("DROP FUNCTION NAVIDOG_DEBUG_TEST");
+            exec("DROP FUNCTION QUESAIL_DEBUG_TEST");
         }catch(const std::exception& e){QFAIL(e.what());}
     }
     void packageSpecificationNamesRemainVisibleAfterBodyDrop() {
-        using namespace navidog;
-        using namespace navidog::sql::compiler;
+        using namespace quesail;
+        using namespace quesail::sql::compiler;
         try {
             auto db = connectDatabase(p_);
             db->setAutoCommit(true);
@@ -164,8 +164,8 @@ private slots:
         } catch (const std::exception &e) { QFAIL(e.what()); }
     }
     void packageBodyPreservesMemberBindingsAndInitialization() {
-        using namespace navidog;
-        using namespace navidog::sql::compiler;
+        using namespace quesail;
+        using namespace quesail::sql::compiler;
         try {
             auto db = connectDatabase(p_);
             db->setAutoCommit(true);
@@ -240,8 +240,8 @@ END test_package;
         } catch (const std::exception &e) { QFAIL(e.what()); }
     }
     void nativeTableLockModesSurviveFormattingAndGeneration() {
-        using namespace navidog;
-        using namespace navidog::sql::compiler;
+        using namespace quesail;
+        using namespace quesail::sql::compiler;
         try {
             auto holder = connectDatabase(p_);
             auto contender = connectDatabase(p_);
@@ -271,18 +271,18 @@ END test_package;
                     blocked = QString::fromUtf8(error.what());
                 }
                 QVERIFY2(blocked.contains("ORA-00054"), qPrintable(blocked));
-                auto rolledBack = holder->transaction(navidog::TransactionAction::Rollback, token);
+                auto rolledBack = holder->transaction(quesail::TransactionAction::Rollback, token);
                 QVERIFY2(rolledBack.error.isEmpty(), qPrintable(rolledBack.error));
                 run(*contender, "LOCK TABLE LOCK_SAMPLE_OWNED PARTITION (p1) IN EXCLUSIVE MODE NOWAIT");
-                rolledBack = contender->transaction(navidog::TransactionAction::Rollback, token);
+                rolledBack = contender->transaction(quesail::TransactionAction::Rollback, token);
                 QVERIFY2(rolledBack.error.isEmpty(), qPrintable(rolledBack.error));
             }
             run(*holder, "DROP TABLE LOCK_SAMPLE_OWNED PURGE");
         } catch (const std::exception &e) { QFAIL(e.what()); }
     }
     void anchoredTypesKeepFieldCompletionAndRoutineResults() {
-        using namespace navidog;
-        using namespace navidog::sql::compiler;
+        using namespace quesail;
+        using namespace quesail::sql::compiler;
         try {
             auto db = connectDatabase(p_);
             const auto token = cancellation();
@@ -357,8 +357,8 @@ END test_package;
         }
     }
     void packagedRoutinesUseNativeSignaturesAndQualifiedScopes() {
-        using namespace navidog;
-        using namespace navidog::sql::compiler;
+        using namespace quesail;
+        using namespace quesail::sql::compiler;
         try {
             auto db = connectDatabase(p_);
             auto token = cancellation();
@@ -442,9 +442,9 @@ END test_package;
         }
     }
     void ownedSchemaSqlExport() {
-        using namespace navidog;
+        using namespace quesail;
         auto profile = p_;
-        profile.user = "NAVIDOG_SCHEMA_EXPORT";
+        profile.user = "QUESAIL_SCHEMA_EXPORT";
         profile.advanced.readTimeout = 75;
         profile.password = "NdOracle_" + QUuid::createUuid().toString(QUuid::Id128).left(18);
         QVERIFY2(sqlPlus("ALTER SESSION SET CONTAINER=FREEPDB1;\nCREATE USER " + profile.user +
@@ -523,7 +523,7 @@ END test_package;
     }
 
     void navigationCompileReportsOracleStatusAndErrors() {
-        using namespace navidog;
+        using namespace quesail;
         auto db = connectDatabase(p_);
         auto token = cancellation();
         CatalogNode routine{"function", "COMPILATION_OWNED", p_.database, p_.user, "COMPILATION_OWNED"};
@@ -549,7 +549,7 @@ END test_package;
         QVERIFY2(removed.applied, qPrintable(removed.error));
     }
     void navigationMaterializedViewAndCascadeConstraints() {
-        using namespace navidog;
+        using namespace quesail;
         auto db = connectDatabase(p_);
         auto token = cancellation();
         const auto execute = [&](const QString& text) { return db->execute(text, {}, token); };
@@ -583,7 +583,7 @@ END test_package;
         QVERIFY(execute("DROP TABLE NAVIGATION_CHILD_OWNED PURGE").error.isEmpty());
     }
     void editorParametersBindOracleNamesAndPlSqlInputs() {
-        using namespace navidog;
+        using namespace quesail;
         auto db = connectDatabase(p_);
         auto token = cancellation();
         const auto setup = db->execute("CREATE TABLE BINDING_FIXTURE(A NUMBER, B NUMBER)", {}, token);
@@ -609,9 +609,9 @@ END test_package;
         QCOMPARE(result.rows[0][2].toString(), QString("not :a parameter"));
     }
     void rowPatternMatchesPreserveNativeRowsAndTypes(){try{
-        using namespace navidog;
-        using namespace navidog::sql::compiler;
-        using namespace navidog::sql::optimizer;
+        using namespace quesail;
+        using namespace quesail::sql::compiler;
+        using namespace quesail::sql::optimizer;
         auto db=connectDatabase(p_);
         auto token=cancellation();
         db->setAutoCommit(true);
@@ -628,7 +628,7 @@ END test_package;
             "INTO ROW_PATTERN_OWNED VALUES (9,2,-1) SELECT 1 FROM dual");
         NameResolutionContext names{p_.database.toStdString(),p_.user.toStdString(),Dialect::Oracle};
         MemoryCatalog catalog;
-        navidog::sql::compiler::TableDefinition table;
+        quesail::sql::compiler::TableDefinition table;
         table.database=names.database;
         table.schema=names.schema;
         table.name="ROW_PATTERN_OWNED";
@@ -673,33 +673,33 @@ END test_package;
         run("DROP TABLE ROW_PATTERN_OWNED PURGE");
     }catch(const std::exception &e){QFAIL(e.what());}}
     void querySchemaContextChangesNameResolutionWithoutChangingLogin(){try{
-        using namespace navidog;auto db=connectDatabase(p_);auto setup=db->execute("CREATE TABLE QUERY_CTX_TX(n NUMBER)",{},cancellation());QVERIFY2(setup.error.isEmpty(),qPrintable(setup.error));QueryService service;QSignalSpy done(&service,&QueryService::completed);QueryExecutionOptions options;options.sessionId="owned-oracle-context";options.schema="NAVIDOG_NAMESPACE_ADMIN";auto run=[&](QString sql){if(!service.run(p_,sql,{},options) || !done.wait(10000))throw std::runtime_error("Oracle context query timed out");return qvariant_cast<QueryOutcome>(done.takeFirst()[0]);};
-        auto result=run("SELECT SYS_CONTEXT('USERENV','CURRENT_SCHEMA'),USER FROM dual");QVERIFY2(result.result.error.isEmpty(),qPrintable(result.result.error));QCOMPARE(result.result.rows[0][0].toString(),QString("NAVIDOG_NAMESPACE_ADMIN"));QCOMPARE(result.result.rows[0][1].toString(),p_.user);options.autoCommit=false;result=run("INSERT INTO NAVIDOG_OWNED.QUERY_CTX_TX VALUES(1)");QVERIFY2(result.result.error.isEmpty(),qPrintable(result.result.error));QCOMPARE(result.transactionState,TransactionState::Active);options.schema=p_.user;result=run("SELECT 1 FROM dual");QVERIFY(result.result.error.contains("先提交"));QCOMPARE(result.transactionState,TransactionState::Active);options.schema="NAVIDOG_NAMESPACE_ADMIN";options.transaction=TransactionAction::Rollback;result=run({});QCOMPARE(result.transactionState,TransactionState::Idle);options.autoCommit=true;options.transaction=TransactionAction::None;options.schema=p_.user;result=run("SELECT SYS_CONTEXT('USERENV','CURRENT_SCHEMA') FROM dual");QVERIFY2(result.result.error.isEmpty(),qPrintable(result.result.error));QCOMPARE(result.result.rows[0][0].toString(),p_.user);options.schema.clear();result=run("SELECT SYS_CONTEXT('USERENV','CURRENT_SCHEMA') FROM dual");QVERIFY2(result.result.error.isEmpty(),qPrintable(result.result.error));QCOMPARE(result.result.rows[0][0].toString(),p_.user);
+        using namespace quesail;auto db=connectDatabase(p_);auto setup=db->execute("CREATE TABLE QUERY_CTX_TX(n NUMBER)",{},cancellation());QVERIFY2(setup.error.isEmpty(),qPrintable(setup.error));QueryService service;QSignalSpy done(&service,&QueryService::completed);QueryExecutionOptions options;options.sessionId="owned-oracle-context";options.schema="QUESAIL_NAMESPACE_ADMIN";auto run=[&](QString sql){if(!service.run(p_,sql,{},options) || !done.wait(10000))throw std::runtime_error("Oracle context query timed out");return qvariant_cast<QueryOutcome>(done.takeFirst()[0]);};
+        auto result=run("SELECT SYS_CONTEXT('USERENV','CURRENT_SCHEMA'),USER FROM dual");QVERIFY2(result.result.error.isEmpty(),qPrintable(result.result.error));QCOMPARE(result.result.rows[0][0].toString(),QString("QUESAIL_NAMESPACE_ADMIN"));QCOMPARE(result.result.rows[0][1].toString(),p_.user);options.autoCommit=false;result=run("INSERT INTO QUESAIL_OWNED.QUERY_CTX_TX VALUES(1)");QVERIFY2(result.result.error.isEmpty(),qPrintable(result.result.error));QCOMPARE(result.transactionState,TransactionState::Active);options.schema=p_.user;result=run("SELECT 1 FROM dual");QVERIFY(result.result.error.contains("先提交"));QCOMPARE(result.transactionState,TransactionState::Active);options.schema="QUESAIL_NAMESPACE_ADMIN";options.transaction=TransactionAction::Rollback;result=run({});QCOMPARE(result.transactionState,TransactionState::Idle);options.autoCommit=true;options.transaction=TransactionAction::None;options.schema=p_.user;result=run("SELECT SYS_CONTEXT('USERENV','CURRENT_SCHEMA') FROM dual");QVERIFY2(result.result.error.isEmpty(),qPrintable(result.result.error));QCOMPARE(result.result.rows[0][0].toString(),p_.user);options.schema.clear();result=run("SELECT SYS_CONTEXT('USERENV','CURRENT_SCHEMA') FROM dual");QVERIFY2(result.result.error.isEmpty(),qPrintable(result.result.error));QCOMPARE(result.result.rows[0][0].toString(),p_.user);
     }catch(const std::exception& e){QFAIL(e.what());}}
     void createUsersWithQuotasAndReportPartialGrants(){try{
-        using namespace navidog;auto admin=p_;admin.id+="-admin";admin.user="NAVIDOG_NAMESPACE_ADMIN";admin.password=adminPassword_;auto token=cancellation();
-        auto options=loadNamespaceOptions(admin,NamespaceKind::Schema,token);QVERIFY2(options.error.isEmpty(),qPrintable(options.error));QVERIFY2(options.tablespaces.contains("NAVIDOG_DATA"),qPrintable("Visible permanent tablespaces: "+options.tablespaces.join(", ")));QVERIFY(options.temporaryTablespaces.contains("TEMP"));
-        NamespaceDraft d;d.kind=NamespaceKind::Schema;d.name="USER_CREATED_OWNED";d.password="N9_"+QUuid::createUuid().toString(QUuid::Id128).left(16);d.defaultTablespace="NAVIDOG_DATA";d.temporaryTablespace="TEMP";d.quotaMiB=5;
+        using namespace quesail;auto admin=p_;admin.id+="-admin";admin.user="QUESAIL_NAMESPACE_ADMIN";admin.password=adminPassword_;auto token=cancellation();
+        auto options=loadNamespaceOptions(admin,NamespaceKind::Schema,token);QVERIFY2(options.error.isEmpty(),qPrintable(options.error));QVERIFY2(options.tablespaces.contains("QUESAIL_DATA"),qPrintable("Visible permanent tablespaces: "+options.tablespaces.join(", ")));QVERIFY(options.temporaryTablespaces.contains("TEMP"));
+        NamespaceDraft d;d.kind=NamespaceKind::Schema;d.name="USER_CREATED_OWNED";d.password="N9_"+QUuid::createUuid().toString(QUuid::Id128).left(16);d.defaultTablespace="QUESAIL_DATA";d.temporaryTablespace="TEMP";d.quotaMiB=5;
         auto result=createNamespace(admin,d,token);QVERIFY2(result.applied,qPrintable(result.error));QVERIFY(!result.partial);auto user=p_;user.id+="-created";user.user=d.name;user.password=d.password;auto login=connectDatabase(user);QCOMPARE(login->execute("SELECT USER FROM dual",{},token).rows[0][0].toString(),d.name);login.reset();
-        auto db=connectDatabase(admin);auto row=db->executeBound("SELECT default_tablespace,temporary_tablespace,account_status FROM dba_users WHERE username=:1",{d.name},{},token).rows[0];QCOMPARE(row[0].toString(),QString("NAVIDOG_DATA"));QCOMPARE(row[1].toString(),QString("TEMP"));QCOMPARE(row[2].toString(),QString("OPEN"));QCOMPARE(db->executeBound("SELECT max_bytes FROM dba_ts_quotas WHERE username=:1 AND tablespace_name='NAVIDOG_DATA'",{d.name},{},token).rows[0][0].toLongLong(),5LL*1024*1024);
+        auto db=connectDatabase(admin);auto row=db->executeBound("SELECT default_tablespace,temporary_tablespace,account_status FROM dba_users WHERE username=:1",{d.name},{},token).rows[0];QCOMPARE(row[0].toString(),QString("QUESAIL_DATA"));QCOMPARE(row[1].toString(),QString("TEMP"));QCOMPARE(row[2].toString(),QString("OPEN"));QCOMPARE(db->executeBound("SELECT max_bytes FROM dba_ts_quotas WHERE username=:1 AND tablespace_name='QUESAIL_DATA'",{d.name},{},token).rows[0][0].toLongLong(),5LL*1024*1024);
         result=createNamespace(admin,d,token);QVERIFY(!result.applied);QVERIFY(!result.partial);QVERIFY(!result.error.contains(d.password));
         d.name="USER_LOCKED_OWNED";d.grantSession=false;d.accountLocked=true;result=createNamespace(admin,d,token);QVERIFY2(result.applied,qPrintable(result.error));QCOMPARE(db->executeBound("SELECT account_status FROM dba_users WHERE username=:1",{d.name},{},token).rows[0][0].toString(),QString("LOCKED"));
         // This fixture may CREATE USER but has no ADMIN OPTION for CREATE SESSION.
         d.name="USER_PARTIAL_OWNED";d.grantSession=true;result=createNamespace(p_,d,token);QVERIFY(!result.applied);QVERIFY(result.partial);QVERIFY(result.error.contains("用户已创建"));QVERIFY(!result.error.contains(d.password));QCOMPARE(db->executeBound("SELECT count(*) FROM all_users WHERE username=:1",{d.name},{},token).rows[0][0].toInt(),1);
     }catch(const std::exception& e){QFAIL(e.what());}}
     void namespaceDropPreservesNonemptyOracleSchemas(){try {
-        using namespace navidog;
+        using namespace quesail;
         QVERIFY(sqlPlus("ALTER SESSION SET CONTAINER=FREEPDB1;\n"
-                        "GRANT DROP USER TO NAVIDOG_NAMESPACE_ADMIN;\n"
-                        "CREATE USER NAVIDOG_DROP_CASE NO AUTHENTICATION;\n"
-                        "CREATE TABLE NAVIDOG_DROP_CASE.retained(id NUMBER);"));
+                        "GRANT DROP USER TO QUESAIL_NAMESPACE_ADMIN;\n"
+                        "CREATE USER QUESAIL_DROP_CASE NO AUTHENTICATION;\n"
+                        "CREATE TABLE QUESAIL_DROP_CASE.retained(id NUMBER);"));
         auto admin=p_;
         admin.id+="-drop";
-        admin.user="NAVIDOG_NAMESPACE_ADMIN";
+        admin.user="QUESAIL_NAMESPACE_ADMIN";
         admin.password=adminPassword_;
-        const QString schema="NAVIDOG_DROP_CASE";
+        const QString schema="QUESAIL_DROP_CASE";
         const auto preview=dropNamespaceSql(admin,NamespaceKind::Schema,schema);
-        QCOMPARE(preview,QString("DROP USER \"NAVIDOG_DROP_CASE\";"));
+        QCOMPARE(preview,QString("DROP USER \"QUESAIL_DROP_CASE\";"));
 
         QueryService service;
         QSignalSpy done(&service,&QueryService::namespaceCompleted);
@@ -712,8 +712,8 @@ END test_package;
         QVERIFY(!refused.applied);
         QVERIFY2(refused.error.contains("ORA-01922"),qPrintable(refused.error));
         QVERIFY(sqlPlus("ALTER SESSION SET CONTAINER=FREEPDB1;\n"
-                        "SELECT COUNT(*) FROM NAVIDOG_DROP_CASE.retained;\n"
-                        "DROP TABLE NAVIDOG_DROP_CASE.retained PURGE;"));
+                        "SELECT COUNT(*) FROM QUESAIL_DROP_CASE.retained;\n"
+                        "DROP TABLE QUESAIL_DROP_CASE.retained PURGE;"));
         const auto removed=request("owned-drop-empty");
         QVERIFY2(removed.applied,qPrintable(removed.error));
         const auto token=cancellation();
@@ -724,15 +724,15 @@ END test_package;
         QCOMPARE(users.rows.front().front().toInt(),0);
     }catch(const std::exception &e){QFAIL(e.what());}}
     void nativeParametersAndTransactions(){try{
-        using namespace navidog;auto db=connectDatabase(p_);auto token=cancellation();auto r=db->executeBound("SELECT :1 AS txt,:2 AS binary_value,:3 AS null_value FROM dual",{QString("中文 ' 参数"),QByteArray::fromHex("0001ff"),QVariant{}},{},token);QCOMPARE(r.rows[0][0].toString(),QString("中文 ' 参数"));QCOMPARE(r.rows[0][1].toByteArray(),QByteArray::fromHex("0001ff"));QVERIFY(!r.rows[0][2].isValid());
+        using namespace quesail;auto db=connectDatabase(p_);auto token=cancellation();auto r=db->executeBound("SELECT :1 AS txt,:2 AS binary_value,:3 AS null_value FROM dual",{QString("中文 ' 参数"),QByteArray::fromHex("0001ff"),QVariant{}},{},token);QCOMPARE(r.rows[0][0].toString(),QString("中文 ' 参数"));QCOMPARE(r.rows[0][1].toByteArray(),QByteArray::fromHex("0001ff"));QVERIFY(!r.rows[0][2].isValid());
         db->execute("CREATE TABLE ROW_OWNED(ID NUMBER PRIMARY KEY,LABEL VARCHAR2(200),PAYLOAD BLOB,NOTE CLOB)",{},token);r=db->executeBound("INSERT INTO ROW_OWNED(ID,LABEL,PAYLOAD,NOTE) VALUES(:1,:2,:3,:4)",{1,QString("typed ' \\ value"),QByteArray::fromHex("00ff"),QString("长文本")},{},token);QCOMPARE(r.affectedRows,1);QCOMPARE(db->transactionState(),TransactionState::Active);db->transaction(TransactionAction::Rollback,token);QCOMPARE(db->execute("SELECT count(*) FROM ROW_OWNED",{},token).rows[0][0].toInt(),0);
         db->setAutoCommit(true);r=db->executeBound("INSERT INTO ROW_OWNED(ID,LABEL) VALUES(:1,:2)",{1,"committed"},{},token);QCOMPARE(r.affectedRows,1);auto other=connectDatabase(p_);QCOMPARE(other->execute("SELECT count(*) FROM ROW_OWNED",{},token).rows[0][0].toInt(),1);
     }catch(const std::exception& e){QFAIL(e.what());}}
     void queryTypesAreNativeAndAvailableWithoutRows(){try{
-        auto db=navidog::connectDatabase(p_);auto result=db->execute("SELECT CAST(NULL AS VARCHAR2(13 CHAR)),CAST(NULL AS NUMBER(8,2)),CAST(NULL AS RAW(4)) FROM dual WHERE 1=0",{},navidog::cancellation());QVERIFY(result.rows.isEmpty());QCOMPARE(result.columnTypes,QStringList({"VARCHAR2(13)","NUMBER(8,2)","RAW(4)"}));
+        auto db=quesail::connectDatabase(p_);auto result=db->execute("SELECT CAST(NULL AS VARCHAR2(13 CHAR)),CAST(NULL AS NUMBER(8,2)),CAST(NULL AS RAW(4)) FROM dual WHERE 1=0",{},quesail::cancellation());QVERIFY(result.rows.isEmpty());QCOMPARE(result.columnTypes,QStringList({"VARCHAR2(13)","NUMBER(8,2)","RAW(4)"}));
     }catch(const std::exception& e){QFAIL(e.what());}}
     void editableDataPagesPreserveDatesLobsAndRollbackConflicts(){try{
-        using namespace navidog;auto profile=p_;profile.advanced.initialSql="ALTER SESSION SET NLS_DATE_FORMAT='YYYY'; ALTER SESSION SET NLS_TIMESTAMP_FORMAT='YYYY';";auto db=connectDatabase(profile);auto token=cancellation();db->setAutoCommit(true);
+        using namespace quesail;auto profile=p_;profile.advanced.initialSql="ALTER SESSION SET NLS_DATE_FORMAT='YYYY'; ALTER SESSION SET NLS_TIMESTAMP_FORMAT='YYYY';";auto db=connectDatabase(profile);auto token=cancellation();db->setAutoCommit(true);
         db->execute("CREATE TABLE DATA_OWNED(ID NUMBER GENERATED ALWAYS AS IDENTITY PRIMARY KEY,LABEL VARCHAR2(100) UNIQUE,NOTE CLOB,PAYLOAD BLOB,HAPPENED DATE,STAMP TIMESTAMP(9),CALCULATED NUMBER GENERATED ALWAYS AS (ID+10) VIRTUAL)",{},token);
         DataPageRequest request;request.node.kind="table";request.node.schema=profile.user;request.node.object=request.node.name="DATA_OWNED";request.pageSize=1;
         auto page=readDataPage(profile,request,token);QVERIFY2(page.error.isEmpty(),qPrintable(page.error));QVERIFY(page.editable);QVERIFY(!page.schema.columns[0].protectedReason.isEmpty());QVERIFY(!page.schema.columns[6].protectedReason.isEmpty());
@@ -750,27 +750,27 @@ END test_package;
         DataRowChange defaults;defaults.state=DataRowState::Inserted;defaults.values.resize(7);saved=commitDataChanges(profile,page.schema,{defaults},token);QVERIFY2(saved.error.isEmpty(),qPrintable(saved.error));QCOMPARE(saved.inserted,1);
     }catch(const std::exception& e){QFAIL(e.what());}}
     void tableDesignerAndMetadata(){try{
-        using namespace navidog;CatalogNode node;node.kind="table";node.schema=p_.user;node.object=node.name="DESIGN_OWNED";TableDefinition empty,d;d.node=node;TableColumn id;id.name="ID";id.type="NUMBER";id.primaryKey=1;id.nullable=false;d.columns<<id;TableColumn value;value.name="LABEL";value.type="VARCHAR2(50)";value.comment="说明";d.columns<<value;d.comment="自有测试表";TableObject index;index.name="DESIGN_IDX_OWNED";index.expression="LABEL";d.objects<<index;TableObject check;check.kind=TableObjectKind::Check;check.name="DESIGN_CHECK_OWNED";check.expression="ID>0";d.objects<<check;
+        using namespace quesail;CatalogNode node;node.kind="table";node.schema=p_.user;node.object=node.name="DESIGN_OWNED";TableDefinition empty,d;d.node=node;TableColumn id;id.name="ID";id.type="NUMBER";id.primaryKey=1;id.nullable=false;d.columns<<id;TableColumn value;value.name="LABEL";value.type="VARCHAR2(50)";value.comment="说明";d.columns<<value;d.comment="自有测试表";TableObject index;index.name="DESIGN_IDX_OWNED";index.expression="LABEL";d.objects<<index;TableObject check;check.kind=TableObjectKind::Check;check.name="DESIGN_CHECK_OWNED";check.expression="ID>0";d.objects<<check;
         auto result=applyTableChanges(p_,empty,d,cancellation());QVERIFY2(result.error.isEmpty(),qPrintable(result.error));QVERIFY2(result.refreshError.isEmpty(),qPrintable(result.refreshError));QCOMPARE(result.definition.columns.size(),2);QCOMPARE(result.definition.comment,d.comment);auto before=result.definition;auto after=before;TableColumn extra;extra.name="NOTE";extra.type="VARCHAR2(100)";after.columns<<extra;result=applyTableChanges(p_,before,after,cancellation());QVERIFY2(result.error.isEmpty(),qPrintable(result.error));QCOMPARE(result.definition.columns.size(),3);
     }catch(const std::exception& e){QFAIL(e.what());}}
     void routineDefinitionCompilationAndImplicitOutputs(){try{
-        using namespace navidog;CatalogNode node;node.kind="function";node.schema=p_.user;node.object=node.name="FUNCTION_OWNED";SourceDefinition empty;auto result=applySourceChanges(p_,empty,node,sourceTemplate(p_,node),false,cancellation());QVERIFY2(result.applied,qPrintable(result.error));QVERIFY2(result.refreshError.isEmpty(),qPrintable(result.refreshError));QVERIFY2(result.warning.isEmpty(),qPrintable(result.warning));auto db=connectDatabase(p_);QCOMPARE(db->execute("SELECT FUNCTION_OWNED(8) FROM dual",{},cancellation()).rows[0][0].toInt(),8);
+        using namespace quesail;CatalogNode node;node.kind="function";node.schema=p_.user;node.object=node.name="FUNCTION_OWNED";SourceDefinition empty;auto result=applySourceChanges(p_,empty,node,sourceTemplate(p_,node),false,cancellation());QVERIFY2(result.applied,qPrintable(result.error));QVERIFY2(result.refreshError.isEmpty(),qPrintable(result.refreshError));QVERIFY2(result.warning.isEmpty(),qPrintable(result.warning));auto db=connectDatabase(p_);QCOMPARE(db->execute("SELECT FUNCTION_OWNED(8) FROM dual",{},cancellation()).rows[0][0].toInt(),8);
         auto before=result.definition;auto sql=before.sql;sql.replace("RETURN p_value;","RETURN p_value+1;");result=applySourceChanges(p_,before,node,sql,false,cancellation());QVERIFY2(result.applied,qPrintable(result.error));QVERIFY2(result.warning.isEmpty(),qPrintable(result.warning));QCOMPARE(db->execute("SELECT FUNCTION_OWNED(8) FROM dual",{},cancellation()).rows[0][0].toInt(),9);
         node.kind="procedure";node.object=node.name="OUTPUT_OWNED";auto create="CREATE PROCEDURE "+quoteIdentifier(p_.user,p_.driver)+".OUTPUT_OWNED(P_INPUT IN NUMBER,P_OUTPUT OUT NUMBER) AS BEGIN P_OUTPUT:=NVL(P_INPUT,0)+1; END;";result=applySourceChanges(p_,empty,node,create,false,cancellation());QVERIFY2(result.applied,qPrintable(result.error));QVERIFY2(result.warning.isEmpty(),qPrintable(result.warning));auto call=sourceCallSql(p_,result.definition);QueryService service;QSignalSpy done(&service,&QueryService::completed);QVERIFY(service.run(p_,call));QVERIFY(done.wait(5000));auto outcome=qvariant_cast<QueryOutcome>(done.takeFirst()[0]);QVERIFY2(outcome.result.error.isEmpty(),qPrintable(outcome.result.error));QVERIFY(outcome.results.size()>=2);QCOMPARE(outcome.results[1].rows[0][0].toInt(),1);
     }catch(const std::exception& e){QFAIL(e.what());}}
     void explainPreservesOriginalTransactionsAndNeverRunsDelete(){try{
-        using namespace navidog;auto db=connectDatabase(p_);auto token=cancellation();db->setAutoCommit(true);db->execute("CREATE TABLE PLAN_OWNED(ID NUMBER PRIMARY KEY)",{},token);db->execute("INSERT INTO PLAN_OWNED VALUES(1)",{},token);
+        using namespace quesail;auto db=connectDatabase(p_);auto token=cancellation();db->setAutoCommit(true);db->execute("CREATE TABLE PLAN_OWNED(ID NUMBER PRIMARY KEY)",{},token);db->execute("INSERT INTO PLAN_OWNED VALUES(1)",{},token);
         QueryService service;QSignalSpy done(&service,&QueryService::completed);QueryExecutionOptions options;options.sessionId="owned-plan-transaction";options.autoCommit=false;auto run=[&](QString text){if(!service.run(p_,text,{},options) || !done.wait(5000))throw std::runtime_error("plan test timed out");return qvariant_cast<QueryOutcome>(done.takeFirst()[0]);};
         auto result=run("INSERT INTO PLAN_OWNED VALUES(2)");QVERIFY2(result.result.error.isEmpty(),qPrintable(result.result.error));QCOMPARE(result.transactionState,TransactionState::Active);options.explain=true;result=run("DELETE FROM PLAN_OWNED WHERE ID=1");QVERIFY(result.explained);QVERIFY2(result.result.error.isEmpty(),qPrintable(result.result.error));QVERIFY(!result.result.rows.isEmpty());QCOMPARE(result.transactionState,TransactionState::Active);QCOMPARE(db->execute("SELECT count(*) FROM PLAN_OWNED",{},token).rows[0][0].toInt(),1);
         options.explain=false;options.transaction=TransactionAction::Rollback;result=run({});QCOMPARE(result.transactionState,TransactionState::Idle);QCOMPARE(db->execute("SELECT count(*) FROM PLAN_OWNED",{},token).rows[0][0].toInt(),1);
     }catch(const std::exception& e){QFAIL(e.what());}}
     void parallelQueriesUseThreadOwnedOciSessions(){try{
-        using namespace navidog;QueryService service;QSignalSpy done(&service,&QueryService::completed);QueryExecutionOptions first,second;first.sessionId="owned-oracle-slow";second.sessionId="owned-oracle-other";
+        using namespace quesail;QueryService service;QSignalSpy done(&service,&QueryService::completed);QueryExecutionOptions first,second;first.sessionId="owned-oracle-slow";second.sessionId="owned-oracle-other";
         QVERIFY(service.run(p_,"BEGIN DBMS_SESSION.SLEEP(20); END;\n/",{},first));QVERIFY(service.run(p_,"BEGIN DBMS_SESSION.SLEEP(0.3); END;\n/\nSELECT 53 FROM dual;",{},second));
         QTimer::singleShot(100,&service,[&]{service.cancelQuery(p_.id,p_.database,first.sessionId);});QTRY_COMPARE_WITH_TIMEOUT(done.count(),2,10000);bool stopped=false,success=false;for(auto event:done){auto result=qvariant_cast<QueryOutcome>(event[0]);if(result.sessionId==first.sessionId){QVERIFY(result.result.cancelled);QVERIFY(result.sessionClosed);stopped=true;}else{QVERIFY2(result.result.error.isEmpty(),qPrintable(result.result.error));QVERIFY(!result.result.cancelled);QCOMPARE(result.result.rows[0][0].toInt(),53);success=true;}}QVERIFY(stopped && success);QCOMPARE(service.sessionCount(),1);
     }catch(const std::exception& e){QFAIL(e.what());}}
     void queryCancellationUsesOciBreak(){try{
-        using namespace navidog;QueryService service;QSignalSpy done(&service,&QueryService::completed);
+        using namespace quesail;QueryService service;QSignalSpy done(&service,&QueryService::completed);
         // Establish the session first, so this exercises OCI cancellation during
         // execution rather than merely cancelling a cold connection attempt.
         QVERIFY(service.run(p_,"SELECT 1 FROM dual"));QVERIFY(done.wait(10000));auto warm=qvariant_cast<QueryOutcome>(done.takeFirst()[0]);QVERIFY2(warm.result.error.isEmpty(),qPrintable(warm.result.error));

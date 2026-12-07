@@ -1,12 +1,12 @@
-#include "navidog/sqlserver_dependency_drop.hpp"
-#include "navidog/database_tools.hpp"
+#include "quesail/sqlserver_dependency_drop.hpp"
+#include "quesail/database_tools.hpp"
 
 #include <algorithm>
 #include <QHash>
 #include <QSet>
 #include <QVersionNumber>
 
-namespace navidog {
+namespace quesail {
 namespace {
 constexpr auto driver = DatabaseKind::SQLServer;
 

@@ -1,4 +1,4 @@
-# Navidog 0.58.6
+# Quesail 0.58.6
 
 - Edit GBase 8a EXPRESS table data and eligible query results with an enforced global HASH primary key and standard cluster transactions.
 - Manage primary keys and generate test records using native GBase 8a DDL and transactions.

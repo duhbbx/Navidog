@@ -19,11 +19,11 @@ public:
     ~ErPane() override;
     bool dirty() const { return dirty_; }
     bool busy() const { return bool(cancellation_); }
-    const navidog::er::Project& project() const { return project_; }
-    void useProject(navidog::er::Project);
-    void importFrom(navidog::ConnectionProfile, navidog::er::ImportOptions);
-    void compareWith(navidog::ConnectionProfile, navidog::er::ImportOptions);
-    void loadDetails(int index, navidog::ConnectionProfile);
+    const quesail::er::Project& project() const { return project_; }
+    void useProject(quesail::er::Project);
+    void importFrom(quesail::ConnectionProfile, quesail::er::ImportOptions);
+    void compareWith(quesail::ConnectionProfile, quesail::er::ImportOptions);
+    void loadDetails(int index, quesail::ConnectionProfile);
     void openFile(const QString& path);
     void restore(const QJsonObject&);
     bool saveFile(bool choosePath = false);
@@ -41,27 +41,27 @@ signals:
     void titleChanged(const QString&);
 
 private:
-    navidog::er::Project project_;
-    navidog::er::Graph graph_;
-    navidog::Cancellation cancellation_;
+    quesail::er::Project project_;
+    quesail::er::Graph graph_;
+    quesail::Cancellation cancellation_;
     QString filePath_, draftDirectory_, draftId_, draftOrigin_;
     bool dirty_ = false, syncing_ = false, hasProject_ = true;
     int selected_ = -1;
     QListView* list_;
     ErTableList* tableList_;
-    navidog::ui::er::Canvas* canvas_;
+    quesail::ui::er::Canvas* canvas_;
     QLabel *status_, *selectedInfo_, *zoom_;
     QComboBox *groups_, *layouts_, *grouping_;
     QLineEdit* search_;
     QTimer* filterTimer_;
     QToolButton *edit_, *link_, *remove_, *details_, *stop_, *save_, *ddl_, *export_;
     struct PreparedDiagram {
-        navidog::er::Graph graph;
-        navidog::er::Arrangement scene;
-        navidog::er::SpatialIndex index;
+        quesail::er::Graph graph;
+        quesail::er::Arrangement scene;
+        quesail::er::SpatialIndex index;
     };
-    static PreparedDiagram prepareDiagram(const navidog::er::Project&);
-    void useProject(navidog::er::Project, PreparedDiagram);
+    static PreparedDiagram prepareDiagram(const quesail::er::Project&);
+    void useProject(quesail::er::Project, PreparedDiagram);
     void showDiagram(PreparedDiagram, bool fit, bool keepCardState);
     void rebuild(bool fit = false);
     void refreshList();
@@ -74,7 +74,7 @@ private:
     void removeSelected();
     void showDDL();
     void exportDocuments();
-    navidog::ui::ExportContext modelExportContext() const;
+    quesail::ui::ExportContext modelExportContext() const;
     void readProject(const QString& path, bool userFile);
     void showError(const QString& title,const QString& message);
     QString draftPath() const;

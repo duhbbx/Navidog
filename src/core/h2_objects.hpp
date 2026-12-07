@@ -1,8 +1,8 @@
 #pragma once
-#include "navidog/table_design.hpp"
-#include "navidog/source_design.hpp"
+#include "quesail/table_design.hpp"
+#include "quesail/source_design.hpp"
 
-namespace navidog {
+namespace quesail {
 bool h2MaterializedViews(const QString& serverVersion);
 bool h2WritableMaterializedViews(const ConnectionProfile&,const QString& serverVersion);
 bool h2WritableBaseTable(Database&,const CatalogNode&,const Cancellation&);

@@ -1,8 +1,8 @@
 #pragma once
-#include "navidog/sql/compiler/compiler.hpp"
+#include "quesail/sql/compiler/compiler.hpp"
 #include <algorithm>
 
-namespace navidog::sql::compiler {
+namespace quesail::sql::compiler {
 inline bool supportsOracleMultiColumnList(const LanguageOptions &options) {
   return options.oracleAtLeast(12) &&
       (options.oracleMajor != 12 || options.oracleReleaseUpdate.value_or(2) >= 2);
@@ -41,4 +41,4 @@ bool oracleUnboundedRangeEnd(const OraclePartitionDescriptor<Name> &partition) {
 void validateOraclePartition(Compilation &, const ModelStatement &);
 void validateOraclePartitionExpression(Compilation &, const ModelStatement &, ExprId, bool rejectNull = false);
 void validateOraclePartitionOperation(Compilation &, const ModelStatement &, const CatalogSnapshot *);
-} // namespace navidog::sql::compiler
+} // namespace quesail::sql::compiler

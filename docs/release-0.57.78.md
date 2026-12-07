@@ -1,4 +1,4 @@
-# Navidog 0.57.78
+# Quesail 0.57.78
 
 - Vertica parses standard, live aggregate and Top-K projection definitions, with column encoding, grouped storage, segmentation, K-safety and partition ranges. The script catalog tracks projection columns, rename, enable, disable and drop. Query diagnostics resolve the anchor table and projection layout references.
 - Teradata parses count and fraction sampling, replacement, randomized allocation, and conditional strata. Local checks cover sample limits, exact fraction sums, SAMPLEID scope, and clauses that are incompatible with sampling.

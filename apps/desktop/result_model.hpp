@@ -1,5 +1,5 @@
 #pragma once
-#include "navidog/types.hpp"
+#include "quesail/types.hpp"
 #include <QAbstractTableModel>
 
 class ResultModel final : public QAbstractTableModel {
@@ -19,11 +19,11 @@ public:
     int columnCount(const QModelIndex& parent = {}) const override { return parent.isValid() ? 0 : result_.columns.size(); }
     QVariant data(const QModelIndex&, int role) const override;
     QVariant headerData(int, Qt::Orientation, int role) const override;
-    void appendPreview(const navidog::QueryResult &);
-    void finishPreview(const navidog::QueryResult &);
-    void setResult(navidog::QueryResult result);
-    const navidog::QueryResult& result() const { return result_; }
-    navidog::QueryResult displayedResult() const;
+    void appendPreview(const quesail::QueryResult &);
+    void finishPreview(const quesail::QueryResult &);
+    void setResult(quesail::QueryResult result);
+    const quesail::QueryResult& result() const { return result_; }
+    quesail::QueryResult displayedResult() const;
     const QVector<SortColumn>& sortColumns() const { return sort_; }
     const std::optional<Filter>& filter() const { return filter_; }
     const QString& whereFilter() const { return whereFilter_; }
@@ -34,7 +34,7 @@ public:
     bool hasView() const { return hasFilter() || !sort_.isEmpty(); }
 private:
     void rebuildView();
-    navidog::QueryResult result_;
+    quesail::QueryResult result_;
     std::optional<Filter> filter_;
     QString whereFilter_;
     QVector<int> whereRows_;

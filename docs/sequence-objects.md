@@ -119,7 +119,7 @@ The vendor's V953 product manual (2024-02-01 edition, downloaded from the offici
 - Form-generated service lifecycles passed against owned PostgreSQL 18, MariaDB 11.4, GreatSQL 8.4.4-5, Oracle Free 23.26.1, SQL Server 2022 (16.00.4325), Firebird 5.0.4 and 3.0.13, plus temporary DuckDB, H2 2.3.232, HSQLDB 2.7.4 and Derby 10.17 embedded/network databases. SQL Server used verified official ODBC 18.7.2.1 files with a private ODBCSYSINI directory; no system driver registration was changed.
 - Other registered vendors retain their prior live-service validation limits; form contract coverage does not certify every vendor/server version. Existing-only advanced clauses remain available through the retained SQL definition editor.
 - PolarDB-X Standard Edition's owned 8.4.21 kernel also passed form-generated NUMBER and TIMESTAMP creation, metadata/definition round trips and deletion. TDSQL maximum/cache keyword prefixes are checked against the [official CREATE syntax](https://cloud.tencent.com/document/product/557/47526); a live TDSQL service remains pending.
-- The standalone macOS app passed signature, version, icon and isolated demo startup checks. Its review bundle is `build/sequence-parameter-preview/Navidog.app`; the installed application was not replaced. Disposable service containers and the owned Derby server were removed immediately after their tests.
+- The standalone macOS app passed signature, version, icon and isolated demo startup checks. Its review bundle is `build/sequence-parameter-preview/Quesail.app`; the installed application was not replaced. Disposable service containers and the owned Derby server were removed immediately after their tests.
 
 ### 0.57.15 additions
 
@@ -134,23 +134,23 @@ The vendor's V953 product manual (2024-02-01 edition, downloaded from the offici
 
 - All 23 CTest targets passed on the final revision (70.66 seconds), including native connection registration, sequence contracts and restored TIME read-only workspaces.
 - GreatSQL 8.4.4-5 passed create, list, properties/DDL, ALTER, progress preservation and deletion against a newly created disposable container. A real cache-allocation change exposed START_WITH volatility; the conflict signature now excludes it. This brings real sequence-service coverage to 14 database products across the baseline and this update.
-- The DoltgreSQL native preset and pg_sequence catalog queries passed a protocol lifecycle test against owned PostgreSQL 18. This checks Navidog's protocol routing and query contract; it is not a live DoltgreSQL server test.
+- The DoltgreSQL native preset and pg_sequence catalog queries passed a protocol lifecycle test against owned PostgreSQL 18. This checks Quesail's protocol routing and query contract; it is not a live DoltgreSQL server test.
 - PolarDB-X and DoltgreSQL vendor service tests remain pending. Primary image downloads failed with TLS/timeouts, and a mirror returned an invalid layer. No unverified image was executed. Typed PolarDB-X metadata, namespace mismatches, volatile allocation fields and TIME editing restrictions are covered by contract tests. DoltgreSQL 1.4 CREATE/ALTER/rename capabilities were checked against upstream source.
-- The 0.57.7 standalone macOS bundle passed version, embedded-icon and code-signature checks, launched in an isolated demo workspace, ran its demo query and exited successfully. A newer 0.57.8 app was installed concurrently by other work; it was not replaced. The review bundle remains in `build/sequence-preview-0577/Navidog.app`.
+- The 0.57.7 standalone macOS bundle passed version, embedded-icon and code-signature checks, launched in an isolated demo workspace, ran its demo query and exited successfully. A newer 0.57.8 app was installed concurrently by other work; it was not replaced. The review bundle remains in `build/sequence-preview-0577/Quesail.app`.
 - All temporary service containers from this update were removed immediately after testing. Stalled task-owned image downloads and incomplete host-side image archives were cleaned up.
 
-Run the smaller new-adapter checks with `python3 scripts/test-sequence-objects.py --engines greatsql doltgres-protocol`. To run the actual vendor fixtures, pre-download the official images and select `--engines doltgres polardbx`. The owned PolarDB-X all-in-one fixture also requires its initial image password through the `NAVIDOG_SEQUENCE_POLARDBX_BOOTSTRAP_PASSWORD` environment variable; it creates a temporary account with a separate random password. No password belongs in source or a checked-in fixture.
+Run the smaller new-adapter checks with `python3 scripts/test-sequence-objects.py --engines greatsql doltgres-protocol`. To run the actual vendor fixtures, pre-download the official images and select `--engines doltgres polardbx`. The owned PolarDB-X all-in-one fixture also requires its initial image password through the `QUESAIL_SEQUENCE_POLARDBX_BOOTSTRAP_PASSWORD` environment variable; it creates a temporary account with a separate random password. No password belongs in source or a checked-in fixture.
 
 ### Baseline 0.57.6 coverage
 
 Validated on macOS arm64 with Qt 6.10.2, based on main 53ca0f37:
 
 - All 23 CTest targets passed in one full run (70.10 seconds), including the UI and PostgreSQL suites.
-- `navidog-sequence-tests` passed 11 non-network cases, including real temporary DuckDB and H2 2.3.232 lifecycles. Twelve network-service fixtures run only when explicitly provisioned.
+- `quesail-sequence-tests` passed 11 non-network cases, including real temporary DuckDB and H2 2.3.232 lifecycles. Twelve network-service fixtures run only when explicitly provisioned.
 - Owned disposable service tests passed for PostgreSQL 18, MariaDB 11.4, TiDB 8.5.7, CockroachDB 25.2.3, Databend 1.2.925-patch-15, Firebird 3.0.13 and 5.0.4, Oracle Free 23.26.1, SQL Server 2022 (16.00.4325), openGauss Lite 5.0.3, YugabyteDB 2026.1.3, and OceanBase MySQL 4.3.5.5. With DuckDB and H2, this covers 13 database products; Firebird's two versions are one product.
 - Service tests cover create, list, metadata/DDL, generated ALTER drafts where supported, progress preservation, rename where supported, and deletion. Oracle also covers unused SCALE EXTEND, SESSION and KEEP sequences, generated CREATE DDL round trips and rejection of rename from a different schema. Oracle and openGauss were rerun successfully after the final engine-specific fixes.
 - openGauss reports PostgreSQL 9.2.4 through JDBC product metadata. The real server version is read separately for ALTER drafting. The current Lite fixture uses the older MAXVALUE-only alteration path.
-- The standalone macOS bundle passed code-signature, version and embedded-icon checks. Navidog 0.57.6 was installed to `/Applications/Navidog.app`, launched with exactly one running instance and a visible workspace window. All six saved workspace tabs were preserved.
+- The standalone macOS bundle passed code-signature, version and embedded-icon checks. Quesail 0.57.6 was installed to `/Applications/Quesail.app`, launched with exactly one running instance and a visible workspace window. All six saved workspace tabs were preserved.
 
 Run the complete disposable-service matrix with locally installed SDKs and an official openGauss JDBC JAR:
 

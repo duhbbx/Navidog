@@ -1,11 +1,11 @@
-#include "navidog/sql.hpp"
-#include "navidog/sql/firebird_terminator.hpp"
-#include "navidog/sql/sqlserver_control.hpp"
+#include "quesail/sql.hpp"
+#include "quesail/sql/firebird_terminator.hpp"
+#include "quesail/sql/sqlserver_control.hpp"
 #include <algorithm>
 #include <cctype>
 #include <stdexcept>
 #include <sstream>
-namespace navidog::sql {
+namespace quesail::sql {
 namespace {
 std::string upper(std::string_view text){std::string out(text);std::transform(out.begin(),out.end(),out.begin(),[](unsigned char c){return std::toupper(c);});return out;}
 bool postgresAtomicStart(std::string_view source, const std::vector<Token> &tokens,

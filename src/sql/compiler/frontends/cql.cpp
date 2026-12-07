@@ -2,7 +2,7 @@
 #include <charconv>
 #include <unordered_set>
 
-namespace navidog::sql::compiler {
+namespace quesail::sql::compiler {
 
 Parser::DmlGrammar CqlParser::dmlGrammar() const {
   DmlGrammar grammar;
@@ -282,4 +282,4 @@ void validateCqlSemantics(Compilation &c) {
     }
   }
 }
-} // namespace navidog::sql::compiler
+} // namespace quesail::sql::compiler

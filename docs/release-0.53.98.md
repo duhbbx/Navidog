@@ -1,4 +1,4 @@
-# Navidog 0.53.98
+# Quesail 0.53.98
 
 - 数据库和 Schema 的数据字典可导出为 PDF、Word（.docx）或 HTML。
 - PDF 和 Word 包含目录及字段表格。表注释位于表名下方，字段注释位于对应字段行，导出时保留原有换行。

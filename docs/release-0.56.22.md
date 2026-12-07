@@ -1,4 +1,4 @@
-# Navidog 0.56.22
+# Quesail 0.56.22
 
 - 新建、查看和编辑事件使用独立的工作区标签页。事件列表可以保留在旁边，切换标签保留输入，重启后可以恢复未提交的事件草稿。
 - PolarDB MySQL 模式和支持 EVENT 的 OceanBase MySQL 模式接入事件工作区。OceanBase 的事件内容使用单条 SQL。

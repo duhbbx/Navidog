@@ -1,6 +1,6 @@
 #include "parser.hpp"
 
-namespace navidog::sql::compiler {
+namespace quesail::sql::compiler {
 TableSource Parser::postgresJsonTableSource() {
   using Site = PostgresJsonCompletion;
   if (!context_.options.postgresAtLeast(17))
@@ -164,4 +164,4 @@ Parser::postgresJsonTableColumns(std::size_t &count) {
   expect(")");
   return columns;
 }
-} // namespace navidog::sql::compiler
+} // namespace quesail::sql::compiler

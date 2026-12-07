@@ -1,4 +1,4 @@
-# Navidog 0.54.23
+# Quesail 0.54.23
 
 - Open **Tools → Drivers and Runtime** or use the corresponding button in the connection editor to manage optional components. Connections use the managed JDBC JAR unless a custom vendor JAR is selected in Advanced.
 - Download H2, Dameng, KingbaseES, Huawei GaussDB and IBM Db2 JDBC drivers from Maven Central with pinned SHA-256 checksums. UXDB uses the vendor's download page and a locally selected JAR.

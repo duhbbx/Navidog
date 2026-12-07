@@ -1,26 +1,26 @@
-#include "navidog/intersystems.hpp"
+#include "quesail/intersystems.hpp"
 #include "dremio.hpp"
-#include "navidog/informix.hpp"
+#include "quesail/informix.hpp"
 #include "databend_table.hpp"
-#include "navidog/hive_catalog.hpp"
-#include "navidog/bigquery.hpp"
-#include "navidog/impala_catalog.hpp"
-#include "navidog/manticore.hpp"
+#include "quesail/hive_catalog.hpp"
+#include "quesail/bigquery.hpp"
+#include "quesail/impala_catalog.hpp"
+#include "quesail/manticore.hpp"
 #include "postgres_catalog_names.hpp"
 #include "server_accounts_internal.hpp"
-#include "navidog/tdengine.hpp"
-#include "navidog/iotdb.hpp"
-#include "navidog/cnosdb.hpp"
-#include "navidog/snowflake_catalog.hpp"
-#include "navidog/databricks_catalog.hpp"
-#include "navidog/vector_service.hpp"
+#include "quesail/tdengine.hpp"
+#include "quesail/iotdb.hpp"
+#include "quesail/cnosdb.hpp"
+#include "quesail/snowflake_catalog.hpp"
+#include "quesail/databricks_catalog.hpp"
+#include "quesail/vector_service.hpp"
 #include <QRegularExpression>
 #include <QJsonDocument>
 #include <QSet>
 #include <QVersionNumber>
 #include <algorithm>
 
-namespace navidog {
+namespace quesail {
 using E = AccountEngine;
 using P = PrincipalKind;
 using S = AccountScope;
@@ -1960,4 +1960,4 @@ QStringList serverAccountObjects(Database &db, const ConnectionProfile &p, S sco
         return firstColumn(read(db,"SELECT DISTINCT routine_name FROM information_schema.routines WHERE routine_schema="+national+key+" ORDER BY routine_name",cancel));
     return firstColumn(read(db,"SELECT table_name FROM information_schema.tables WHERE table_schema="+national+key+" ORDER BY table_name",cancel));
 }
-} // namespace navidog
+} // namespace quesail

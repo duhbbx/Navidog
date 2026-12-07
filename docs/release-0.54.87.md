@@ -1,4 +1,4 @@
-# Navidog 0.54.87
+# Quesail 0.54.87
 
 - Parse MySQL and MariaDB session table locks with aliases and engine-specific lock modes. Completion suggests tables, views and available lock modes at the cursor.
 - Check table references and duplicate aliases when catalog information is available. Preserve locking syntax in formatting and same-dialect generation.

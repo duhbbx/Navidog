@@ -1,13 +1,13 @@
 #include "optimizer_internal.hpp"
-#include "navidog/sql/compiler/operator_catalog.hpp"
-#include "navidog/sql/optimizer/rel_metadata.hpp"
+#include "quesail/sql/compiler/operator_catalog.hpp"
+#include "quesail/sql/optimizer/rel_metadata.hpp"
 #include <algorithm>
 #include <array>
 #include <cmath>
 #include <charconv>
 #include <tuple>
 
-namespace navidog::sql::optimizer {
+namespace quesail::sql::optimizer {
 namespace {
 struct HepLimit {};
 bool same(const ColumnRef &a,const ColumnRef &b){return a.query==b.query && a.table==b.table && a.name==b.name;}
@@ -5150,4 +5150,4 @@ const char* hepRuleName(HepRule rule) {
   }
   return "UnknownHepRule";
 }
-} // namespace navidog::sql::optimizer
+} // namespace quesail::sql::optimizer

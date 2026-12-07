@@ -1,5 +1,5 @@
-#include "navidog/database.hpp"
-#include "navidog/etcd_commands.hpp"
+#include "quesail/database.hpp"
+#include "quesail/etcd_commands.hpp"
 #include "collector.hpp"
 #include "http_json.hpp"
 #include <QJsonArray>
@@ -7,7 +7,7 @@
 #include <QJsonObject>
 #include <QUrlQuery>
 
-namespace navidog {
+namespace quesail {
 namespace {
 using native::fail;
 constexpr int maxEventSize = 8 * 1024 * 1024;

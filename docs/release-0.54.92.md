@@ -1,4 +1,4 @@
-# Navidog 0.54.92
+# Quesail 0.54.92
 
 - Bind nested Oracle PL/SQL record fields in expressions, assignments and `%TYPE` declarations. Complete each segment of a known record path, including block-qualified variables and catalog-backed row fields.
 - Support nested field destinations in `SELECT INTO`, cursor `FETCH INTO` and dynamic SQL. Retain paths in the model and validate known destination widths and fields.

@@ -1,5 +1,5 @@
-#include "navidog/sql/compiler/operator_catalog.hpp"
-#include "navidog/sql/compiler/dialect_features.hpp"
+#include "quesail/sql/compiler/operator_catalog.hpp"
+#include "quesail/sql/compiler/dialect_features.hpp"
 #include "firebird_numeric.hpp"
 #include "parser.hpp"
 #include <limits>
@@ -8,7 +8,7 @@
 #include <unordered_map>
 #include <unordered_set>
 
-namespace navidog::sql::compiler {
+namespace quesail::sql::compiler {
 namespace {
 using DialectMask = std::uint64_t;
 static_assert(static_cast<unsigned>(Dialect::Count) <= std::numeric_limits<DialectMask>::digits);
@@ -903,4 +903,4 @@ const char* volatilityName(FunctionVolatility value) {
   default:return "unknown";
   }
 }
-} // namespace navidog::sql::compiler
+} // namespace quesail::sql::compiler

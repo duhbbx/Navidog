@@ -37,7 +37,7 @@ def native_sql(row,sql):
         if row.get('native_explain_only'):raise ValueError('probe cannot be both PREPARE and EXPLAIN')
         if 'NO_BACKSLASH_ESCAPES' not in row.get('mysql_sql_mode','').split(','):
             sql=sql.replace('\\','\\\\')
-        return "PREPARE navidog_grammar_stmt FROM '"+sql.replace("'","''")+"';"
+        return "PREPARE quesail_grammar_stmt FROM '"+sql.replace("'","''")+"';"
     return ('EXPLAIN ' if row.get('native_explain_only') else '')+sql
 
 
@@ -48,8 +48,8 @@ def server(args,docker,image,client_image):
         '--cpus','2','--memory','1g','--pids-limit','128']
     if args.engine=='tidb':
         command+=['--tmpfs','/tmp:rw,size=512m,mode=1777','-e','GOMEMLIMIT=768MiB',
-            '-e','GOMAXPROCS=2',image,'--store=unistore','--path=/tmp/navidog-tidb',
-            '--log-file=/tmp/navidog-tidb.log']
+            '-e','GOMAXPROCS=2',image,'--store=unistore','--path=/tmp/quesail-tidb',
+            '--log-file=/tmp/quesail-tidb.log']
     else:
         variable='MARIADB_ALLOW_EMPTY_ROOT_PASSWORD' if args.engine=='mariadb' else 'MYSQL_ALLOW_EMPTY_PASSWORD'
         command+=['--tmpfs','/var/lib/mysql:rw,size=512m', '-e',variable+'=1',image,
@@ -107,7 +107,7 @@ def main():
     parser.add_argument('--context')
     parser.add_argument('--image')
     parser.add_argument('--client-image',default='mysql:8.4')
-    parser.add_argument('--compiler',type=Path,default=Path('build-grammar-audit/bin/navidog-sql'))
+    parser.add_argument('--compiler',type=Path,default=Path('build-grammar-audit/bin/quesail-sql'))
     parser.add_argument('--suite',action='append',choices=['baseline','operators','operator-matrix','delete-shapes','window-arguments','window-runtime','aggregates','function-spacing'])
     parser.add_argument('--output',required=True,type=Path)
     args=parser.parse_args()
@@ -164,7 +164,7 @@ def main():
     counts=Counter()
     snapshot=tempfile.TemporaryDirectory(prefix='nvg-grammar-compiler-',dir=args.output.parent)
     original_compiler=args.compiler.resolve()
-    args.compiler=Path(snapshot.name)/'navidog-sql'
+    args.compiler=Path(snapshot.name)/'quesail-sql'
     shutil.copy2(original_compiler,args.compiler)
     report.update(compiler_path=str(original_compiler),
         compiler_sha256=hashlib.sha256(args.compiler.read_bytes()).hexdigest())

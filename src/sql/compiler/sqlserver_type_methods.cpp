@@ -1,7 +1,7 @@
 #include "sqlserver_type_methods.hpp"
 #include "parser.hpp"
 
-namespace navidog::sql::compiler {
+namespace quesail::sql::compiler {
 namespace {
 constexpr std::array<std::string_view, 5> fixedTypes{{"hierarchyid", "smallint", "bit", "nvarchar(4000)", "xml"}};
 
@@ -57,4 +57,4 @@ bool sqlServerForbiddenXmlValueType(const SqlType &type) {
   return name == "XML" || name == "HIERARCHYID" || name == "GEOMETRY" || name == "GEOGRAPHY" ||
       name == "IMAGE" || name == "TEXT" || name == "NTEXT" || name == "SQL_VARIANT";
 }
-} // namespace navidog::sql::compiler
+} // namespace quesail::sql::compiler

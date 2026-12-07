@@ -1,13 +1,13 @@
-#include "navidog/database_sql.hpp"
-#include "navidog/query_plan.hpp"
-#include "navidog/query_context.hpp"
-#include "navidog/document_commands.hpp"
-#include "navidog/sql.hpp"
+#include "quesail/database_sql.hpp"
+#include "quesail/query_plan.hpp"
+#include "quesail/query_context.hpp"
+#include "quesail/document_commands.hpp"
+#include "quesail/sql.hpp"
 #include <QUuid>
 #include <QDateTime>
 #include <QElapsedTimer>
 #include <array>
-namespace navidog {
+namespace quesail {
 namespace {
 [[noreturn]] void fail(const QString &text) {
   throw std::runtime_error(text.toStdString());
@@ -169,7 +169,7 @@ QueryResult readQueryPlan(const ConnectionProfile &profile, const QString &text,
   }
   if (k == DatabaseKind::Oracle) {
     const auto id =
-        "NAVIDOG_" + QUuid::createUuid().toString(QUuid::Id128).left(16);
+        "QUESAIL_" + QUuid::createUuid().toString(QUuid::Id128).left(16);
     auto planned = checked(
         *db, "EXPLAIN PLAN SET STATEMENT_ID = '" + id + "' FOR " + statement,
         limits, cancel,trace,binding);
@@ -216,8 +216,8 @@ QueryResult readQueryPlan(const ConnectionProfile &profile, const QString &text,
                    limits, cancel,trace,binding));
   if (k == DatabaseKind::TiDB)
     return document(checked(*db, "EXPLAIN FORMAT='row' " + statement, limits, cancel, trace,binding));
-  if (navidog::isMySqlFamily(k) || k==DatabaseKind::OceanBaseOracle)
+  if (quesail::isMySqlFamily(k) || k==DatabaseKind::OceanBaseOracle)
     return document(checked(*db, "EXPLAIN FORMAT=JSON " + statement, limits, cancel,trace,binding));
   fail("当前数据库尚不支持执行计划");
 }
-} // namespace navidog
+} // namespace quesail

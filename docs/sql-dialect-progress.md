@@ -293,7 +293,7 @@
 当用例依赖前一条 SQL 的设置、DDL 或事务状态时，在同一个 `<<SQL` 块内放入整段脚本，用 `script-valid` 或 `script-error 诊断代码` 指定结果。块内可直接写普通 SQL 注释，也可包含函数或存储过程。例子见 [PostgreSQL 会话变量绑定用例](../tests/sql/syntax/postgresql/routine-session-policy.sqltest)。
 
 ```sh
-cmake -S . -B build/compiler -DNAVIDOG_COMPILER_ONLY=ON -DNAVIDOG_BUILD_TESTS=ON
+cmake -S . -B build/compiler -DQUESAIL_COMPILER_ONLY=ON -DQUESAIL_BUILD_TESTS=ON
 cmake --build build/compiler
 ctest --test-dir build/compiler --output-on-failure
 ```
@@ -456,7 +456,7 @@ ctest --test-dir build/compiler --output-on-failure
 - 2026-12-04 · Db2 LUW 增加 45 条独立回归用例。显式表锁支持 `SHARE`、`EXCLUSIVE`、目标表补全及校验、同方言生成。Db2 服务端执行待验证。 [IBM Db2 LUW 表锁文档](https://www.ibm.com/docs/en/db2/11.5.x?topic=statements-lock-table)
 - 2026-12-04 · 达梦 DML 触发器接入行记录作用域、`UPDATE OF`、`REFERENCING`、`WHEN`、字段诊断和补全。加密触发器在独立 DM8 8.1.3.162 执行通过，分别验证了条件成立和跳过触发时的更新结果。 [达梦触发器手册](https://eco.dameng.com/document/dm/zh-cn/pm/trigger)
 - 2026-12-04 · 达梦支持 `FOR CALCULATE`、过程结果集与 `DUAL.DUMMY` 的语义绑定。独立 DM8 8.1.3.162 执行了两种由 IR 生成的定义，计算函数返回 5，过程返回结果集中的值 12。 [达梦 DMSQL SQL 语句](https://eco.dameng.com/document/dm/zh-cn/pm/dm8_sql-sql-statement.html)
-- 2026-12-04 · 达梦 DMSQL 为 `IN` 参数提供写入检查和补全，支持 `OUT IN`、`IF NOT EXISTS` 和 `WITH ENCRYPTION`。独立 DM8 8.1.3.162 成功执行了 Navidog 生成的加密函数，并返回预期结果。 [达梦 DMSQL 程序定义手册](https://eco.dameng.com/document/dm/zh-cn/pm/dm8_sql-definition-deletion.html)
+- 2026-12-04 · 达梦 DMSQL 为 `IN` 参数提供写入检查和补全，支持 `OUT IN`、`IF NOT EXISTS` 和 `WITH ENCRYPTION`。独立 DM8 8.1.3.162 成功执行了 Quesail 生成的加密函数，并返回预期结果。 [达梦 DMSQL 程序定义手册](https://eco.dameng.com/document/dm/zh-cn/pm/dm8_sql-definition-deletion.html)
 - 2026-12-04 · OceanBase Oracle 增加表组添加与移除成员、成组删除列、序列 `ORDER` / `NOORDER` 与 `RESTART`。增加 43 条版本化语法或语义用例，以及编辑器候选、IR 生成和重新解析回归。企业租户仍待实测。 [OceanBase ALTER TABLEGROUP](https://en.oceanbase.com/docs/common-oceanbase-database-10000000001975107) · [OceanBase ALTER SEQUENCE](https://www.oceanbase.com/docs/common-oceanbase-database-cn-1000000002017445)
 - 2026-12-04 · MySQL `ALTER TABLE … CHANGE/MODIFY COLUMN` 的长度和精度参数保持同行。回归覆盖已拆行的 `varchar(256)`、窄列宽下的 `decimal(18, 4)`、三个格式预设，以及 PostgreSQL、Oracle、SQL Server 的类型写法。
 - 2026-12-04 · Firebird 5 增加过程作用域、动态 SQL、数组及分页转换。达梦区分两类自增列。Trino、PrestoSQL 和 OceanBase MySQL 模式通过本轮服务端计划验收。详见 [0.56.92 数据库预览版更新说明](release-0.56.92-database-preview.md)。
@@ -475,7 +475,7 @@ ctest --test-dir build/compiler --output-on-failure
 
 - 2026-12-05 · 科蓝 SUNDB V5.0 按厂商手册覆盖克隆、哈希、范围和列表分片，校验分片键存在、主键及唯一约束包含分片键，以及重复命名和边界形状。神通 OSCAR 依据厂商入门指南覆盖 CREATE TABLESPACE 的数据文件、大小和自动扩展，按模式检查索引与其目标表的名称，识别 `version()`。两者共新增 47 条本地用例，实库对照待做。 [SUNDB V5.0 入门指南](https://www.sundb.com.cn/docs/01-SUNDB%E6%95%B0%E6%8D%AE%E5%BA%93%E7%AE%A1%E7%90%86%E7%B3%BB%E7%BB%9FV5.0-%E5%85%A5%E9%97%A8%E6%8C%87%E5%8D%97.pdf#page=107) [OSCAR 入门指南](https://mkp-res.hc-cdn.com/marketplace/public/app/attachment/20210810/72013327-3397-4781-abd3-7e6bf73b3a4a/2108100339196979.pdf#page=25)
 
-- 2026-12-05 · Vastbase G100 按厂商资料实现行／列存储、列压缩、局部聚簇键、NUMBER、VARCHAR2、NVARCHAR2、CLOB 和字节长度。瀚高桌面连接沿用 PG 模式配置，MySQL 模式可通过 `navidog-sql --dialect highgo-mysql` 选择，`USE` 只切换 schema 并保留当前数据库。两者新增 50 条本地用例。Vastbase 镜像许可过期，HighGo V9 服务暂无可用测试实例，因此均待实库验收。 [Vastbase G100 SQL 参考](https://mkp-res.hc-cdn.com/marketplace/public/app/attachment/80E/2E3/E57/000000000080E2E3E57.20241016090900.46461646773718889648065420517317.pdf#page=28) [HighGo V9 MySQL 兼容语法](https://www.highgo.com/document/v9/zh-cn/compatibility/compMySql3.html)
+- 2026-12-05 · Vastbase G100 按厂商资料实现行／列存储、列压缩、局部聚簇键、NUMBER、VARCHAR2、NVARCHAR2、CLOB 和字节长度。瀚高桌面连接沿用 PG 模式配置，MySQL 模式可通过 `quesail-sql --dialect highgo-mysql` 选择，`USE` 只切换 schema 并保留当前数据库。两者新增 50 条本地用例。Vastbase 镜像许可过期，HighGo V9 服务暂无可用测试实例，因此均待实库验收。 [Vastbase G100 SQL 参考](https://mkp-res.hc-cdn.com/marketplace/public/app/attachment/80E/2E3/E57/000000000080E2E3E57.20241016090900.46461646773718889648065420517317.pdf#page=28) [HighGo V9 MySQL 兼容语法](https://www.highgo.com/document/v9/zh-cn/compatibility/compMySql3.html)
 
 - 2026-12-05 · Apache Flink SQL 独立前端增加 36 条用例。覆盖流表计算列、连接器元数据列、水位线、NOT ENFORCED 主键与分区布置，并按读写方向区分虚拟列。用原生 Flink 2.2.0 TableEnvironment 对照了 11 个场景，包括大小写敏感、毫秒水位线精度、非强制主键、计算列写入限制和重复连接器选项。 [Flink 2.2 流表语法](https://nightlies.apache.org/flink/flink-docs-release-2.2/docs/dev/table/sql/create/)
 

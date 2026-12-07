@@ -1,7 +1,7 @@
 #include "parser.hpp"
 #include <initializer_list>
 
-namespace navidog::sql::compiler {
+namespace quesail::sql::compiler {
 namespace {
 using Access = MySqlHandlerAccess;
 constexpr std::pair<Access, const char *> directions[] = {
@@ -112,4 +112,4 @@ Statement Parser::mysqlHandler() {
   statement.mysqlHandler = std::move(command);
   return statement;
 }
-} // namespace navidog::sql::compiler
+} // namespace quesail::sql::compiler

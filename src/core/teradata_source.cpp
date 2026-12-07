@@ -1,9 +1,9 @@
 #include "teradata_source.hpp"
 #include "jdbc_catalog.hpp"
-#include "navidog/database_tools.hpp"
+#include "quesail/database_tools.hpp"
 #include "table_design_internal.hpp"
 
-namespace navidog {
+namespace quesail {
 namespace {
 constexpr auto kind=DatabaseKind::Teradata;
 using design::fail;
