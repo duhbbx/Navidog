@@ -8252,8 +8252,8 @@ void NativeDriverTest::additionalHttpBrowsersUseBoundedReadPaths() {
             R"({"Databases":[{"id":"owned"}]})","owned"},
         {DatabaseKind::RavenDb,"owned","collections","GET /databases/owned/collections/stats ",
             R"({"Collections":{"owned":1}})","owned"},
-        {DatabaseKind::Artemis,"owned","queues","/QueueNames ",
-            R"({"status":200,"value":["owned"]})","owned"},
+        {DatabaseKind::Artemis,"owned","queues","POST /console/jolokia ",
+            R"({"status":200,"value":"{\"data\":[{\"name\":\"owned\"}],\"count\":1}"})","owned"},
         {DatabaseKind::Sqs,"us-east-1","queues","POST / ",
             R"({"QueueUrls":["http://localhost/123/owned"]})","http://localhost/123/owned"},
         {DatabaseKind::ServiceBus,"sub-id/group/owned","queues","/queues?api-version=2024-01-01",
@@ -8280,6 +8280,7 @@ void NativeDriverTest::additionalHttpBrowsersUseBoundedReadPaths() {
                 if (content.size() < length.match(QString::fromLatin1(header)).captured(1).toInt()) return;
                 const auto lower = header.toLower();
                 bool expected = firstLine.contains(fixture.path);
+                QByteArray reply = fixture.response;
                 if (fixture.driver == DatabaseKind::Sqs) {
                     expected &= lower.contains("x-amz-target: amazonsqs.listqueues") &&
                                 lower.contains("/sqs/aws4_request") &&
@@ -8289,11 +8290,24 @@ void NativeDriverTest::additionalHttpBrowsersUseBoundedReadPaths() {
                                 QJsonDocument::fromJson(content).object().value("pageSize").toInt() <= 200;
                 } else if (fixture.driver == DatabaseKind::CosmosDb) {
                     expected &= lower.contains("authorization: type%3daad") && lower.contains("x-ms-max-item-count:");
+                } else if (fixture.driver == DatabaseKind::Artemis) {
+                    const auto request = QJsonDocument::fromJson(content).object();
+                    const auto arguments = request.value("arguments").toArray();
+                    expected &= request.value("mbean").toString() == R"(org.apache.activemq.artemis:broker="owned")";
+                    if (request.value("type") == "read") {
+                        expected &= request.value("attribute") == "Version";
+                        reply = R"({"status":200,"value":"2.42.0"})";
+                    } else {
+                        expected &= request.value("type") == "exec" &&
+                            request.value("operation") == "listQueues(java.lang.String,int,int)" &&
+                            arguments.size() == 3 && arguments.at(1).toInt() == 1 &&
+                            arguments.at(2).toInt() > 0 && arguments.at(2).toInt() <= 100;
+                    }
                 } else if (fixture.driver == DatabaseKind::ServiceBus) {
                     expected &= lower.contains("authorization: bearer fixture") && firstLine.contains("$top=");
                 }
                 if (expected) ++expectedCalls;
-                const QByteArray body = expected ? QByteArray(fixture.response) : QByteArray("{}");
+                const QByteArray body = expected ? reply : QByteArray("{}");
                 socket->write(QByteArray(expected ? "HTTP/1.1 200 OK" : "HTTP/1.1 404 Not Found") +
                               "\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: " +
                               QByteArray::number(body.size()) + "\r\n\r\n" + body);
