@@ -1,6 +1,7 @@
 #include "vector_service_internal.hpp"
 #include "../drivers/collector.hpp"
 #include <QJsonDocument>
+#include <QRegularExpression>
 #include <QSet>
 #include <algorithm>
 #include <cmath>
@@ -278,7 +279,15 @@ QueryResult decodeMilvusResult(const VectorServiceRequest& request, int status, 
         if (request.operation == "search") fields << "id" << "distance";
         for (const auto& field : request.body.value("outputFields").toArray())
             if (field.toString() != "*") fields << field.toString();
-        return objectRows(data.toArray(), fields, limits, cancel);
+        auto result=objectRows(data.toArray(),fields,limits,cancel);
+        const auto partitions=request.body.value("partitionNames").toArray();
+        if (!result.cancelled && !result.cellTruncated && partitions.size()<=1 &&
+            QStringList{"get","query","search"}.contains(request.operation)) {
+            result.vectorRecordScope={{"database",request.body.value("dbName").toString("default")},
+                {"collection",request.body.value("collectionName").toString()},
+                {"partition",partitions.at(0).toString()}};
+        }
+        return result;
     }
     case ResultShape::Object:
         if (!data.isObject()) fail("Milvus 返回了无效的对象属性。");
@@ -407,4 +416,111 @@ QVector<VectorServiceTemplate> milvusTemplates(const CatalogNode& node) {
     return templates;
 }
 
+}
+
+
+namespace navidog {
+namespace {
+
+QJsonValue milvusPrimaryValue(const CatalogNode& node,const MilvusRecordSchema& schema) {
+    if (schema.primaryType=="VarChar") return node.key;
+    bool ok=false;
+    const auto key=node.key.toLongLong(&ok);
+    if (!ok || QString::number(key)!=node.key) native::fail("Milvus 主键必须是精确的 Int64 整数。");
+#if QT_VERSION < QT_VERSION_CHECK(6,0,0)
+    if (key>9007199254740991LL || key< -9007199254740991LL)
+        native::fail("当前运行时无法精确写入此 Int64 主键。");
+    return double(key);
+#else
+    return key;
+#endif
+}
+
+QString milvusFieldName(const QJsonValue& value) {
+    static const QRegularExpression name(R"(\A[A-Za-z_][A-Za-z0-9_]{0,254}\z)");
+    const auto text=value.toString();
+    if (!name.match(text).hasMatch()) native::fail("Milvus 返回了无效的字段名称。");
+    return text;
+}
+}
+
+MilvusRecordSchema milvusRecordSchema(const QueryResult& result,const QString& collection) {
+    if (result.cancelled || result.truncated || result.cellTruncated || !result.error.isEmpty())
+        native::fail("无法完整读取 Milvus 集合定义。");
+    QHash<QString,QVariant> properties;
+    for (const auto& row:result.rows) properties[row.value(0).toString()]=row.value(1);
+    if (properties.value("collectionName").toString()!=collection)
+        native::fail("请使用实际集合名称查询后再编辑 Milvus 实体。");
+    const auto raw=properties.value("fields").toString().toUtf8();
+    const auto fields=QJsonDocument::fromJson(raw);
+    if (!fields.isArray() || fields.array().isEmpty())
+        native::fail("Milvus 集合定义缺少字段。");
+    MilvusRecordSchema schema;
+    schema.collectionId=properties.value("collectionID").toString();
+    schema.autoId=properties.value("autoId").toBool();
+    for (const auto& entry:fields.array()) {
+        const auto field=entry.toObject();
+        const auto name=milvusFieldName(field.value("name"));
+        const auto type=field.value("type").toString();
+        if (field.value("primaryKey").toBool()) {
+            if (!schema.primaryKey.isEmpty() || (type!="Int64" && type!="VarChar"))
+                native::fail("Milvus 集合必须有一个可识别的主键。");
+            schema.primaryKey=name;
+            schema.primaryType=type;
+            schema.autoId |= field.value("autoId").toBool();
+        }
+        schema.partitionKey |= field.value("partitionKey").toBool();
+        if (field.value("isFunctionOutput").toBool()) schema.generatedFields.insert(name);
+        if (!field.value("primaryKey").toBool() && !field.value("partitionKey").toBool() &&
+            !schema.generatedFields.contains(name)) {
+            schema.fields.insert(name);
+            if (!field.value("nullable").toBool() && !field.contains("defaultValue") && type.endsWith("Vector"))
+                schema.requiredVectors.insert(name);
+        }
+    }
+    if (schema.collectionId.isEmpty() || schema.primaryKey.isEmpty()) native::fail("无法核对 Milvus 集合或主键。");
+    return schema;
+}
+
+QJsonObject milvusRecordRead(const CatalogNode& node,const MilvusRecordSchema& schema) {
+    auto command=vector_service::milvusScope(node);
+    command["operation"]="get";
+    command["id"]=milvusPrimaryValue(node,schema);
+    command["consistencyLevel"]="Strong";
+    command["outputFields"]=QJsonArray{"*"};
+    if (!node.schema.isEmpty()) command["partitionNames"]=QJsonArray{node.schema};
+    return command;
+}
+
+QJsonObject milvusRecordChange(const CatalogNode& node,const MilvusRecordSchema& schema,
+                               const QJsonObject& changes,bool remove) {
+    if (node.schema.isEmpty() && !schema.partitionKey)
+        native::fail("请从一个明确的 Milvus 分区打开实体。");
+    if (!node.schema.isEmpty() && schema.partitionKey)
+        native::fail("按分区键自动路由的集合使用集合范围写入。");
+    auto command=vector_service::milvusScope(node);
+    command["operation"]=remove?"delete":"upsert";
+    if (!node.schema.isEmpty()) command["partitionName"]=node.schema;
+    command["confirm"]=vector_service::confirmation(command);
+    const auto key=milvusPrimaryValue(node,schema);
+    if (remove) {
+        command["filter"]=schema.primaryKey+" == {navidog_record_id}";
+        command["exprParams"]=QJsonObject{{"navidog_record_id",key}};
+    } else {
+        if (schema.autoId) native::fail("当前 Milvus 结果编辑仅支持手动主键集合。");
+        if (schema.partitionKey) native::fail("自动分区键集合仅支持从结果行删除。");
+        if (changes.isEmpty()) native::fail("请修改至少一个字段。");
+        for (auto field=changes.constBegin();field!=changes.constEnd();++field)
+            if (!schema.fields.contains(field.key())) native::fail("只能直接编辑已有普通字段。");
+        auto omitted=schema.requiredVectors;
+        for (auto field=changes.constBegin();field!=changes.constEnd();++field) omitted.remove(field.key());
+        // Omitting a required field prevents a concurrent delete from becoming an insert.
+        if (omitted.isEmpty()) native::fail("请保留至少一个必填向量字段原样，以免意外插入新实体。");
+        auto data=changes;
+        data[schema.primaryKey]=key;
+        command["data"]=QJsonArray{data};
+        command["partialUpdate"]=true;
+    }
+    return command;
+}
 }

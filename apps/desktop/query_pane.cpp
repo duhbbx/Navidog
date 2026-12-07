@@ -512,18 +512,28 @@ void QueryPane::prepareResultGrid(navidog::ui::ObjectGrid* grid) {
             const bool chroma=resultExportDriver==DatabaseKind::ChromaDb;
             const bool weaviate=resultExportDriver==DatabaseKind::Weaviate;
             const bool qdrant=resultExportDriver==DatabaseKind::Qdrant;
-            if (!chroma && !weaviate && !qdrant) return;
+            const bool milvus=resultExportDriver==DatabaseKind::Milvus;
+            if (!chroma && !weaviate && !qdrant && !milvus) return;
             const auto idColumn=source->result().columns.indexOf(vectorScope.value("idColumn","id").toString());
-            if (idColumn<0) return;
+            if (!milvus && idColumn<0) return;
             CatalogNode node;
-            node.kind=chroma?"chromaRecord":weaviate?"weaviateRecord":"qdrantRecord";
-            node.schema=vectorScope.value("tenant").toString();
+            node.kind=chroma?"chromaRecord":weaviate?"weaviateRecord":qdrant?"qdrantRecord":"milvusRecord";
+            node.schema=vectorScope.value(milvus?"partition":"tenant").toString();
             node.database=vectorScope.value("database").toString();
             node.object=vectorScope.value(chroma?"collectionId":"collection").toString();
-            node.key=source->index(index.row(),idColumn).data(Qt::UserRole).toString();
+            if (!milvus) node.key=source->index(index.row(),idColumn).data(Qt::UserRole).toString();
             if (weaviate) node.key=node.key.toLower();
-            if (node.key.isEmpty() || node.object.isEmpty() ||
+            if ((!milvus && node.key.isEmpty()) || node.object.isEmpty() ||
                 (chroma && (node.schema.isEmpty() || node.database.isEmpty()))) return;
+            if (milvus) {
+                QVariantMap cells;
+                const auto& columns=source->result().columns;
+                for (qsizetype i=0;i<columns.size();++i) {
+                    const auto cell=source->index(index.row(),i).data(Qt::UserRole);
+                    if (cell.isValid() && !cell.isNull()) cells.insert(columns.at(i),cell);
+                }
+                node.tableProperties["resultCells"]=cells;
+            }
             if (qdrant) {
                 const auto shardColumn=source->result().columns.indexOf("shard_key");
                 if (shardColumn>=0) {

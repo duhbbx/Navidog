@@ -334,6 +334,165 @@ std::optional<QJsonObject> vectorEntityForm(QWidget* parent, navidog::Connection
 }
 } // namespace
 
+void MainWindow::openMilvusRecordEditor(const QString& id,const navidog::CatalogNode& selected,bool remove,
+                                         const std::function<void()>& refreshed) {
+  const auto target=databaseToolProfile(id,selected);
+  if (!target || target->driver!=navidog::DatabaseKind::Milvus || target->readOnly) return;
+  struct Snapshot {
+    navidog::CatalogNode node;
+    navidog::MilvusRecordSchema schema;
+    QJsonObject values;
+    navidog::QueryResult snapshot;
+  };
+  const auto read=[remove](navidog::Database& database,navidog::CatalogNode node) {
+    const auto send=[&](const QJsonObject& command,navidog::QueryLimits limits) {
+      auto result=database.execute(navidog::vectorServiceCommandText(command),limits,navidog::cancellation());
+      if (!result.error.isEmpty()) throw std::runtime_error(result.error.toStdString());
+      if (result.cancelled || result.truncated || result.cellTruncated)
+        throw std::runtime_error("未能完整读取 Milvus 数据或目录。");
+      return result;
+    };
+    const QJsonObject scope{{"dbName",node.database},{"collectionName",node.object}};
+    auto describe=scope;
+    describe["operation"]="describe";
+    const auto schema=navidog::milvusRecordSchema(send(describe,{128,4*1024*1024,1024*1024}),node.object);
+    if (!remove && (schema.autoId || schema.partitionKey || schema.requiredVectors.isEmpty()))
+      throw std::runtime_error("结果编辑需要手动主键、明确分区和至少一个必填向量字段。");
+    if (!schema.partitionKey && node.schema.isEmpty()) {
+      auto list=scope;
+      list["operation"]="partitions";
+      const auto partitions=send(list,{10000,4*1024*1024,8192});
+      if (partitions.rows.size()!=1)
+        throw std::runtime_error("该集合有多个分区。请从单个分区的查询结果操作。");
+      node.schema=partitions.rows.front().value(0).toString();
+    }
+    if (schema.partitionKey && !node.schema.isEmpty())
+      throw std::runtime_error("请从自动分区键集合的集合级查询结果操作。");
+    if (node.key.isEmpty()) {
+      const auto selectedCells=node.tableProperties.value("resultCells").toMap();
+      const auto key=selectedCells.value(schema.primaryKey);
+      if (!key.isValid() || key.isNull()) throw std::runtime_error("查询结果需包含集合主键。");
+      node.key=key.toString();
+      node.tableProperties.remove("resultCells");
+    }
+    const auto result=send(navidog::milvusRecordRead(node,schema),navidog::vectorRecordReadLimits);
+    if (result.rows.size()!=1 || result.rows.front().value(result.columns.indexOf(schema.primaryKey)).toString()!=node.key)
+      throw std::runtime_error("未能在原分区中确认所选 Milvus 实体。");
+    QJsonObject values;
+    for (qsizetype column=0;column<result.columns.size();++column) {
+      const auto name=result.columns.at(column);
+      if (!schema.fields.contains(name)) continue;
+      const auto cell=result.rows.front().at(column);
+      if (result.columnTypes.value(column)=="JSON") {
+        const auto document=QJsonDocument::fromJson(cell.toString().toUtf8());
+        if (document.isArray()) values[name]=document.array();
+        else if (document.isObject()) values[name]=document.object();
+        else throw std::runtime_error("Milvus 返回了无效的 JSON 属性。");
+      } else values[name]=QJsonValue::fromVariant(cell);
+    }
+    return Snapshot{node,schema,values,result};
+  };
+  status_->setText("正在读取 Milvus 实体及集合结构");
+  runDatabaseJob(this,[target=*target,selected,read] {
+    return read(*navidog::connectDatabase(target),selected);
+  },[this,id,remove,read,refreshed](std::optional<Snapshot> loaded,const QString& error) {
+    if (!loaded) { status_->setText(error.toHtmlEscaped()); return; }
+    const auto profile=databaseToolProfile(id,loaded->node);
+    if (!profile || profile->driver!=navidog::DatabaseKind::Milvus || profile->readOnly) return;
+    const auto before=*loaded;
+    navidog::ui::Dialog dialog(this);
+    dialog.setWindowTitle(remove?"删除 Milvus 实体":"编辑 Milvus 实体");
+    dialog.resize(580,440);
+    auto *form=new QFormLayout(&dialog);
+    QStringList scope{before.node.database,before.node.object};
+    if (!before.node.schema.isEmpty()) scope << before.node.schema;
+    auto *location=new QLabel(scope.join(" / "),&dialog);
+    location->setTextFormat(Qt::PlainText);
+    location->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    form->addRow("集合",location);
+    auto *key=new QLabel(before.node.key,&dialog);
+    key->setTextFormat(Qt::PlainText);
+    key->setWordWrap(true);
+    key->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    form->addRow(before.schema.primaryKey,key);
+    auto *confirmation=new navidog::ui::TextInput(&dialog);
+    auto *editor=new QPlainTextEdit(navidog::vectorServiceCommandText(before.values),&dialog);
+    editor->setObjectName("milvusRecordValues");
+    editor->setReadOnly(remove);
+    if (remove) form->addRow("输入完整主键确认",confirmation);
+    else confirmation->hide();
+    form->addRow("实体数据",editor);
+    if (!remove) {
+      auto *help=new QLabel("只提交改动的字段。至少保留一个必填向量字段原样。",&dialog);
+      help->setWordWrap(true);
+      form->addRow(help);
+    }
+    auto *status=new QLabel(&dialog);
+    status->setTextFormat(Qt::PlainText);
+    status->setWordWrap(true);
+    status->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    status->setStyleSheet("color: #a52121");
+    form->addRow(status);
+    auto *buttons=new QDialogButtonBox(QDialogButtonBox::Ok|QDialogButtonBox::Cancel,&dialog);
+    auto *submit=buttons->button(QDialogButtonBox::Ok);
+    submit->setText(remove?"删除实体":"保存修改");
+    submit->setAutoDefault(false);
+    buttons->button(QDialogButtonBox::Cancel)->setDefault(true);
+    form->addRow(buttons);
+    connect(buttons,&QDialogButtonBox::rejected,&dialog,&QDialog::reject);
+    connect(buttons,&QDialogButtonBox::accepted,&dialog,[&,guard=QPointer<navidog::ui::Dialog>(&dialog)] {
+      QJsonObject changes;
+      QJsonObject command;
+      try {
+        if (remove) {
+          if (confirmation->text()!=before.node.key) throw std::runtime_error("请输入完整主键。");
+        } else {
+          const auto value=navidog::parseVectorServiceCommand(profile->driver,editor->toPlainText().toUtf8());
+          for (auto field=value.constBegin();field!=value.constEnd();++field)
+            if (field.value()!=before.values.value(field.key())) changes[field.key()]=field.value();
+        }
+        command=navidog::milvusRecordChange(before.node,before.schema,changes,remove);
+        navidog::vectorServiceRequest(*profile,command,{});
+      } catch (const std::exception& failure) { status->setText(QString::fromUtf8(failure.what())); return; }
+      dialog.setEnabled(false);
+      runDatabaseJob(this,[profile=*profile,before,command,read,remove] {
+        auto db=navidog::connectDatabase(profile);
+        const auto current=read(*db,before.node);
+        if (current.schema.collectionId!=before.schema.collectionId ||
+            current.schema.primaryKey!=before.schema.primaryKey || current.schema.primaryType!=before.schema.primaryType ||
+            current.schema.fields!=before.schema.fields || current.schema.requiredVectors!=before.schema.requiredVectors ||
+            current.schema.generatedFields!=before.schema.generatedFields || current.schema.autoId!=before.schema.autoId ||
+            current.schema.partitionKey!=before.schema.partitionKey ||
+            current.snapshot.columns!=before.snapshot.columns || current.snapshot.rows!=before.snapshot.rows)
+          throw std::runtime_error("集合或记录在编辑期间发生变化，请重新查询。");
+        auto result=db->execute(navidog::vectorServiceCommandText(command),{1,65536,8192},navidog::cancellation());
+        if (!remove && result.error.isEmpty() && result.affectedRows==1) {
+          const auto output=result.rows.value(0).value(result.columns.indexOf("upsertIds")).toString();
+          const auto ids=QJsonDocument::fromJson(output.toUtf8()).array();
+          if (ids.size()!=1 || ids.at(0).toVariant().toString()!=before.node.key) {
+            result.executionUnknown=true;
+            result.error="Milvus 返回了不同的主键，请重新查询确认服务端状态。";
+          }
+        }
+        return result;
+      },[this,guard,status,submit,refreshed](std::optional<navidog::QueryResult> result,const QString& failure) {
+        if (refreshed) refreshed();
+        if (!guard) { status_->setText("请重新查询，核对 Milvus 实体当前状态。"); return; }
+        if (!result || result->cancelled || result->executionUnknown || !result->error.isEmpty() || result->affectedRows!=1) {
+          guard->setEnabled(true);
+          submit->setEnabled(false);
+          const auto detail=result?result->error:failure;
+          status->setText(detail.isEmpty()?QString("Milvus 未确认记录变更，请重新查询。"):detail);
+          return;
+        }
+        guard->accept();
+        status_->setText("Milvus 实体变更已提交，请重新运行查询。");
+      });
+    });
+    dialog.exec();
+  });
+}
+
 void MainWindow::openVectorRecordEditor(const QString& id,const navidog::CatalogNode& node,
                                          const QString& operation,const std::function<void()>& refreshed) {
   using navidog::DatabaseKind;

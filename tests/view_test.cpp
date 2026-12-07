@@ -1183,6 +1183,61 @@ private slots:
         QVERIFY_EXCEPTION_THROWN(vectorServiceRequest(profile,payloadCommand,{}),std::runtime_error);
     }
 
+    void milvusDirectResultEditingRequiresExactPartitionAndKeepsRequiredVector() {
+        ConnectionProfile profile;
+        profile.driver=DatabaseKind::Milvus;
+        CatalogNode node;
+        node.kind="milvusRecord";
+        node.database="research";
+        node.object="vectors";
+        node.schema="pilot";
+        node.key="-9007199254740993";
+        const auto describe=vectorServiceRequest(profile,{{"operation","describe"},{"dbName",node.database},
+            {"collectionName",node.object}}, {});
+        const auto structure=decodeVectorServiceResult(profile.driver,describe,200,
+            R"({"code":0,"data":{"collectionName":"vectors","collectionID":9007199254740993,"autoId":false,
+               "fields":[{"name":"pk","type":"Int64","primaryKey":true,"nullable":false},
+                         {"name":"label","type":"VarChar","nullable":false},
+                         {"name":"vector","type":"FloatVector","nullable":false}]}})",{},cancellation());
+        const auto schema=milvusRecordSchema(structure,node.object);
+        QCOMPARE(schema.collectionId,"9007199254740993");
+        QCOMPARE(schema.primaryKey,"pk");
+        QCOMPARE(schema.primaryType,"Int64");
+        QCOMPARE(schema.requiredVectors,QSet<QString>{"vector"});
+        const auto selected=vectorServiceRequest(profile,milvusRecordRead(node,schema),navidog::vectorRecordReadLimits);
+        QCOMPARE(selected.path,"/v2/vectordb/entities/get");
+        QCOMPARE(selected.body.value("consistencyLevel").toString(),"Strong");
+        QCOMPARE(selected.body.value("partitionNames").toArray(),QJsonArray{"pilot"});
+        QCOMPARE(selected.body.value("id").toVariant().toLongLong(),-9007199254740993LL);
+        const auto data=decodeVectorServiceResult(profile.driver,selected,200,
+            R"({"code":0,"data":[{"pk":-9007199254740993,"label":"example","vector":[0.5]}]})",
+            navidog::vectorRecordReadLimits,cancellation());
+        QCOMPARE(data.vectorRecordScope.value("partition").toString(),node.schema);
+        QCOMPARE(data.rows.front().value(data.columns.indexOf("pk")).toLongLong(),-9007199254740993LL);
+        const auto change=milvusRecordChange(node,schema,{{"label","replacement"}},false);
+        const auto update=vectorServiceRequest(profile,change,{});
+        QCOMPARE(update.path,"/v2/vectordb/entities/upsert");
+        QCOMPARE(update.body.value("partitionName").toString(),"pilot");
+        QVERIFY(update.body.value("partialUpdate").toBool());
+        auto wire=QJsonDocument(update.body).toJson(QJsonDocument::Compact);
+        QVERIFY(wire.contains(R"("pk":-9007199254740993)"));
+        QVERIFY(!wire.contains(R"("vector":[)"));
+        QVERIFY_EXCEPTION_THROWN(milvusRecordChange(node,schema,{{"vector",QJsonArray{0.6}}},false),std::runtime_error);
+        QVERIFY_EXCEPTION_THROWN(milvusRecordChange(node,schema,{{"pk",9}},false),std::runtime_error);
+        QVERIFY_EXCEPTION_THROWN(milvusRecordSchema(structure,"alias"),std::runtime_error);
+        auto autoId=schema;
+        autoId.autoId=true;
+        QVERIFY_EXCEPTION_THROWN(milvusRecordChange(node,autoId,{{"label","new"}},false),std::runtime_error);
+        const auto erase=vectorServiceRequest(profile,milvusRecordChange(node,schema,{},true),{});
+        QCOMPARE(erase.path,"/v2/vectordb/entities/delete");
+        QCOMPARE(erase.body.value("filter").toString(),"pk == {navidog_record_id}");
+        QCOMPARE(erase.body.value("exprParams").toObject().value("navidog_record_id").toVariant().toLongLong(),-9007199254740993LL);
+        node.schema.clear();
+        QVERIFY_EXCEPTION_THROWN(milvusRecordChange(node,schema,{},true),std::runtime_error);
+        profile.readOnly=true;
+        QVERIFY_EXCEPTION_THROWN(vectorServiceRequest(profile,change,{}),std::runtime_error);
+    }
+
     void milvusUsesScopedNativeRestRequests() {
         ConnectionProfile profile;
         profile.driver = DatabaseKind::Milvus;

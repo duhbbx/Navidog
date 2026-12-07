@@ -2,6 +2,7 @@
 
 #include "navidog/catalog.hpp"
 #include <QJsonObject>
+#include <QSet>
 
 namespace navidog {
 
@@ -36,6 +37,14 @@ QueryResult decodeVectorServiceResult(DatabaseKind, const VectorServiceRequest&,
 QJsonObject vectorServiceCommand(DatabaseKind, const CatalogNode&, bool definition = false);
 QVector<VectorServiceTemplate> vectorServiceTemplates(DatabaseKind, const CatalogNode&);
 QString vectorServiceCommandText(const QJsonObject&);
+struct MilvusRecordSchema {
+    QString collectionId, primaryKey, primaryType;
+    QSet<QString> fields, requiredVectors, generatedFields;
+    bool autoId = false, partitionKey = false;
+};
+MilvusRecordSchema milvusRecordSchema(const QueryResult&,const QString& collection);
+QJsonObject milvusRecordRead(const CatalogNode&,const MilvusRecordSchema&);
+QJsonObject milvusRecordChange(const CatalogNode&,const MilvusRecordSchema&,const QJsonObject& changes,bool remove);
 QJsonObject qdrantRecordRead(const CatalogNode&);
 QJsonObject qdrantRecordChange(const CatalogNode&,const QString& operation,const QJsonObject& changes);
 QJsonObject qdrantRecordPatch(const QJsonObject& snapshot,const QJsonObject& edited);
