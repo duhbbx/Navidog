@@ -1,3 +1,4 @@
+#include "navidog/intersystems.hpp"
 #include "dremio.hpp"
 #include "navidog/kyuubi_backend.hpp"
 #include "navidog/query_context.hpp"
@@ -10,12 +11,16 @@ void applyQuerySchema(Database& db,const ConnectionProfile& profile,const QStrin
         db.setQuerySchema(schema,token);
         return;
     }
-    if (isInterSystems(profile.driver) || isSpanner(profile.driver))
+    if (isSpanner(profile.driver))
         throw std::runtime_error("请在 SQL 中使用 Schema 限定名称");
     if(schema.size()>512 || schema.contains(QChar(0)))throw std::runtime_error("Schema 名称无效");
     if(profile.http.enabled)throw std::runtime_error("HTTP 隧道不保留会话，不能切换默认 Schema；请使用 Schema 限定名称");
     QString sql;
-    if (isStreamingSql(profile.driver)) {
+    if (isInterSystems(profile.driver)) {
+        auto name=schema;
+        name.replace("'","''");
+        sql="SET OPTION DEFAULT_SCHEMA = '"+name+"'";
+    } else if (isStreamingSql(profile.driver)) {
         const auto command=profile.driver==DatabaseKind::RisingWave ?
             "SELECT 1 FROM rw_catalog.rw_schemas WHERE name=$1" :
             "SELECT 1 FROM mz_catalog.mz_schemas s LEFT JOIN mz_catalog.mz_databases d ON s.database_id=d.id"

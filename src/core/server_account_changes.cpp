@@ -1,3 +1,4 @@
+#include "navidog/intersystems.hpp"
 #include "navidog/materialize.hpp"
 #include "dremio.hpp"
 #include "navidog/nacos_accounts.hpp"
@@ -1197,6 +1198,41 @@ QString build(const ConnectionProfile &p, const ServerAccountChange &change, boo
         checkName(change.object,128,false);
         return verb+change.privilege+" ON "+schema+"."+quoteIdentifier(change.object,p.driver)+recipient+
             (change.option?" WITH GRANT OPTION":"");
+    }
+    if (engine==E::InterSystems) {
+        const auto name=change.principal.name;
+        const bool role=change.principal.kind==P::Role;
+        checkName(name,role?64:128,false);
+        if (name.startsWith('%') || name.contains('*') || name.contains('@') || name.contains(',') || name.contains(':') ||
+            QStringList{"_system","superuser","admin","unknownuser","cspsystem","_public"}.contains(name.toLower()) ||
+            name.compare(p.user,Qt::CaseInsensitive)==0)
+            fail("请选择可管理的 InterSystems 用户或角色。");
+        const auto subject=quoteIdentifier(name,p.driver);
+        if (change.action==A::Drop) return QString(role?"DROP ROLE ":"DROP USER ")+subject;
+        if (change.action==A::Create && role) return "CREATE ROLE "+subject;
+        if (change.action==A::Create || change.action==A::Password) {
+            checkName(change.password,32,false);
+            if (change.password.size()<3 || change.password.contains(QChar(39)) || change.password.contains(QChar(10)) ||
+                change.password.contains(QChar(13)))
+                fail("InterSystems SQL 密码须为 3 至 32 个字符，且不能包含单引号或换行。");
+            return QString(change.action==A::Create?"CREATE USER ":"ALTER USER ")+subject+" WITH PASSWORD "+
+                (preview ? QString("'[密码已隐藏]'") : literal(change.password));
+        }
+        const auto revoke=change.action==A::Revoke;
+        const auto verb=QString(revoke?"REVOKE ":"GRANT ");
+        const auto recipient=(revoke?" FROM ":" TO ")+subject;
+        if (change.scope==S::Membership) {
+            checkName(change.object,64,false);
+            if (change.object==name || change.object.contains(',') || change.object.contains(':'))
+                fail("请选择不同的 InterSystems 角色。");
+            return verb+quoteIdentifier(change.object,p.driver)+recipient+
+                (!revoke && change.option?" WITH ADMIN OPTION":"");
+        }
+        CatalogNode target;
+        target.database=p.database; target.schema=change.schema; target.object=change.object;
+        if (isSystemCatalogNode(p.driver,target)) fail("请选择用户 Schema 对象。");
+        return verb+change.privilege+" ON "+interSystemsRelationName(target,p.driver)+recipient+
+            (!revoke && change.option?" WITH GRANT OPTION":"");
     }
     if (engine==E::Materialize) {
         const auto quote=[&](const QString& value) {

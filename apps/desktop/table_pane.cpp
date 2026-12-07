@@ -135,6 +135,7 @@ public:
         else if(kind==K::Dameng)options=QStringList{"INT","BIGINT","SMALLINT","TINYINT","BIT","DECIMAL(18,2)","NUMBER","FLOAT","DOUBLE","VARCHAR(255)","CHAR(1)","DATE","TIME","TIMESTAMP","DATETIME","VARBINARY(255)","CLOB","BLOB"};
         else if(kind==K::SQLServer)options=QStringList{"INT","BIGINT","NVARCHAR(255)","VARCHAR(255)","DECIMAL(18,2)","BIT","DATETIME2","VARBINARY(MAX)"};
         else if(usesTranswarpWarehouse(kind))options=QStringList{"INT","BIGINT","STRING","VARCHAR(255)","DECIMAL(18,2)","BOOLEAN","DATE","TIMESTAMP","BINARY"};
+        else if(isInterSystems(kind))options=QStringList{"INTEGER","BIGINT","VARCHAR","NVARCHAR","DECIMAL","DOUBLE","DATE","TIME","TIMESTAMP","BIT","VARBINARY"};
         else if(isStreamingSql(kind))options=QStringList{"smallint","integer","bigint","varchar","text","numeric","boolean","date","timestamp","timestamptz","jsonb","bytea","integer[]"};
         else if(navidog::usesNativePostgres(kind))options=QStringList{"integer","bigint","varchar(255)","text","numeric(18,2)","boolean","timestamp","date","jsonb","uuid","bytea"};
         else options=QStringList{"INT","BIGINT","VARCHAR(255)","TEXT","DECIMAL(18,2)","TINYINT","DATETIME","TIMESTAMP","DATE","JSON","BLOB"};
@@ -926,6 +927,11 @@ TablePane::TablePane(const navidog::ConnectionProfile& p,const navidog::CatalogN
             ((isSpanner(p.driver) || p.driver==K::SapHana) && type==O::Trigger))
             sections->setTabVisible(tab,false);
         if (p.driver==K::KwDb && (type==O::Trigger || navidog::kwdbTimeSeries(n))) sections->setTabVisible(tab,false);
+        if (isInterSystems(p.driver)) {
+            if (type==O::Check || type==O::Trigger) sections->setTabVisible(tab,false);
+            if (type==O::Index) for (const auto column:{4,5,6}) view->hideColumn(column);
+            if (type==O::ForeignKey) for (const auto column:{7,8}) view->hideColumn(column);
+        }
         if (isStreamingSql(p.driver)) {
             if (type!=O::Index) sections->setTabVisible(tab,false);
             else for (const auto column : {2,4,5,6}) view->hideColumn(column);

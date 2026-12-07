@@ -118,11 +118,11 @@ void MainWindow::configureQueryContext(QueryPane *pane, bool preserveInput) {
         ? (pane->palette().window().color().lightness() < 128 ? "color:#ff9b91" : "color:#9c3028")
         : QString{});
   }
-  const bool schemaOnDatabase = navidog::isStreamingSql(p.driver) ||
+  const bool schemaOnDatabase = navidog::isStreamingSql(p.driver) || navidog::isInterSystems(p.driver) ||
                                 p.driver==navidog::DatabaseKind::XuguDb || p.driver==navidog::DatabaseKind::Redshift || navidog::usesNativePostgres(p.driver) ||
                                 navidog::usesPostgresDatabaseCatalogJdbc(p.driver) ||
                                 (navidog::hasAnalyticalJdbcWorkbench(p.driver) && !navidog::analyticalJdbcDatabaseScope(p.driver)) || spark;
-  if (p.http.enabled || navidog::isInterSystems(p.driver) || navidog::isSpanner(p.driver) || (!schemaOnDatabase &&
+  if (p.http.enabled || navidog::isSpanner(p.driver) || (!schemaOnDatabase &&
                          !navidog::usesSchemaAtConnection(p.driver) && !navidog::isTrinoFamily(p.driver) && p.driver!=navidog::DatabaseKind::DuckDb))
     pane->schema.clear();
   const auto database = schemaOnly ? QString{} : pane->database.isEmpty() ? p.database : pane->database;
@@ -155,7 +155,7 @@ void MainWindow::configureQueryContext(QueryPane *pane, bool preserveInput) {
                             p.driver != navidog::DatabaseKind::RabbitMq && p.driver != navidog::DatabaseKind::Kafka && p.driver != navidog::DatabaseKind::RocketMq &&
                             p.driver != navidog::DatabaseKind::ZooKeeper && !navidog::isEtcd(p.driver) &&
                             (spark || !navidog::usesSchemaAtConnection(p.driver));
-  const bool schemaSelectable = query && !p.http.enabled && !navidog::isInterSystems(p.driver) && !navidog::isSpanner(p.driver) &&
+  const bool schemaSelectable = query && !p.http.enabled && !navidog::isSpanner(p.driver) &&
                                 (schemaOnDatabase ||
                                  navidog::usesSchemaAtConnection(p.driver) || (navidog::hasAnalyticalJdbcWorkbench(p.driver) && !navidog::analyticalJdbcDatabaseScope(p.driver)) || navidog::isTrinoFamily(p.driver) || p.driver==navidog::DatabaseKind::DuckDb);
   pane->setContextEditable(dbSelectable, schemaSelectable);
@@ -185,7 +185,7 @@ void MainWindow::configureQueryContext(QueryPane *pane, bool preserveInput) {
   setContextHelp(pane->databaseContext,
       nacos ? "命名空间；可展开列表或输入 ID。" : spark ? "Spark Catalog，可展开读取或输入已配置的名称。"
       : p.driver == navidog::DatabaseKind::NebulaGraph ? "图空间；可输入名称或从左侧目录新建查询"
-      : navidog::isInterSystems(p.driver) ? "Namespace 由连接决定，请切换连接来改变 Namespace"
+      : navidog::isInterSystems(p.driver) ? "切换 Namespace 后使用独立 SQL 会话"
       : navidog::usesSchemaOnlyJdbc(p.driver) ? "当前连接按 Schema 组织对象"
       : navidog::usesOracleSql(p.driver)
           ? "Oracle 服务 / SID / TNS 由连接决定，请切换连接来改变服务"

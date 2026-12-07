@@ -1,3 +1,4 @@
+#include "navidog/intersystems.hpp"
 #include "navidog/materialize.hpp"
 #include "navidog/questdb.hpp"
 #include "navidog/risingwave.hpp"
@@ -134,7 +135,7 @@ bool truth(const QVariant& value) {
 QVector<CatalogNode> inventory(Database& db, const ConnectionProfile& p, CatalogNode scope, const Cancellation& cancel) {
     QVector<CatalogNode> out;
     const auto k=p.driver;
-    if (isStreamingSql(k)) {
+    if (isStreamingSql(k) || isInterSystems(k)) {
         if (scope.schema.isEmpty() || isSystemCatalogNode(k,scope)) design::fail("请选择用户 Schema。");
         auto folder=scope;
         folder.kind="tables";
@@ -513,7 +514,7 @@ BulkTableInventory inspect(Database& db,const ConnectionProfile& profile,const C
 }
 
 bool supportsBulkTables(DatabaseKind k,const QString& node) {
-    if (isStreamingSql(k)) return node=="schema" || node=="tables" || node=="table";
+    if (isStreamingSql(k) || isInterSystems(k)) return node=="schema" || node=="tables" || node=="table";
     if (isTrinoFamily(k)) return node=="schema" || node=="tables" || node=="table";
     if (k==K::KwDb) return node=="database" || node=="schema" || node=="tables" || node=="table";
     if (k==K::IoTDb || k==K::CnosDb) return node=="database" || node=="tables";
@@ -526,7 +527,7 @@ bool supportsBulkTables(DatabaseKind k,const QString& node) {
            node=="cassandraTables" || node=="cassandraTable";
 }
 bool supportsBulkTruncate(DatabaseKind k) {
-    return k==K::ManticoreSearch || k==K::QuestDb || mysql(k) || usesPostgresCompatibleSql(k) || oracle(k) || isCqlFamily(k) ||
+    return isInterSystems(k) || k==K::ManticoreSearch || k==K::QuestDb || mysql(k) || usesPostgresCompatibleSql(k) || oracle(k) || isCqlFamily(k) ||
         k==K::Db2 || k==K::H2 || k==K::H2Legacy || k==K::SQLServer || k==K::ClickHouse ||
         k==K::DuckDb || k==K::BigQuery || k==K::Databend || isHiveThrift(k) || usesTranswarpWarehouse(k) ||
         k==K::Impala || k==K::Exasol || k==K::GBase8a || k==K::Snowflake || k==K::DatabricksSql || k==K::Redshift;
@@ -566,6 +567,22 @@ BulkTablePlan planBulkTables(const ConnectionProfile& p,const BulkTableInventory
         out.statements<<std::move(statement);
         out.affected<<std::move(affected);
     };
+    if (isInterSystems(k)) {
+        if (action!=A::Drop) out.transaction="JDBC_TX";
+        for (int i=0;i<in.tables.size();++i) {
+            const auto& table=in.tables[i];
+            const auto allowed=action==A::Drop?"interSystemsDdlAllowed":"interSystemsWritable";
+            if (table.key.isEmpty() || !table.tableProperties.value(allowed).toBool() || isSystemCatalogNode(k,table)) {
+                out.blockers<<label(table)+" 缺少可操作的本地表身份。";
+                continue;
+            }
+            out.dependencyProof<<QStringList{label(table),table.key};
+            const auto prefix=action==A::Drop?"DROP TABLE ":action==A::Truncate?"TRUNCATE TABLE ":"DELETE FROM ";
+            add(prefix+qualified[i]+(action==A::Drop?" RESTRICT":""),{out.tables[i]});
+        }
+        out.notes<<(action==A::Drop?"按表确认删除，有依赖的表由服务器拒绝。":"在 JDBC 事务内清空所选表。");
+        return out;
+    }
     if (isStreamingSql(k)) {
         const bool rising=k==K::RisingWave;
         out.notes<<"按表逐条提交，已成功执行的表会保留结果。";
@@ -993,6 +1010,12 @@ BulkTableResult executeBulkTablePlan(const ConnectionProfile& p,const CatalogNod
         }
         if (target.driver==K::SQLite || pg(target.driver) || ((target.driver==K::Ignite3 || target.driver==K::Ignite2) && active) ||
             !approved.beforeTransaction.isEmpty()) verify();
+        if (isInterSystems(target.driver) && active) {
+            run(*db,"START TRANSACTION",task.cancel);
+            for (const auto& node:inventory(*db,target,scope,task.cancel))
+                run(*db,"LOCK TABLE "+quote(node,target.driver)+" IN EXCLUSIVE MODE WAIT 5",task.cancel);
+            verify();
+        }
         for (const auto& constraint:approved.temporaryConstraints) run(*db,constraint.first,task.cancel);
         const int total=approved.statements.size();
         for (int i=0;i<total;++i) {

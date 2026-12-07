@@ -1,5 +1,6 @@
 #include "navidog/iris_sources.hpp"
 #include "navidog/database_sql.hpp"
+#include "navidog/database_tools.hpp"
 #include <QRegularExpression>
 #include <QJsonArray>
 #include <stdexcept>
@@ -58,7 +59,7 @@ CatalogResult loadIrisSources(Database& db,const ConnectionProfile&,const Catalo
     const auto r=run(db,"SELECT ROUTINE_NAME,ROUTINE_TYPE,CLASSNAME,METHOD_OR_QUERY_NAME,DATA_TYPE FROM INFORMATION_SCHEMA.ROUTINES WHERE ROUTINE_SCHEMA="+
         lit(folder.schema)+" ORDER BY ROUTINE_NAME",c,10000);
     for(const auto& row:r.rows) {
-        const bool procedure=row[1].toString()=="PROCEDURE" || row[4].isNull();
+        const bool procedure=row[1].toString()=="PROCEDURE";
         if(procedure!=(folder.kind=="procedures"))continue;
         auto n=folder;n.kind=procedure?"procedure":"function";n.name=n.object=row[0].toString();n.key=row[2].toString()+"||"+row[3].toString();
         n.detail=row[2].toString()+"."+row[3].toString();n.expandable=true;
@@ -74,16 +75,16 @@ SourceDefinition readIrisSource(Database& db,const ConnectionProfile&,const Cata
         if(rows.rows.size()!=1)fail("触发器不存在或所属表已变化");const auto& row=rows.rows[0];
         const auto table=run(db,"SELECT CLASSNAME FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_SCHEMA="+lit(n.schema)+" AND TABLE_NAME="+lit(n.key),c,2);
         if(table.rows.size()!=1)fail("无法定位触发器所属类");className=table.rows[0][0].toString();
-        const auto member=run(db,"SELECT Name FROM %Dictionary.TriggerDefinition WHERE parent="+lit(className)+" AND SqlName="+lit(n.object),c,2);
+        const auto member=run(db,"SELECT Name FROM %Dictionary.TriggerDefinition WHERE parent="+lit(className)+" AND COALESCE(NULLIF(SqlName,''),Name)="+lit(n.object),c,2);
         if(member.rows.size()!=1)fail("无法定位触发器类成员");memberName=member.rows[0][0].toString();
         d.creationContext={{"table",n.key},{"tableSchema",n.schema},{"timing",row[2].toString()},{"event",row[3].toString()},
             {"order",row[4].toString()},{"orientation",row[5].toString()}};
     } else {
-        const auto r=run(db,"SELECT CLASSNAME,METHOD_OR_QUERY_NAME,ROUTINE_TYPE,ROUTINE_DEFINITION FROM INFORMATION_SCHEMA.ROUTINES WHERE "+predicate(n),c,2);
+        const auto r=run(db,"SELECT CLASSNAME,METHOD_OR_QUERY_NAME,ROUTINE_TYPE,ROUTINE_BODY FROM INFORMATION_SCHEMA.ROUTINES WHERE "+predicate(n),c,2);
         if(r.rows.size()!=1)fail("例程不存在或身份不唯一");const auto& row=r.rows[0];className=row[0].toString();memberName=row[1].toString();
         if(!n.key.isEmpty() && n.key!=className+"||"+memberName)fail("例程所属类或成员已变化，请刷新目录");
         d.node.key=className+"||"+memberName;d.parameters=parameters(db,n,c);
-        if(row[2].toString()=="PROCEDURE")d.creationContext["sourceFormat"]="iris-query";
+        if(row[3].toString()=="SQL")d.creationContext["sourceFormat"]="iris-query";
     }
     d.creationContext["className"]=className;d.creationContext["memberName"]=memberName;
     d.node.tableProperties["className"]=className;d.node.tableProperties["memberName"]=memberName;d.node.tableProperties["routineIdentityLabel"]=className+"."+memberName;
@@ -162,7 +163,7 @@ SourceDesignResult applyIrisSource(const ConnectionProfile& p,const SourceDefini
     SourceDesignResult out;out.definition=before;bool attempted=false;std::unique_ptr<Database> db;
     try {
         if(p.readOnly || p.http.enabled)fail("IRIS 修改需要可写的直连或 SSH 连接");
-        if(n.schema.isEmpty() || n.schema.startsWith('%'))fail("请选择用户 Schema 中的对象");
+        if(n.schema.isEmpty() || isSystemCatalogNode(p.driver,n))fail("请选择用户 Schema 中的对象");
         if(remove && !before.exists)fail("对象尚未创建");
         const auto create=!before.exists && !remove?irisSourceCreateSql(p,n,input):QString{};
         auto actual=n;
@@ -174,7 +175,9 @@ SourceDesignResult applyIrisSource(const ConnectionProfile& p,const SourceDefini
                 actual.key=text(i+1);if(i+3<tokens.size() && text(i+2)==".")actual.key=text(i+3);break;
             }
         }
-        db=connectDatabase(p);
+        auto scoped=scopeDatabase(p,n);
+        scoped.advanced.initialSql.clear();
+        db=connectDatabase(scoped);
         if(before.exists) {
             const auto fresh=readIrisSource(*db,p,before.node,c);
             if(fresh.sql!=before.sql || fresh.creationContext!=before.creationContext)fail("IRIS 对象已被其他会话修改，请重新读取后核对");
@@ -192,7 +195,7 @@ SourceDesignResult applyIrisSource(const ConnectionProfile& p,const SourceDefini
     return out;
 }
 QueryResult compileIrisSource(Database& db,const ConnectionProfile& p,const CatalogNode& n,const Cancellation& c) {
-    if(n.schema.isEmpty() || n.schema.startsWith('%'))fail("请选择用户 Schema 中的对象");
+    if(n.schema.isEmpty() || isSystemCatalogNode(p.driver,n))fail("请选择用户 Schema 中的对象");
     const auto d=readIrisSource(db,p,n,c);if(d.creationContext["readOnlyDefinition"].toBool())fail("此源码只读，请在所属类中编译");
     const auto values=native(db,request(d,d.creationContext["sourceFormat"].toString()=="iris-query"?IrisSourceAction::CompileQuery:n.kind=="trigger"?IrisSourceAction::CompileTrigger:IrisSourceAction::CompileMethod),c);
     QueryResult r;if(values[3].toString()!="1")r.error=values[5].toString();return r;

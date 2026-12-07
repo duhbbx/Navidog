@@ -1,3 +1,4 @@
+#include "navidog/intersystems.hpp"
 #include "navidog/materialize.hpp"
 #include "h2_objects.hpp"
 #include "hsql_objects.hpp"
@@ -401,7 +402,7 @@ std::optional<QueryDataSource> catalogTable(Database& database, const Connection
 }
 
 bool supportsCachedQueryEditing(DatabaseKind driver) {
-    if (isStreamingSql(driver)) return true;
+    if (isStreamingSql(driver) || isInterSystems(driver)) return true;
     if (driver==DatabaseKind::Ignite3 || driver==DatabaseKind::Ignite2) return true;
     return isH2Family(driver) || driver==DatabaseKind::HsqlDb || driver==DatabaseKind::Derby || driver==DatabaseKind::Dremio || isTrinoFamily(driver) || usesInformixObjectCatalog(driver) || usesVerifiedJdbcBaseTables(driver) || driver == DatabaseKind::Firebird || driver == DatabaseKind::KwDb || driver == DatabaseKind::CnosDb || driver == DatabaseKind::IoTDb || driver == DatabaseKind::Tdengine || driver == DatabaseKind::QuestDb || driver == DatabaseKind::SQLite || driver == DatabaseKind::DuckDb || isMySqlFamily(driver) || usesPostgresResultValues(driver) || driver == DatabaseKind::SQLServer ||
         driver == DatabaseKind::Db2 || driver==DatabaseKind::Access || driver==DatabaseKind::ManticoreSearch || driver==DatabaseKind::BigQuery || isSpanner(driver) || driver==DatabaseKind::SapHana || driver==DatabaseKind::Vertica || driver==DatabaseKind::Teradata || driver==DatabaseKind::Exasol || driver==DatabaseKind::GBase8a || driver==DatabaseKind::Phoenix ||
@@ -409,6 +410,12 @@ bool supportsCachedQueryEditing(DatabaseKind driver) {
 }
 QString queryEditTableIdentity(Database& database, const CatalogNode& node, const Cancellation& cancel,
                                  DatabaseKind driver) {
+    if (isInterSystems(driver)) {
+        ConnectionProfile profile;
+        profile.driver=driver; profile.database=node.database;
+        const auto table=readInterSystemsTable(database,profile,node,cancel,false);
+        return table.node.tableProperties.value("interSystemsWritable").toBool()?table.node.key:QString{};
+    }
     if (driver==DatabaseKind::Derby) return derbyTableId(database,node,cancel);
     if (driver==DatabaseKind::Ignite3) return ignite3TableId(database,node,cancel);
     if (driver==DatabaseKind::Ignite2) return ignite2TableIdentity(database,node,cancel);
@@ -987,6 +994,26 @@ std::optional<QueryDataSource> queryDataSource(Database& database, const Connect
         const auto relation = simpleSelect(text, kind,profile.iotdbTable);
         if (!relation)
             return {};
+        if (isInterSystems(kind)) {
+            if (relation->names.size()>2) return {};
+            CatalogNode node;
+            node.kind="table"; node.database=profile.database;
+            node.object=node.name=relation->names.last();
+            if (relation->names.size()==2) node.schema=relation->names.front();
+            else {
+                const auto current=database.jdbcMetadata(JdbcMetadata::CurrentSchema,{},{},{1,8192,1024},cancel);
+                if (!current.error.isEmpty() || current.cancelled || current.rows.size()!=1) return {};
+                node.schema=current.rows.front().value(0).toString();
+            }
+            if (node.schema.isEmpty() || isSystemCatalogNode(kind,node)) return {};
+            auto table=readInterSystemsTable(database,profile,node,cancel,false);
+            QueryDataSource source{table.node.database,table.node.schema,table.node.object,relation->filter};
+            if (snapshot && !profile.http.enabled && !table.node.key.isEmpty() &&
+                table.node.tableProperties.value("interSystemsWritable").toBool() &&
+                std::all_of(table.columns.cbegin(),table.columns.cend(),interSystemsScalar))
+                source.editableSnapshot=editSnapshot(database,profile,source,*snapshot,cancel);
+            return source;
+        }
         if (isStreamingSql(kind)) {
             CatalogNode node;
             node.kind="table";

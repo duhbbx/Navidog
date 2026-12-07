@@ -65,11 +65,47 @@ final class IrisSources {
         }
         invoke(member,"invokeStatusCode","%Save");
     }
+    private Result exportDdl(String schema,String table) throws Exception {
+        if ((schema.indexOf('*')>=0 && !schema.equals("*")) || (table.indexOf('*')>=0 && !table.equals("*")))
+            throw new SQLException("IRIS 结构导出需要明确的 SQL 名称");
+        String path=text(classCall("classMethodString","%Library.File","TempFilename","sql"));
+        if(path.isEmpty())throw new SQLException("IRIS 无法创建临时结构导出文件");
+        Object stream=null;
+        try {
+            var reference=Class.forName("com.intersystems.jdbc.IRISReference",true,irisType.getClassLoader())
+                .getConstructor(Object.class).newInstance(path);
+            classCall("classMethodStatusCode","%SYSTEM.SQL.Schema","ExportDDL",schema,table,reference,
+                "{\"Definitions\":1,\"Users\":0,\"Roles\":0,\"Privileges\":0,\"SQLSystemPrivileges\":0,\"ForeignTables\":0,\"ForeignServers\":0}");
+            stream=classCall("classMethodObject","%Stream.FileCharacter","%New");
+            invoke(stream,"invokeStatusCode","LinkToFile",path);
+            var output=new StringBuilder();
+            long size=Long.parseLong(text(get(stream,"Size")));
+            if(size>524288)throw new SQLException("IRIS 结构超过一次完整导出上限，请缩小范围");
+            while(!Boolean.TRUE.equals(get(stream,"AtEnd"))) {
+                String part=text(invoke(stream,"invokeString","Read",16384));
+                if(part.isEmpty())break;
+                output.append(part);
+                if(output.length()>524288)throw new SQLException("IRIS 结构超过一次完整导出上限，请缩小范围");
+            }
+            if(size>0 && output.isEmpty())throw new SQLException("IRIS 未返回完整结构导出内容");
+            return new Result(output.toString(),"SQL",true,false,false,"","");
+        } finally {
+            close(stream);
+            if (!Boolean.TRUE.equals(classCall("classMethodBoolean","%Library.File","Delete",path)))
+                throw new SQLException("IRIS 未能清理临时结构导出文件");
+        }
+    }
     static Result execute(Connection connection,int action,String className,String memberName,String expected,String input) throws Exception {
-        if(action<0 || action>8 || className.isEmpty() || memberName.isEmpty() || className.length()>1024 || memberName.length()>1024 ||
+        if(action<0 || action>10 || className.isEmpty() || memberName.isEmpty() || className.length()>1024 || memberName.length()>1024 ||
             className.indexOf(0)>=0 || memberName.indexOf(0)>=0)throw new SQLException("IRIS 源码对象标识无效");
         bounded(expected);bounded(input);
-        IrisSources api=new IrisSources(connection);Object member=null,definition=null;
+        IrisSources api=new IrisSources(connection);
+        if(action==9) return api.exportDdl(className,memberName);
+        if(action==10) {
+            api.classCall("classMethodStatusCode","%SYSTEM.OBJ","ValidateIndices",className,"",0,1,0,0);
+            return new Result("","",true,true,false,"","");
+        }
+        Object member=null,definition=null;
         boolean trigger=action>=3 && action<6,query=action>=6,read=action%3==0,save=action%3==1;
         try {
             member=api.classCall("classMethodObject",query?"%Dictionary.QueryDefinition":trigger?"%Dictionary.TriggerDefinition":"%Dictionary.MethodDefinition","%OpenId",className+"||"+memberName);

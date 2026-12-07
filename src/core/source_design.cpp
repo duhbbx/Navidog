@@ -1,3 +1,4 @@
+#include "navidog/intersystems.hpp"
 #include "navidog/materialize.hpp"
 #include "h2_objects.hpp"
 #include "derby_objects.hpp"
@@ -849,6 +850,7 @@ QString sourceDropSql(const ConnectionProfile& original,const CatalogNode& n){
     auto p=original;if(isRoutineObject(n.kind) || (n.kind=="trigger" && routineSqlKind(p.driver)==K::MySQL))p.driver=routineSqlKind(p.driver);if(n.kind=="view")p.driver=viewSqlKind(p.driver);
 if(n.kind=="sequence")return sequenceDropSql(p,n);if(n.kind=="trigger" && supportsCrossDatabaseTriggers(p.driver))return triggerDropSql(p,n);auto name=original.driver==K::IvorySql && isRoutineObject(n.kind)?qualified(original,n):qualified(p,n);if(navidog::usesNativePostgres(p.driver) && isRoutineObject(n.kind)){if(n.key.isEmpty() || !QRegularExpression("^[0-9]+$").match(n.key).hasMatch())fail("删除 PostgreSQL 例程需要精确 OID / 参数签名，请重新读取");name+="("+n.detail+")";}return "DROP "+QString(n.kind=="materializedView"?(p.driver==K::ClickHouse || usesStandardMySqlDialect(p.driver)?"VIEW":"MATERIALIZED VIEW"):n.kind.toUpper())+" "+name+(n.kind=="view" && (isH2Family(p.driver) || p.driver==K::HsqlDb)?" RESTRICT":"");}
 SourceDefinition readSourceDefinition(Database& db,const ConnectionProfile& original,const CatalogNode& node,const Cancellation& cancel){
+    if (isInterSystems(original.driver) && node.kind=="view") return readInterSystemsView(db,original,node,cancel);
     if (original.driver==K::Materialize) return readMaterializeSource(db,node,cancel);
     if (original.driver==K::RisingWave) return readRisingWaveSource(db,node,cancel);
     if (original.driver==K::H2 && node.kind=="materializedView") return readH2MaterializedSource(db,original,node,cancel);
@@ -1384,11 +1386,18 @@ SourceDesignResult applySourceChanges(const ConnectionProfile& original,const So
     const bool goldenMaterialized = p.driver == K::GoldenDb && node.kind == "materializedView";
     const bool replaceExternalFunction=(p.driver==K::Hive || p.driver==K::Impala) && node.kind=="function" && before.exists && !remove;
     const bool derbyView=p.driver==K::Derby && node.kind=="view";
+    const bool interSystemsView=isInterSystems(p.driver) && node.kind=="view";
     const bool replaceTdSqlView = p.driver == K::TdSql && node.kind == "view" && before.exists && !remove;
     QString stagedViewDrop;
     if(node.kind=="trigger" && before.exists && !before.creationContext["charset"].toString().isEmpty())connection.advanced.charset=before.creationContext["charset"].toString();
     if((isRoutineObject(node.kind) || isSourceRelation(node.kind)) && mysql(p.driver) && before.exists && !before.creationContext["character_set_client"].toString().isEmpty())connection.advanced.charset=before.creationContext["character_set_client"].toString();
     try{if(!supportsSourceDesign(original.driver,node.kind))fail("不支持此对象类型");if(p.readOnly)fail("只读连接不能修改对象");if(p.http.enabled)fail("HTTP 隧道不支持对象设计会话，请使用直连或 SSH");if(!supportsSourceDesign(p.driver,node.kind))fail("不支持此对象类型");if(remove && !before.exists)fail("对象尚未创建");
+        if (interSystemsView) {
+            if (node.schema.isEmpty() || isSystemCatalogNode(p.driver,node))
+                fail("请选择用户命名空间下的普通视图。");
+            connection=scopeDatabase(original,node);
+            connection.advanced.initialSql.clear();
+        }
         if (isSpanner(p.driver)) {
             if (isSystemCatalogNode(p.driver,node)) fail("Spanner 系统对象仅供查看。");
             connection.advanced.initialSql.clear();
@@ -1470,7 +1479,7 @@ SourceDesignResult applySourceChanges(const ConnectionProfile& original,const So
             } else if (clickHouseMaterializedView && before.exists)
                 statement = clickHouseMaterializedViewAlterSql(p, node, QString::fromUtf8(definition), before.sql);
             else
-                statement=createMode(rewriteSourceTarget(QString::fromUtf8(definition),p,node),p.driver,before.exists && p.driver!=K::SQLite && !derbyView && !postgresMaterializedView && !cockroachView && !replaceTdSqlView && !replaceExternalFunction && !(mysql(p.driver) && (isRoutineObject(node.kind) || node.kind=="trigger")),heatWaveView || ((p.driver==K::HsqlDb || p.driver==K::Impala || hasOlapWorkbench(p.driver)) && node.kind=="view"));
+                statement=createMode(rewriteSourceTarget(QString::fromUtf8(definition),p,node),p.driver,before.exists && p.driver!=K::SQLite && !derbyView && !postgresMaterializedView && !cockroachView && !replaceTdSqlView && !replaceExternalFunction && !(mysql(p.driver) && (isRoutineObject(node.kind) || node.kind=="trigger")),heatWaveView || ((p.driver==K::HsqlDb || p.driver==K::Impala || hasOlapWorkbench(p.driver) || interSystemsView) && node.kind=="view"));
         }
         if (p.driver==K::Phoenix) connection.advanced.initialSql.clear();
         if (p.driver==K::Impala) {
@@ -1589,6 +1598,15 @@ SourceDesignResult applySourceChanges(const ConnectionProfile& original,const So
         if (p.driver==K::HsqlDb && node.kind=="view" && (node.schema.isEmpty() || isSystemCatalogNode(p.driver,node)))
             fail("请选择 HyperSQL 用户 Schema 中的视图。");
         db=connectDatabase(connection);
+        if (interSystemsView) {
+            applyQuerySchema(*db,connection,node.schema,cancel);
+            if (before.exists) {
+                const auto live=readInterSystemsView(*db,connection,before.node,cancel);
+                if (live.sql!=before.sql || live.node.key!=before.node.key ||
+                    live.creationContext.value("readOnlyDefinition").toBool())
+                    fail("视图已变化或由投影类管理，请重新加载。");
+            }
+        }
         if (p.driver==K::Ignite2) {
             applyQuerySchema(*db,p,node.schema,cancel);
             if (before.exists && readSourceDefinition(*db,p,before.node,cancel).sql!=before.sql)

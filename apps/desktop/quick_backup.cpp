@@ -1,3 +1,4 @@
+#include "navidog/intersystems.hpp"
 #include "navidog/materialize.hpp"
 #include "navidog/analytical_jdbc.hpp"
 #include "navidog/olap_workbench.hpp"
@@ -399,7 +400,7 @@ void MainWindow::dumpDatabaseSql(const QString& id, const navidog::CatalogNode& 
         return;
     }
     const bool cql = navidog::isCqlFamily(target->driver);
-    if (navidog::isTrinoFamily(target->driver) || navidog::isStreamingSql(target->driver) || target->driver == DatabaseKind::SQLServer || target->driver == DatabaseKind::TimescaleDb ||
+    if (navidog::isTrinoFamily(target->driver) || navidog::isInterSystems(target->driver) || navidog::isStreamingSql(target->driver) || target->driver == DatabaseKind::SQLServer || target->driver == DatabaseKind::TimescaleDb ||
         target->driver == DatabaseKind::CockroachDb || target->driver==DatabaseKind::YugabyteDb ||
         target->driver==DatabaseKind::PolarDbPostgres || target->driver==DatabaseKind::IvorySql || target->driver==DatabaseKind::HighGo || usesGaussWireCatalog(target->driver) ||
         usesPostgresCoordinator(target->driver) || target->driver==DatabaseKind::Doltgres || usesPostgresJdbcBindings(target->driver) ||
@@ -419,6 +420,7 @@ void MainWindow::dumpDatabaseSql(const QString& id, const navidog::CatalogNode& 
               (withData ? "Oracle Schema 结构和数据" : "Oracle Schema 结构")
             : target->driver == DatabaseKind::DuckDb ? "DuckDB Schema 结构"
             : target->driver == DatabaseKind::Firebird ? (withData?"Firebird 数据库结构和数据":"Firebird 数据库结构")
+            : target->driver == DatabaseKind::Iris ? (node.kind=="database"?"IRIS 命名空间结构":"IRIS Schema 结构")
             : target->driver == DatabaseKind::Db2 ? "Db2 Schema 结构"
             : target->driver == DatabaseKind::HsqlDb ? "HyperSQL Schema 结构"
             : target->driver == DatabaseKind::Derby ? "Derby Schema 结构"
@@ -478,6 +480,7 @@ void MainWindow::dumpDatabaseSql(const QString& id, const navidog::CatalogNode& 
                 if (profile.driver==DatabaseKind::Exasol) return navidog::exportExasolStructure(profile,node,destination,task);
                 if (profile.driver==DatabaseKind::Teradata) return navidog::exportTeradataStructure(profile,node,destination,task);
                 if (profile.driver==DatabaseKind::GBase8a) return navidog::exportGbaseStructure(profile,node,destination,task);
+                if (navidog::isInterSystems(profile.driver)) return navidog::exportInterSystemsStructure(profile,node,destination,task);
                 if (navidog::isTrinoFamily(profile.driver)) return navidog::exportTrinoSchema(profile,node,destination,task);
                 if (profile.driver==DatabaseKind::Phoenix) return navidog::exportPhoenixSchema(profile,node,destination,task);
                 if (profile.driver==navidog::DatabaseKind::Vertica) return navidog::exportVerticaSchema(profile,node,destination,task);

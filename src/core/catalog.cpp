@@ -1,3 +1,4 @@
+#include "navidog/intersystems.hpp"
 #include "navidog/materialize.hpp"
 #include "h2_objects.hpp"
 #include "ignite3_objects.hpp"
@@ -1045,6 +1046,8 @@ QString previewSql(const ConnectionProfile &p, const CatalogNode &node) {
   return "SELECT * FROM " + name + " LIMIT 100;";
 }
 QString definitionSql(const ConnectionProfile &p, const CatalogNode &n) {
+  if (isInterSystems(p.driver) && n.kind=="schema")
+    return "SELECT SCHEMA_NAME,SCHEMA_OWNER FROM INFORMATION_SCHEMA.SCHEMATA WHERE SCHEMA_NAME="+sqlLiteral(n.schema,p);
   if (p.driver==DatabaseKind::Materialize && n.kind=="database")
     return "SELECT d.name,r.name AS owner FROM mz_catalog.mz_databases d LEFT JOIN mz_catalog.mz_roles r"
            " ON r.id=d.owner_id WHERE d.name="+sqlLiteral(n.database,p);

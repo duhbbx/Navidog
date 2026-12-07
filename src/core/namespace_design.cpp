@@ -1,3 +1,4 @@
+#include "navidog/intersystems.hpp"
 #include "navidog/analytical_jdbc.hpp"
 #include "ignite3_objects.hpp"
 #include "navidog/olap_workbench.hpp"
@@ -227,6 +228,7 @@ static QString qualifiedTrinoSchema(const ConnectionProfile& profile, const QStr
 }
 
 bool supportsNamespace(DatabaseKind driver,NamespaceKind kind) {
+    if (isInterSystems(driver)) return kind==NamespaceKind::Database || driver==DatabaseKind::Iris;
     if (isStreamingSql(driver)) return true;
     if (driver==DatabaseKind::Ignite3) return kind==NamespaceKind::Schema;
     if (isTrinoFamily(driver)) return kind==NamespaceKind::Schema;
@@ -252,6 +254,8 @@ bool supportsNamespaceDrop(DatabaseKind driver,NamespaceKind kind) {
 QString dropNamespaceSql(const ConnectionProfile& profile,NamespaceKind kind,const QString& name,bool cascade) {
     require(!profile.readOnly,"只读连接不能删除数据库或 Schema。");
     require(supportsNamespaceDrop(profile.driver,kind),"此驱动不支持删除该类型对象。");
+    if (isInterSystems(profile.driver))
+        return interSystemsNamespaceSql(profile.driver,kind,name,true,cascade);
     if (isStreamingSql(profile.driver)) {
         require(name==name.trimmed() && !name.isEmpty() && !name.contains(QChar::Null) && name.toUtf8().size()<=63,
                 "请输入有效的命名空间名称。");
@@ -525,6 +529,10 @@ NamespaceResult dropNamespace(const ConnectionProfile& profile,NamespaceKind kin
 #endif
         }
         auto administration=profile;
+        if (isInterSystems(profile.driver)) {
+            administration.advanced.initialSql.clear();
+            if (kind==NamespaceKind::Database) administration.database="%SYS";
+        }
         if (profile.driver==DatabaseKind::Teradata) {
             administration.advanced.initialSql.clear();
             auto db=connectDatabase(administration);
@@ -633,6 +641,8 @@ NamespaceResult dropNamespace(const ConnectionProfile& profile,NamespaceKind kin
                 administration.database = name=="default" ? "system" : "default";
         }
         auto db=connectDatabase(administration);
+        if (isInterSystems(profile.driver) && kind==NamespaceKind::Schema)
+            require(interSystemsSupportsSchemaDdl(db->serverVersion()),"显式 Schema DDL 需要 IRIS 2022.3 或更新版本。");
         if (isStreamingSql(administration.driver)) {
             const auto sql=administration.driver==DatabaseKind::Materialize ?
                 (kind==NamespaceKind::Database ? "SELECT id FROM mz_catalog.mz_databases WHERE name=$1" :
@@ -735,6 +745,8 @@ NamespaceResult dropNamespace(const ConnectionProfile& profile,NamespaceKind kin
 QString namespaceSql(const ConnectionProfile& p,const NamespaceDraft& d) {
     require(!p.readOnly,"只读连接不能创建数据库或 Schema。");
     require(supportsNamespace(p.driver,d.kind),"此驱动不支持直接创建该类型对象。");
+    if (isInterSystems(p.driver))
+        return interSystemsNamespaceSql(p.driver,d.kind,d.name.trimmed(),false);
     if (isStreamingSql(p.driver)) {
         const auto isSchema=d.kind==NamespaceKind::Schema;
         const auto name=d.name.trimmed();
@@ -888,6 +900,7 @@ QString namespaceSql(const ConnectionProfile& p,const NamespaceDraft& d) {
 }
 NamespaceOptions loadNamespaceOptions(const ConnectionProfile& p,NamespaceKind kind,const Cancellation& cancel, const QString& keyspace) {
     NamespaceOptions options;
+    if (isInterSystems(p.driver)) return options;
     if (p.driver==DatabaseKind::Neo4j || p.driver==DatabaseKind::SapHana || p.driver==DatabaseKind::Phoenix || isTrinoFamily(p.driver)) return options;
     if(p.driver==DatabaseKind::SQLite || p.driver==DatabaseKind::BigQuery || isSpanner(p.driver) || p.driver==DatabaseKind::Hive || usesTranswarpWarehouse(p.driver) || usesSparkObjectDialect(p.driver) || p.driver==DatabaseKind::Impala || p.driver==DatabaseKind::Snowflake || p.driver==DatabaseKind::DatabricksSql || isMongoFamily(p.driver))return options;
     try {
@@ -975,6 +988,7 @@ NamespaceResult createNamespace(const ConnectionProfile& p,const NamespaceDraft&
             result.applied=true;
         }else {
             auto administration = p;
+            if (isInterSystems(p.driver)) administration.advanced.initialSql.clear();
             if (p.driver==DatabaseKind::Neo4j) {
                 administration.database="system";
                 administration.advanced.initialSql.clear();
@@ -991,6 +1005,8 @@ NamespaceResult createNamespace(const ConnectionProfile& p,const NamespaceDraft&
             }
             if (usesPostgresDatabaseCatalogJdbc(p.driver)) administration.advanced.initialSql.clear();
             auto db=connectDatabase(administration);
+            if (isInterSystems(p.driver) && d.kind==NamespaceKind::Schema)
+                require(interSystemsSupportsSchemaDdl(db->serverVersion()),"显式 Schema DDL 需要 IRIS 2022.3 或更新版本。");
             if (p.driver==DatabaseKind::Kyuubi)
                 require(kyuubiSparkSession(*db,administration,cancel),"当前 Kyuubi 后端不支持 Spark Schema。");
             if (usesPostgresDatabaseCatalogJdbc(p.driver))

@@ -1,3 +1,4 @@
+#include "navidog/intersystems.hpp"
 #include "navidog/materialize.hpp"
 #include "h2_objects.hpp"
 #include "derby_objects.hpp"
@@ -267,6 +268,7 @@ void executeTableDdl(Database& db, const ConnectionProfile& profile, const Catal
 }
 }
 QString tableQualifiedName(const ConnectionProfile& p,const CatalogNode& n) {
+    if (isInterSystems(p.driver)) return interSystemsRelationName(n,p.driver);
     if (p.driver==K::Materialize) return materializeQualifiedName(n);
     if (p.driver==K::Dremio) return dremioObjectName(n);
     if (p.driver==K::QuestDb) return questDbName(n);
@@ -298,6 +300,7 @@ QString tableQualifiedName(const ConnectionProfile& p,const CatalogNode& n) {
     parts<<n.object;for(auto& part:parts)part=quoteIdentifier(part,p.driver);return parts.join('.');
 }
 TableDefinition readTableDefinition(Database& db,const ConnectionProfile& p,const CatalogNode& node,const Cancellation& cancel,bool details) {
+    if (isInterSystems(p.driver)) return readInterSystemsTable(db,p,node,cancel,details);
     if (p.driver==K::Materialize) return readMaterializeTable(db,p,node,cancel,details);
     if (p.driver==K::RisingWave) return readRisingWaveTable(db,p,node,cancel,details);
     if (p.driver==K::Dremio) return readDremioTable(db,node,cancel,details);
@@ -581,6 +584,7 @@ TableDefinition readTableDefinition(Database& db,const ConnectionProfile& p,cons
 }
 QString createTableSql(const ConnectionProfile& p,const TableDefinition& after) {
     if (p.driver==K::KwDb && kwdbTimeSeries(after.node)) return kwdbTimeSeriesTableSql({},after).value(0);
+    if (isInterSystems(p.driver)) return interSystemsTableChanges(p,{},after).value(0);
     if (p.driver==K::Materialize) return materializeTableChanges(p,{},after).value(0);
     if (p.driver==K::RisingWave) return risingWaveTableChanges(p,{},after).value(0);
     if (p.driver==K::QuestDb) return questDbTableChanges({},after).value(0);
@@ -775,6 +779,7 @@ QStringList tableChangeSql(const ConnectionProfile& p,const TableDefinition& bef
         if (statements.size()>1) fail("连接器 DDL 可能独立提交。请每次保存一项变更。");
         return statements;
     }
+    if (isInterSystems(p.driver)) return interSystemsTableChanges(p,before,input);
     if (p.driver==K::Materialize) return materializeTableChanges(p,before,input);
     if (p.driver==K::RisingWave) return risingWaveTableChanges(p,before,input);
     if (p.driver==K::QuestDb) return questDbTableChanges(before,input);
@@ -1451,7 +1456,7 @@ TableDesignResult applyTableChanges(const ConnectionProfile& p,const TableDefini
     TableDesignResult result;result.definition=before;bool transaction=false,commitAttempted=false;std::unique_ptr<Database> db;
     QString gbaseRecoverKey;
     bool gbaseKeyDropped=false;
-    const bool driverTransaction = p.driver==K::Derby || (usesVerifiedJdbcBaseTables(p.driver) && p.driver!=K::XuguDb) || usesInformixObjectCatalog(p.driver) || p.driver==K::Firebird || p.driver==K::Db2 ||
+    const bool driverTransaction = isInterSystems(p.driver) || p.driver==K::Derby || (usesVerifiedJdbcBaseTables(p.driver) && p.driver!=K::XuguDb) || usesInformixObjectCatalog(p.driver) || p.driver==K::Firebird || p.driver==K::Db2 ||
                                    usesPostgresTableDesignJdbc(p.driver) || hasGaussDatabaseNode(p.driver);
     auto transact = [&](TransactionAction action, const Cancellation& token) {
         if (hasGaussDatabaseNode(p.driver)) {
@@ -1471,13 +1476,15 @@ TableDesignResult applyTableChanges(const ConnectionProfile& p,const TableDefini
         if(p.http.enabled)fail("HTTP 隧道不支持表设计会话，请使用直连或 SSH 保存结构");
         if(p.readOnly)fail("只读连接无法保存表结构");
         if(cancel->load()) {result.cancelled=true;return result;}
-        if (isStreamingSql(p.driver)) {
+        if (isInterSystems(p.driver) || isStreamingSql(p.driver)) {
             auto connection=scopeDatabase(p,after.node);
             connection.advanced.initialSql.clear();
             db=connectDatabase(connection);
             if (before.exists) {
                 const auto live=readTableDefinition(*db,connection,before.node,cancel,true);
-                if (live.rawSql!=before.rawSql || live.objects!=before.objects || live.comment!=before.comment ||
+                if ((isInterSystems(p.driver) && (live.node.key!=before.node.key ||
+                     !live.node.tableProperties.value("interSystemsDdlAllowed").toBool())) ||
+                    live.rawSql!=before.rawSql || live.objects!=before.objects || live.comment!=before.comment ||
                     live.columns!=before.columns) fail("表结构已变化，请重新加载。");
             }
         }
@@ -1635,6 +1642,12 @@ TableDesignResult applyTableChanges(const ConnectionProfile& p,const TableDefini
            p.driver==K::DuckDb || p.driver==K::OpenGauss || driverTransaction) {
             transact(TransactionAction::Begin,cancel);
             transaction=true;
+            if (isInterSystems(p.driver)) {
+                checked(*db,"SET OPTION LOCK_TIMEOUT = 5",cancel);
+                checked(*db,"START TRANSACTION",cancel);
+                if (before.exists)
+                    checked(*db,"LOCK TABLE "+tableQualifiedName(p,before.node)+" IN EXCLUSIVE MODE WAIT 5",cancel);
+            }
             if (p.driver==K::IvorySql)
                 checked(*db,"SET LOCAL ivorysql.identifier_case_switch = normal",cancel);
         }
@@ -1665,6 +1678,9 @@ TableDesignResult applyTableChanges(const ConnectionProfile& p,const TableDefini
         if (before.exists) {
             if (!before.detailsLoaded) fail("请重新读取完整表结构后再保存。");
             const auto current=readTableDefinition(*db,p,before.node,cancel);
+            if (isInterSystems(p.driver) && (current.node.key!=before.node.key ||
+                !current.node.tableProperties.value("interSystemsDdlAllowed").toBool()))
+                fail("InterSystems 表身份或 DDL 权限已变化，请重新读取。");
             if (p.driver==K::Ignite3 &&
                 current.node.tableProperties.value("ignite3IndexIds")!=before.node.tableProperties.value("ignite3IndexIds"))
                 fail("Ignite 3 索引身份已变化，请重新读取。");
@@ -1718,6 +1734,13 @@ TableDesignResult applyTableChanges(const ConnectionProfile& p,const TableDefini
             }
             executeTableDdl(*db,p,after.node,sql,cancel);
             ++result.appliedStatements;
+            if (isInterSystems(p.driver)) {
+                const auto level=checked(*db,"SELECT $TLEVEL",cancel).rows.value(0).value(0).toInt();
+                if (level<1) {
+                    transaction=false;
+                    fail("服务器结束了结构变更事务，请重新读取以确认已保存的操作。");
+                }
+            }
             if (p.driver==K::Ignite3 && statements.size()==2 && result.appliedStatements==1) {
                 const auto replacement=std::find_if(after.objects.cbegin(),after.objects.cend(),[](const auto& index) {
                     return !index.originalName.isEmpty() && index.originalName!=index.name;

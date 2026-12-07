@@ -1053,7 +1053,7 @@ void generateTable(Database& db, const ConnectionProfile& profile, const TableTa
                 if (value.userType()==QMetaType::QByteArray || fields[index].definition->type=="BINARY")
                     fail("QuestDB 的 PGWire 不能生成二进制字段");
                 markers << bindDataColumn(arguments,value,driver,*fields[index].definition);
-            } else if (trino || isH2Family(driver) || driver==K::HsqlDb || driver==K::Derby || driver==K::Ignite3 || driver==K::Ignite2 || driver==K::KwDb || isStreamingSql(driver) || driver==K::Access || isSpanner(driver) || driver==K::Vertica || driver==K::Teradata || driver==K::Exasol || driver==K::GBase8a) {
+            } else if (trino || isH2Family(driver) || driver==K::HsqlDb || driver==K::Derby || driver==K::Ignite3 || driver==K::Ignite2 || driver==K::KwDb || isStreamingSql(driver) || isInterSystems(driver) || driver==K::Access || isSpanner(driver) || driver==K::Vertica || driver==K::Teradata || driver==K::Exasol || driver==K::GBase8a) {
                 markers << bindDataColumn(arguments,value,driver,*fields[index].definition);
             } else if (driver == K::SQLServer) {
                 markers << literal(value, driver);

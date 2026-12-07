@@ -1,3 +1,4 @@
+#include "navidog/intersystems.hpp"
 #include "navidog/materialize.hpp"
 #include "h2_objects.hpp"
 #include "hsql_objects.hpp"
@@ -677,6 +678,18 @@ void describeTable(Database& db, const ConnectionProfile& profile, const Catalog
             details.warning+="\n"+QString::fromUtf8(error.what());
         }
     }
+    if (node.kind=="table" && isInterSystems(profile.driver)) {
+        add(fields,"投影类",definition.node.tableProperties.value("interSystemsClass").toString());
+        add(fields,"所有者",definition.node.tableProperties.value("interSystemsOwner").toString());
+        add(fields,"允许 SQL DDL",definition.node.tableProperties.value("interSystemsDdlAllowed").toBool()?"是":"否");
+        try {
+            details.sql=profile.driver==K::Iris ? interSystemsNativeDdl(db,table.schema,table.object,cancel) :
+                interSystemsTableDdl(profile,definition,table);
+        } catch (const std::exception& error) {
+            if (cancel->load()) throw;
+            details.warning=QString::fromUtf8(error.what());
+        }
+    }
     if (node.kind=="table" && profile.driver==K::Derby) {
         add(fields,"表标识",definition.node.key);
         try {
@@ -899,6 +912,7 @@ bool supportsObjectProperties(K driver, const QString& kind) {
            (!isCommandDatabase(driver) && driver != K::Unknown && (kind == "database" || kind == "schema"));
 }
 bool supportsObjectCascade(K driver, const QString& kind) {
+    if (isInterSystems(driver)) return kind=="table" || kind=="view" || (driver==K::Iris && kind=="schema");
     if (driver==K::Materialize) return kind=="database" || kind=="schema" || kind=="table" || kind=="streamSource" || isSourceRelation(kind);
     if (driver==K::RisingWave) return kind=="schema" || kind=="table" || kind=="function" || isSourceRelation(kind);
     if (driver==K::Ignite3) return kind=="schema";
@@ -1370,6 +1384,11 @@ QString catalogObjectChangeSql(const ConnectionProfile& original, const CatalogN
     const bool cascade = change == Change::DropCascade;
     if (cascade && !supportsObjectCascade(kind, node.kind)) fail("此对象不支持级联删除");
     QString sql;
+    if (isInterSystems(kind) && node.kind=="view") {
+        if (original.readOnly || original.http.enabled || isSystemCatalogNode(kind,node))
+            fail("请选择可写命名空间中的用户视图。");
+        return "DROP VIEW "+interSystemsRelationName(node,kind)+(cascade?" CASCADE":" RESTRICT");
+    }
     if ((isH2Family(kind) || kind==K::HsqlDb) && cascade && node.kind=="view") return "DROP VIEW "+tableQualifiedName(profile,node)+" CASCADE";
     if (node.kind == "table") sql = "DROP TABLE " + tableQualifiedName(profile, node);
     else if (supportsSourceDesign(kind, node.kind)) sql = sourceDropSql(original, node);
@@ -2136,7 +2155,7 @@ CatalogObjectDetails readCatalogObjectDetails(Database& db, const ConnectionProf
             return details;
         }
         if (supportsObjectCompile(profile.driver, node.kind) && !usesTypedPgwireValues(profile.driver) &&
-            profile.driver!=K::SQLServer && !usesGaussJdbc(profile.driver)) {
+            !isInterSystems(profile.driver) && profile.driver!=K::SQLServer && !usesGaussJdbc(profile.driver)) {
             addRow(details, read(db, "SELECT status AS \"状态\", created AS \"创建时间\", "
                 "last_ddl_time AS \"最近 DDL\" FROM all_objects WHERE" +
                 oraclePredicate(profile, node, "object_name", "object_type") + " AND subobject_name IS NULL", cancel, 2));
@@ -2147,6 +2166,13 @@ CatalogObjectDetails readCatalogObjectDetails(Database& db, const ConnectionProf
             details.sql=d.sql;
             add(props,"表所在数据库",d.node.tableProperties.value("teradataSubjectDatabase").toString());
             add(props,"所属表",d.node.key);
+            return details;
+        }
+        if (node.kind=="trigger" && isInterSystems(profile.driver)) {
+            const auto definition=readSourceDefinition(db,profile,node,cancel);
+            details.sql=definition.sql;
+            add(props,"所属表",definition.node.key);
+            add(props,"投影类",definition.creationContext.value("className").toString());
             return details;
         }
         if(node.kind=="trigger" && supportsSourceDesign(profile.driver,"trigger")){
@@ -2181,6 +2207,21 @@ CatalogObjectDetails readCatalogObjectDetails(Database& db, const ConnectionProf
             return details;
         }
         if (node.kind == "database" || node.kind == "schema") {
+            if (isInterSystems(profile.driver) && node.kind=="database") {
+                const auto catalog=loadInterSystemsNamespaces(profile,cancel);
+                if (catalog.cancelled || cancel->load()) fail("操作已停止。");
+                const auto found=std::find_if(catalog.nodes.cbegin(),catalog.nodes.cend(),[&](const auto& ns) {
+                    return ns.database.compare(database,Qt::CaseInsensitive)==0;
+                });
+                if (found==catalog.nodes.cend() || !found->tableProperties.contains("interSystemsGlobals")) {
+                    details.warning=catalog.error.isEmpty()?QString("当前账号无法读取实例的命名空间配置。"):catalog.error;
+                    return details;
+                }
+                add(props,"默认全局存储",found->tableProperties.value("interSystemsGlobals").toString());
+                add(props,"默认例程存储",found->tableProperties.value("interSystemsRoutines").toString());
+                add(props,"临时全局存储",found->tableProperties.value("interSystemsTempGlobals").toString());
+                return details;
+            }
             if (profile.driver != K::SQLite) addRow(details, read(db, definitionSql(profile, node), cancel, 2));
             if (node.kind == "database" && supportsDatabaseTablespaceMove(profile.driver) &&
                 (profile.driver != K::OceanBase || supportsOceanBaseMySqlDefaultTablespace(db.serverVersion()))) {
@@ -2785,7 +2826,10 @@ CatalogObjectChangeResult changeCatalogObject(const ConnectionProfile& profile, 
         }
         if(profile.driver==K::Iris && change==Change::Compile) {
             if(profile.readOnly || profile.http.enabled || !supportsObjectCompile(profile.driver,node.kind))fail("此对象编译需要可写的 IRIS 连接");
-            auto db=connectDatabase(profile);const auto compiled=compileIrisSource(*db,profile,node,cancel);
+            auto target=scopeDatabase(profile,node);
+            target.advanced.initialSql.clear();
+            auto db=connectDatabase(target);
+            const auto compiled=compileIrisSource(*db,target,node,cancel);
             result.error=compiled.error;result.cancelled=compiled.cancelled;result.applied=result.error.isEmpty() && !result.cancelled;return result;
         }
         if (usesInformixObjectCatalog(profile.driver) && node.kind=="sequence") {
@@ -2804,6 +2848,18 @@ CatalogObjectChangeResult changeCatalogObject(const ConnectionProfile& profile, 
         }
         auto sql = catalogObjectChangeSql(profile, node, change, newName);
         if (cancel->load()) { result.cancelled = true; return result; }
+        if (isInterSystems(profile.driver) && node.kind=="view" && (change==Change::Drop || change==Change::DropCascade)) {
+            auto target=scopeDatabase(profile,node);
+            target.advanced.initialSql.clear();
+            auto database=connectDatabase(target);
+            const auto live=readInterSystemsView(*database,target,node,cancel);
+            if (live.node.key.isEmpty() || (!node.key.isEmpty() && live.node.key!=node.key) ||
+                live.creationContext.value("readOnlyDefinition").toBool())
+                fail("视图身份已变化或由投影类管理。");
+            read(*database,sql,cancel);
+            result.applied=true;
+            return result;
+        }
         auto targetProfile = profile;
         if (profile.driver==K::BigQuery || isStreamingSql(profile.driver)) {
             targetProfile=scopeDatabase(profile,node);

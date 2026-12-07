@@ -728,6 +728,7 @@ bool DataGridModel::canUseDefault(const QModelIndex& index) const {
     return rows[index.row()].state==navidog::DataRowState::Inserted ||
         ((schema.node.tableProperties.value("h2Transactional").toBool() ||
           schema.node.tableProperties.value("hsqlTransactional").toBool() ||
+          schema.node.tableProperties.value("interSystemsWritable").toBool() ||
           schema.node.tableProperties.value("derbyTransactional").toBool() ||
           schema.node.tableProperties.value("databricksCatalogCommits").toBool() ||
           schema.node.tableProperties.value("verticaWritable").toBool() ||

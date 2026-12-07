@@ -1,3 +1,4 @@
+#include "navidog/intersystems.hpp"
 #include "h2_objects.hpp"
 #include "navidog/redshift_catalog.hpp"
 #include "navidog/sundb.hpp"
@@ -251,6 +252,10 @@ void gaussTransaction(Database& db,TransactionAction action,const Cancellation& 
 }
 
 CatalogResult loadJdbcCatalog(Database& db, const ConnectionProfile& profile, const CatalogNode& parent, const Cancellation& cancel) {
+    if (isInterSystems(profile.driver)) {
+        if (parent.kind=="connection") return loadInterSystemsNamespaces(profile,cancel);
+        if (parent.kind=="database") return loadInterSystemsSchemas(db,profile,parent,cancel);
+    }
     if (profile.driver==DatabaseKind::Access) return loadAccessCatalog(db,parent,cancel);
     if (profile.driver==DatabaseKind::H2 && h2MaterializedViews(db.serverVersion()) &&
         QStringList{"tables","views","materializedViews"}.contains(parent.kind))
@@ -557,6 +562,10 @@ CatalogResult loadJdbcCatalog(Database& db, const ConnectionProfile& profile, co
             add("foreignKeys","外键");
             add("checks","检查");
         }
+        if (isInterSystems(profile.driver) && parent.kind=="table") {
+            add("primaryKeys","主键"); add("indexes","索引");
+            add("foreignKeys","外键");
+        }
         if (profile.driver==DatabaseKind::Phoenix && parent.kind=="table") add("indexes","索引");
         if ((profile.driver==DatabaseKind::Vertica || profile.driver==DatabaseKind::Exasol) && parent.kind=="table") {
             add("foreignKeys","外键");
@@ -575,6 +584,18 @@ CatalogResult loadJdbcCatalog(Database& db, const ConnectionProfile& profile, co
             if (!table.primaryKeyName.isEmpty()) add("primaryKey",table.primaryKeyName,"PRIMARY KEY",false);
         } else {
             for (const auto& index:table.objects) add("index",index.name,index.expression,false);
+        }
+    } else if (isInterSystems(profile.driver) && QStringList{"indexes","foreignKeys","primaryKeys"}.contains(parent.kind)) {
+        auto relation=parent;
+        relation.kind="table";
+        const auto table=readInterSystemsTable(db,profile,relation,cancel,true);
+        if (parent.kind=="primaryKeys") {
+            add("primaryKey",table.primaryKeyName,"PRIMARY KEY",false);
+        } else {
+            const auto kind=parent.kind=="indexes"?TableObjectKind::Index:
+                parent.kind=="foreignKeys"?TableObjectKind::ForeignKey:TableObjectKind::Check;
+            for (const auto& object:table.objects)
+                if (object.kind==kind) add(tableObjectKindKey(kind),object.name,object.expression,false);
         }
     } else if (profile.driver==DatabaseKind::Phoenix && parent.kind=="indexes") {
         auto relation=parent;
@@ -945,7 +966,7 @@ MetadataSnapshot collectJdbcMetadata(Database& db, const ConnectionProfile& p, c
     out.driver = p.driver;
     out.key = metadataKey(p, p.database, schema);
     out.serverVersion = db.serverVersion();
-    const bool manualSearch=allSchemas && (isManualJdbc(p.driver) || scopedPostgres);
+    const bool manualSearch=allSchemas && (isInterSystems(p.driver) || isManualJdbc(p.driver) || scopedPostgres);
     const auto current = schema.isEmpty() && !manualSearch ? activeSchema(db, p.driver, cancel) : schema;
     if ((current.isEmpty() && !manualSearch && !isSpanner(p.driver)) || cancel->load())
         return out;
@@ -1016,7 +1037,7 @@ MetadataSnapshot collectJdbcMetadata(Database& db, const ConnectionProfile& p, c
         object.database = out.database;
         object.schema = tables.get(row, "TABLE_SCHEM").toString();
         const auto upperSchema = object.schema.toUpper();
-        if (allSchemas && (systemSchema(upperSchema) || (isInterSystems(p.driver) && upperSchema.startsWith('%'))) &&
+        if (allSchemas && !isInterSystems(p.driver) && systemSchema(upperSchema) &&
             upperSchema != current.toUpper())
             continue;
         object.name = tables.get(row, "TABLE_NAME").toString();

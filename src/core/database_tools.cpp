@@ -1,3 +1,4 @@
+#include "navidog/intersystems.hpp"
 #include "navidog/materialize.hpp"
 #include "dremio.hpp"
 #include "hsql_objects.hpp"
@@ -198,6 +199,7 @@ bool isOceanBaseSystemNamespace(const QString& name) {
 }
 
 bool isSystemSchema(K driver, const QString& schema) {
+    if (isInterSystems(driver)) return interSystemsSystemSchema(schema);
     if (driver==K::Ignite3) return QStringList{"SYSTEM","DEFINITION_SCHEMA","INFORMATION_SCHEMA"}.contains(schema);
     if (driver==K::Ignite2) return schema=="SYS" || schema=="INFORMATION_SCHEMA";
     if (driver == K::OceanBaseOracle && isOceanBaseSystemNamespace(schema))
@@ -281,6 +283,9 @@ bool isSystemCatalogNode(DatabaseKind driver, const CatalogNode &node) {
     }
     if ((driver==K::Informix || driver==K::GBase8s) && node.tableProperties.value("informixSystemObject").toBool()) return true;
     if (driver==K::XuguDb && node.tableProperties.value("xuguSystemObject").toBool()) return true;
+    if (isInterSystems(driver) && (node.database.compare("%SYS",Qt::CaseInsensitive)==0 ||
+        interSystemsSystemSchema(node.schema) || (node.kind=="schema" && interSystemsSystemSchema(node.name))))
+        return true;
     if (driver==K::Access) return accessSystemName(node.object.isEmpty() ? node.name : node.object);
     if (driver==K::ManticoreSearch)
         return node.object.startsWith("system.",Qt::CaseInsensitive);
@@ -307,6 +312,7 @@ namespace search_detail {
 bool isSystemDatabase(K driver, const QString& database) {
     const auto name = (driver == K::Dolt ? database.section('/',0,0) : database).toCaseFolded();
     if (driver==K::Informix || driver==K::GBase8s) return name=="sysmaster" || name=="sysadmin" || name=="sysutils" || name=="sysuser";
+    if (isInterSystems(driver)) return name=="%sys";
     if (driver==K::KwDb) return name=="system" || name=="postgres" || name=="template0" || name=="template1";
     if (driver==K::CnosDb) return name=="information_schema" || name=="cluster_schema" || name=="usage_schema";
     if (driver==K::IoTDb) return name=="information_schema" || name=="root.__system" || name.startsWith("root.__system.");
@@ -426,7 +432,7 @@ bool supportsDatabaseEdit(DatabaseKind kind) {
 }
 
 bool supportsDatabaseSqlDump(DatabaseKind kind, bool schema, bool withData) {
-    if (kind==K::Materialize) return !withData;
+    if (kind==K::Materialize || kind==K::Iris) return !withData;
     if (kind==K::RisingWave) return schema && !withData;
     if (kind==K::HsqlDb || kind==K::Derby) return schema && !withData;
     if (kind==K::Tdengine || kind==K::IoTDb || kind==K::CnosDb || kind==K::Firebird) return !schema;
@@ -778,6 +784,7 @@ DatabaseSearchResult searchDatabaseObjects(const ConnectionProfile& profile, con
     const bool ignite=profile.driver==K::Ignite3 || profile.driver==K::Ignite2;
     const bool kwdb=profile.driver==K::KwDb;
     const bool streaming=isStreamingSql(profile.driver);
+    const bool interSystems=isInterSystems(profile.driver);
     QSet<QString> globalObjects;
     const bool flatServer=manticore || quest;
     const bool access=profile.driver==K::Access;
@@ -837,6 +844,9 @@ DatabaseSearchResult searchDatabaseObjects(const ConnectionProfile& profile, con
     const bool manticoreIndexes=manticore && (request.objectKinds.isEmpty() || request.objectKinds.contains("index"));
     const bool accessIndexes=access && (request.objectKinds.isEmpty() || request.objectKinds.contains("index"));
     const QString accessSuffix=QString("-access-search")+(accessIndexes ? "-indexes" : "")+(codeSearch ? "-code" : "");
+    const auto interSystemsSuffix=QString("-intersystems-search")+(codeSearch?"-code":"")+
+        ((request.objectKinds.isEmpty() || request.objectKinds.contains("index"))?"-indexes":"")+
+        (request.excludeSystemObjects?"":"-system");
     const bool bigQueryFields=bigquery && (fieldsSearch || dataSearch || (!request.separateFields && namesSearch));
     const bool bigQueryIndexes=bigquery && (request.objectKinds.isEmpty() || request.objectKinds.contains("index"));
     const auto spannerSuffix=QString("-spanner-search")+(codeSearch?"-code":"");
@@ -860,7 +870,7 @@ DatabaseSearchResult searchDatabaseObjects(const ConnectionProfile& profile, con
         return out;
     }
     const bool dremio=profile.driver==K::Dremio;
-    const bool scopedCatalog=ownerCatalog || hiveSchema || spark || cql || bigquery || spanner || dremio || ignite || streaming;
+    const bool scopedCatalog=ownerCatalog || hiveSchema || spark || cql || bigquery || spanner || dremio || ignite || streaming || interSystems;
     const bool sqlite = isFileDatabase(profile.driver);
     const bool service = usesSchemaAtConnection(profile.driver) && !spark;
     const auto schemaFilter = flatServer || isMySqlFamily(profile.driver) || isAnalyticalMySql(profile.driver) || profile.driver == K::SQLite ? QString{} : request.schema;
@@ -888,7 +898,7 @@ DatabaseSearchResult searchDatabaseObjects(const ConnectionProfile& profile, con
             if (ownerCatalog && scope.second.isEmpty()) candidates[{scope.first, profile.user.toUpper()}] << QString{};
         }
     } catch (const std::exception&) { warn("无法读取本地对象索引"); }
-    const bool wholeConnection = streaming ? database.isEmpty() :
+    const bool wholeConnection = (streaming || interSystems) ? database.isEmpty() :
         scopedCatalog ? schemaFilter.isEmpty() : !service && !sqlite && database.isEmpty();
     std::unique_ptr<Database> discovery;
     if (!flatServer && !wholeConnection) {
@@ -921,6 +931,7 @@ DatabaseSearchResult searchDatabaseObjects(const ConnectionProfile& profile, con
                         continue;
                     }
                     if (node.kind != "database") continue;
+                    if (interSystems && !database.isEmpty() && node.database.compare(database,Qt::CaseInsensitive)) continue;
                     if (spark) {
                         if (!database.isEmpty() && node.database!=database) continue;
                         const auto scopes=loadSparkCatalog(*discovery,target,node,cancel);
@@ -929,8 +940,8 @@ DatabaseSearchResult searchDatabaseObjects(const ConnectionProfile& profile, con
                         for (const auto& item:scopes.nodes) addScope(node.database,item.schema);
                         continue;
                     }
-                    if (!candidates.contains({node.database, streaming ? schemaFilter : QString{}}))
-                        addScope(node.database, streaming ? schemaFilter : QString{});
+                    if (!candidates.contains({node.database, (streaming || interSystems) ? schemaFilter : QString{}}))
+                        addScope(node.database, (streaming || interSystems) ? schemaFilter : QString{});
                 }
             }
         } catch (const std::exception& e) { warn("无法读取连接目录：" + QString::fromUtf8(e.what())); }
@@ -994,6 +1005,7 @@ DatabaseSearchResult searchDatabaseObjects(const ConnectionProfile& profile, con
                 }
                 if (bigquery) keys= QStringList{key+bigQuerySuffix};
                 if (spanner) keys= QStringList{key+spannerSuffix};
+                if (interSystems) keys=QStringList{key+interSystemsSuffix};
                 if (quest) keys=QStringList{key+questSuffix,key};
                 if (tdengine) keys=QStringList{key+tdengineSuffix};
                 if (iotdb) keys=QStringList{key+iotdbSuffix};
@@ -1009,7 +1021,7 @@ DatabaseSearchResult searchDatabaseObjects(const ConnectionProfile& profile, con
                     const auto now = QDateTime::currentMSecsSinceEpoch();
                     if (!read || ((!access || codeSearch) && !read->definitionsRead) || read->invalidated || read->refreshedMs > now ||
                         now - read->refreshedMs >= MetadataSnapshot::ttlMs) continue;
-                    if (!flatServer && !tdengine && !iotdb && !cnos && !kwdb && !access && !bigquery && !spanner && !ignite && !streaming && needsSeparateComments && !candidate.endsWith("-fields")) {
+                    if (!flatServer && !tdengine && !iotdb && !cnos && !kwdb && !access && !bigquery && !spanner && !ignite && !streaming && !interSystems && needsSeparateComments && !candidate.endsWith("-fields")) {
                         if (namesSearch && (!namesOnlySnapshot || read->refreshedMs > namesOnlySnapshot->refreshedMs))
                             namesOnlySnapshot = std::move(read);
                         continue;
@@ -1036,6 +1048,8 @@ DatabaseSearchResult searchDatabaseObjects(const ConnectionProfile& profile, con
                     spanner ? collectSpannerMetadata(*db,target,scope.second,cancel,codeSearch) :
                     profile.driver==K::Materialize ? collectMaterializeMetadata(*db,target,scope.second,cancel,true) :
                     profile.driver==K::RisingWave ? collectRisingWaveMetadata(*db,target,scope.second,cancel,true) :
+                    interSystems ? collectInterSystemsSearch(*db,target,scope.second,codeSearch,
+                        request.objectKinds.isEmpty() || request.objectKinds.contains("index"),!request.excludeSystemObjects,cancel) :
                     dremio ? collectDremioMetadata(*db,target,scope.second,cancel,request.separateFields,codeSearch) :
                     search_detail::collect(*db, target, scope.second, cancel, includeSystemCatalog);
                 if (manticore) fresh.key += manticoreSearchSuffix;
@@ -1048,6 +1062,7 @@ DatabaseSearchResult searchDatabaseObjects(const ConnectionProfile& profile, con
                 else if (access) fresh.key += accessSuffix;
                 else if (bigquery) fresh.key += bigQuerySuffix;
                 else if (spanner) fresh.key += spannerSuffix;
+                else if (interSystems) fresh.key += interSystemsSuffix;
                 else {
                     fresh.key += includeSystemCatalog ? "-search-system" : "-search";
                     if (request.separateFields) fresh.key += "-fields";
@@ -1102,6 +1117,11 @@ DatabaseSearchResult searchDatabaseObjects(const ConnectionProfile& profile, con
             node.name = node.object = object.name;
             node.database = (sqlite || service) && !bigquery ? QString{} : object.database;
             if (cnos) node.detail=object.type;
+            if (interSystems) {
+                node.key=object.key;
+                if (object.kind=="schema" || object.kind=="database") node.object.clear();
+                if (object.kind=="index") node.object=object.packageName;
+            }
             if (streaming) {
                 node.key=object.key;
                 if (object.kind=="schema" || object.kind=="database") node.object.clear();
@@ -1234,7 +1254,7 @@ DatabaseSearchResult searchDatabaseObjects(const ConnectionProfile& profile, con
                         if (bigquery) dataDb->setQuerySchema(scope.second,cancel);
                     }
                     QStringList predicates, fields;
-                    const bool matchLocally = flatServer || tdengine || iotdb || cnos || access || cql || bigquery || spanner || ignite || request.mode == DatabaseSearchMode::WholeWord ||
+                    const bool matchLocally = interSystems || flatServer || tdengine || iotdb || cnos || access || cql || bigquery || spanner || ignite || request.mode == DatabaseSearchMode::WholeWord ||
                                               request.mode == DatabaseSearchMode::Regex;
                     const auto viewTarget=manticore && object.kind=="materializedView";
                     auto source=node;
@@ -1258,7 +1278,7 @@ DatabaseSearchResult searchDatabaseObjects(const ConnectionProfile& profile, con
                         const auto nativeIoTDb=iotdb ?
                             (profile.iotdbTable ? "SELECT "+fields.join(", ")+" FROM "+iotdbObjectName(profile,source)+" LIMIT 10001" :
                              iotdbPreviewSql(profile,source).replace(" LIMIT 100"," LIMIT 10001")) : QString{};
-                        const auto rows = dataDb->execute(iotdb?nativeIoTDb:QString(access ? "SELECT TOP 10001 " : "SELECT ") + fields.join(", ") + " FROM " +
+                        const auto rows = dataDb->execute(iotdb?nativeIoTDb:QString((access || interSystems) ? "SELECT TOP 10001 " : "SELECT ") + fields.join(", ") + " FROM " +
                             qualified(source, target.driver) + (manticore ? " LIMIT 10001 OPTION max_matches=10001" :
                             (bigquery || spanner || quest || tdengine || cnos || ignite) ? " LIMIT 10001" : target.driver==K::ScyllaDb ? " BYPASS CACHE" : ""),
                             {10000, 8 * 1024 * 1024, 65536}, cancel);

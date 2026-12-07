@@ -13,7 +13,7 @@ namespace navidog {
 QString statementTemplate(const ConnectionProfile& p,const TableDefinition& definition,StatementTemplate kind){
     if(definition.columns.isEmpty())throw std::runtime_error("未读取到字段，无法生成 SQL");
     const auto table=tableQualifiedName(p,definition.node);QStringList all,writable,editable;
-    if (p.driver==DatabaseKind::Access && kind==StatementTemplate::Select) return "SELECT TOP 100 * FROM "+table+";\n";
+    if ((p.driver==DatabaseKind::Access || isInterSystems(p.driver)) && kind==StatementTemplate::Select) return "SELECT TOP 100 * FROM "+table+";\n";
     if (p.driver==DatabaseKind::CnosDb) {
         if (kind==StatementTemplate::Select) return cnosDbSelect(definition,{}, {},100,0)+";\n";
         if (!cnosDbCanWrite(p,definition)) throw std::runtime_error("请选择 CnosDB 时序表");

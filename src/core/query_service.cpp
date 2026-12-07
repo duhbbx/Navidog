@@ -6,6 +6,7 @@
 #include "navidog/cql_views.hpp"
 #include "navidog/cql_table_design.hpp"
 #include "navidog/database_sql.hpp"
+#include "navidog/database_tools.hpp"
 #include "navidog/etcd_commands.hpp"
 #include "navidog/consul_commands.hpp"
 #include "navidog/nacos_commands.hpp"
@@ -768,6 +769,7 @@ ConnectionProfile catalogProfile(ConnectionProfile profile, const CatalogNode &n
     if (usesTranswarpWarehouse(profile.driver) && !node.schema.isEmpty()) profile.database=node.schema;
     if (!node.database.isEmpty() && !isFileDatabase(profile.driver) && !usesSchemaAtConnection(profile.driver))
         profile.database = node.database;
+    if (isInterSystems(profile.driver)) profile.advanced.initialSql.clear();
     if (isRedisFamily(profile.driver)) {
         profile.advanced.initialSql.clear();
         if (node.kind=="connection" && profile.driver==DatabaseKind::Redis) profile.database="0";
@@ -848,6 +850,9 @@ bool QueryService::tableDefinition(const ConnectionProfile &profile, const Catal
                 auto target=profile;
                 if (target.driver==DatabaseKind::Snowflake || target.driver==DatabaseKind::DatabricksSql) {
                     target.database=node.database;
+                    target.advanced.initialSql.clear();
+                } else if (isInterSystems(target.driver)) {
+                    target=scopeDatabase(target,node);
                     target.advanced.initialSql.clear();
                 }
                 auto db = connectDatabase(target);
@@ -958,6 +963,10 @@ bool QueryService::objectDetails(const ConnectionProfile& profile, const Catalog
         try {
             auto connection = profile.driver==DatabaseKind::Kylin ? scopeKylinProject(profile,node.database) : profile;
             if (indexTablespace) connection.advanced.initialSql.clear();
+            if (isInterSystems(profile.driver)) {
+                connection=scopeDatabase(profile,node);
+                connection.advanced.initialSql.clear();
+            }
             if (profile.driver==DatabaseKind::Neo4j && node.kind=="database") {
                 connection.database="system";
                 connection.advanced.initialSql.clear();
@@ -1019,7 +1028,22 @@ bool QueryService::dropObjects(const ConnectionProfile& profile, const QVector<C
 bool QueryService::sourceDefinition(const ConnectionProfile& p,const CatalogNode& node,QString id){
     if(busy())return false;busy_=true;cancellation_=cancellation();auto token=cancellation_;QMetaObject::invokeMethod(worker_,[this,p,node,id,token]{
         const OperationTimer timing(TimedOperation::ReadSourceDefinition);
-        SourceDesignResult result;try{auto db=connectDatabase(p);result.definition=readSourceDefinition(*db,p,node,token);}catch(const std::exception& e){result.error=QString::fromUtf8(e.what());}result.cancelled=token->load();QMetaObject::invokeMethod(this,[this,id,result]{busy_=false;emit sourceDesignCompleted(id,result);},Qt::QueuedConnection);},Qt::QueuedConnection);return true;
+        SourceDesignResult result;
+        try {
+            auto target=p;
+            if (isInterSystems(p.driver)) {
+                target=scopeDatabase(p,node);
+                target.advanced.initialSql.clear();
+            }
+            auto db=connectDatabase(target);
+            result.definition=readSourceDefinition(*db,target,node,token);
+        } catch(const std::exception& error) {
+            result.error=QString::fromUtf8(error.what());
+        }
+        result.cancelled=token->load();
+        QMetaObject::invokeMethod(this,[this,id,result]{busy_=false;emit sourceDesignCompleted(id,result);},Qt::QueuedConnection);
+    },Qt::QueuedConnection);
+    return true;
 }
 bool QueryService::saveSource(const ConnectionProfile& p,const SourceDefinition& before,const CatalogNode& node,const QString& sql,bool remove,QString id){
     if(busy())return false;invalidateMetadata(p.id,p.database);busy_=true;cancellation_=cancellation();auto token=cancellation_;prepareDefinitionSessions(p,[this,p,before,node,sql,remove,id,token](QString sessionError){

@@ -290,6 +290,7 @@ TableTaskDialog::TableTaskDialog(const navidog::ConnectionProfile& p,navidog::Ta
             p.driver==navidog::DatabaseKind::Tdengine ? QStringList{"READ","WRITE","ALTER","ALL"} :
             p.driver==navidog::DatabaseKind::Exasol || p.driver==navidog::DatabaseKind::GBase8a ? QStringList{"SELECT","INSERT","UPDATE","DELETE","ALTER"} :
             p.driver==navidog::DatabaseKind::Derby ? QStringList{"SELECT","INSERT","UPDATE","DELETE","REFERENCES","TRIGGER"} :
+            navidog::isInterSystems(p.driver) ? QStringList{"SELECT","INSERT","UPDATE","DELETE","REFERENCES","%ALTER"} :
             QStringList{"SELECT","INSERT","UPDATE","DELETE","REFERENCES"};
         for (const auto& privilege:available) {
             if ((p.driver==navidog::DatabaseKind::PolarDbX || hive || spanner || navidog::isTrinoFamily(p.driver)) &&

@@ -1,4 +1,5 @@
 #include "navidog/materialize.hpp"
+#include "navidog/intersystems.hpp"
 #include "navidog/firebird_schema_export.hpp"
 #include "navidog/kwdb.hpp"
 #include "navidog/http_documents.hpp"
@@ -3506,6 +3507,100 @@ private slots:
         auto actions=nodeActions("table",true,profile.driver);
         QVERIFY(actions.contains(NodeAction::AlterTable));
         QVERIFY(actions.contains(NodeAction::TablePermissions));
+    }
+
+    void interSystemsRelationIdentityAndScopedSql() {
+        class InterSystemsCatalog final : public Database {
+        public:
+            bool sharded=false;
+            bool view=false;
+            QString version="5";
+            QStringList tables() override { return {}; }
+            QString serverVersion() override { return "IRIS 2026.1"; }
+            QueryResult execute(const QString&,QueryLimits,const Cancellation&) override {
+                throw std::runtime_error("Expected bound catalog SQL");
+            }
+            QueryResult executeBound(const QString& sql,const QVector<QVariant>& args,QueryLimits limits,
+                                     const Cancellation&) override {
+                if (sql.contains("FROM INFORMATION_SCHEMA.TABLES") &&
+                    args==QVector<QVariant>{"Inventory","Part"} && sql.contains("IS_SHARDED"))
+                    return mockRows({{"Inventory","Part",view?"VIEW":"BASE TABLE","Inventory.Part",
+                                      view?"NO":"YES","Stock","owner",sharded?"YES":"NO"}});
+                if (sql.contains("FROM %Dictionary.CompiledClass") && args==QVector<QVariant>{"Inventory.Part"})
+                    return mockRows({{"Inventory.Part","1",version,true,false,view?"view":"persistent","Stock"}});
+                if (sql.contains("FROM %Dictionary.CompiledProperty"))
+                    return mockRows({{"Amount","Amount",false,false,false,false,"",QVariant{},false,false,2}});
+                if (sql.contains("FROM INFORMATION_SCHEMA.VIEWS") && limits.maxCellBytes==1048576)
+                    return mockRows({{"(vAmount) SELECT Amount FROM Inventory.Source WHERE Amount>0","LOCAL","YES"}});
+                throw std::runtime_error("Unexpected InterSystems catalog SQL");
+            }
+            QueryResult jdbcMetadata(JdbcMetadata kind,const QString& schema,const QString& object,QueryLimits,
+                                     const Cancellation&) override {
+                if (schema!="Inventory" || object!="Part")
+                    throw std::runtime_error("Unexpected JDBC catalog scope");
+                if (kind==JdbcMetadata::PrimaryKeys) return {};
+                if (kind!=JdbcMetadata::Columns) throw std::runtime_error("Unexpected JDBC catalog request");
+                auto out=mockRows({
+                    {"Inventory","Unrelated","other","INTEGER",4,0,1},
+                    {"Inventory","Part","Amount","INTEGER",4,0,1}});
+                out.columns={"TABLE_SCHEM","TABLE_NAME","COLUMN_NAME","TYPE_NAME","DATA_TYPE","COLUMN_SIZE","NULLABLE"};
+                return out;
+            }
+        } db;
+        ConnectionProfile profile;
+        profile.driver=DatabaseKind::Iris;
+        profile.database="Stock";
+        CatalogNode node;
+        node.kind="table";
+        node.schema="Inventory";
+        node.object="Part";
+        const auto cancel=cancellation();
+        auto table=readInterSystemsTable(db,profile,node,cancel,false);
+        QCOMPARE(table.node.key,QString("Inventory.Part|1|5"));
+        QVERIFY(table.node.tableProperties.value("interSystemsWritable").toBool());
+        QCOMPARE(table.columns.size(),1);
+        QCOMPARE(statementTemplate(profile,table,StatementTemplate::Select),
+                 QString("SELECT TOP 100 * FROM \"Inventory\".\"Part\";\n"));
+        QCOMPARE(interSystemsPageSql({"\"Amount\"" }," FROM \"Inventory\".\"Part\"",{"%ID ASC"},20,11,"ndg_row"),
+                 QString("SELECT \"Amount\", \"ndg_row\" FROM (SELECT TOP 31 \"Amount\", %ID AS \"ndg_row\""
+                         " FROM \"Inventory\".\"Part\" ORDER BY %ID ASC) ndg_page WHERE %VID > 20 ORDER BY %VID"));
+        QVERIFY_EXCEPTION_THROWN(interSystemsPageSql({"a"}," FROM T",{"a"},std::numeric_limits<qint64>::max(),1),
+                                 std::runtime_error);
+        db.sharded=true;
+        QVERIFY(!readInterSystemsTable(db,profile,node,cancel,false).node.tableProperties.value("interSystemsWritable").toBool());
+        db.version="6";
+        QVERIFY_EXCEPTION_THROWN(readInterSystemsTable(db,profile,table.node,cancel,false),std::runtime_error);
+        auto draft=table;
+        draft.columns[0].name="Count";
+        draft.columns[0].defaultExpression="2";
+        QCOMPARE(interSystemsTableChanges(profile,table,draft),
+                 (QStringList{"ALTER TABLE \"Inventory\".\"Part\" ALTER COLUMN \"Amount\" SET DEFAULT (2)",
+                              "ALTER TABLE \"Inventory\".\"Part\" ALTER COLUMN \"Amount\" RENAME \"Count\""}));
+        draft.columns[0].originalName="Count";
+        auto foreign=TableObject{};
+        foreign.kind=TableObjectKind::ForeignKey;
+        foreign.name="part_stock";
+        foreign.columns={"Count"};
+        foreign.referenceSchema="Inventory";
+        foreign.referenceTable="Stock";
+        foreign.referenceColumns={"Amount"};
+        draft.objects << foreign;
+        QVERIFY(interSystemsTableChanges(profile,{},draft).value(0).contains(
+            "FOREIGN KEY (\"Count\") REFERENCES \"Inventory\".\"Stock\" (\"Amount\")"));
+        draft.objects[0].referenceDatabase="Other";
+        QVERIFY_EXCEPTION_THROWN(interSystemsTableChanges(profile,{},draft),std::runtime_error);
+        QCOMPARE(interSystemsNamespaceSql(profile.driver,NamespaceKind::Database,"Stock",false),
+                 QString("CREATE DATABASE \"Stock\";"));
+        QVERIFY_EXCEPTION_THROWN(interSystemsNamespaceSql(profile.driver,NamespaceKind::Database,"USER",true),
+                                 std::runtime_error);
+        QVERIFY(interSystemsSupportsSchemaDdl("IRIS 2026.1"));
+        QVERIFY(!interSystemsSupportsSchemaDdl("IRIS 2022.2.0"));
+        db.view=true;
+        node.kind="view";
+        const auto view=readInterSystemsView(db,profile,node,cancel);
+        QCOMPARE(view.sql,QString("CREATE VIEW \"Inventory\".\"Part\" (vAmount) AS\n"
+                                 "SELECT Amount FROM Inventory.Source WHERE Amount>0 WITH LOCAL CHECK OPTION;"));
+        QVERIFY(supportsObjectCascade(profile.driver,"view"));
     }
 
     void materializeWritesOnlyUniqueOriginalRowsAndSkipsSourceBackedTables() {

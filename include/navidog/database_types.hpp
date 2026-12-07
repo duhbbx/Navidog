@@ -204,6 +204,7 @@ constexpr bool usesSchemaOnlyJdbc(DatabaseKind kind) {
     return kind == DatabaseKind::Dameng || kind == DatabaseKind::YashanDb;
 }
 constexpr bool usesSchemaAtConnection(DatabaseKind kind) {
+    if (isInterSystems(kind)) return false;
     return usesOracleSql(kind) || usesSchemaOnlyJdbc(kind) || kind==DatabaseKind::Dremio || kind==DatabaseKind::SunDb || kind==DatabaseKind::Oscar || kind==DatabaseKind::SapHana ||
            (usesJdbcCatalog(kind) && !usesPostgresDatabaseCatalogJdbc(kind)) || kind == DatabaseKind::Ignite3 || isHiveThrift(kind) || isCqlFamily(kind) || kind == DatabaseKind::BigQuery;
 }

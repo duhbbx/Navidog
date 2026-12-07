@@ -18,7 +18,7 @@ enum class JdbcMetadata : quint8 {
     SpannerDatabaseDdl = 11, ImportedKeys = 12, Indexes = 13,
     AccessTables = 14, AccessQueries = 15, AccessProperties = 16, PhoenixTablePermissions = 17, TransactionSupport = 18
 };
-enum class IrisSourceAction : quint8 { ReadMethod, SaveMethod, CompileMethod, ReadTrigger, SaveTrigger, CompileTrigger, ReadQuery, SaveQuery, CompileQuery };
+enum class IrisSourceAction : quint8 { ReadMethod, SaveMethod, CompileMethod, ReadTrigger, SaveTrigger, CompileTrigger, ReadQuery, SaveQuery, CompileQuery, ExportDdl, ValidateIndexes };
 struct IrisSourceRequest {
     IrisSourceAction action=IrisSourceAction::ReadMethod;
     QString className,memberName,expectedBody,body;

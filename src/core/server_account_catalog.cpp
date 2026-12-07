@@ -1,3 +1,4 @@
+#include "navidog/intersystems.hpp"
 #include "dremio.hpp"
 #include "navidog/informix.hpp"
 #include "databend_table.hpp"
@@ -417,7 +418,7 @@ QString accounts::activeDatabase(Database &db, const ConnectionProfile &p, const
     case E::Mongo: return p.database.isEmpty() ? QString("admin") : p.database;
     case E::Redis: case E::Cassandra: case E::Manticore: case E::Exasol: case E::QuestDb: return {};
     case E::CnosDb: case E::IoTDb: case E::Tdengine: return p.database;
-    case E::Oracle: case E::Spanner: case E::Hana: return p.database;
+    case E::Oracle: case E::Spanner: case E::Hana: case E::InterSystems: return p.database;
     case E::Databricks: return firstColumn(read(db,"SELECT current_catalog()",cancel)).value(0);
     case E::Dremio: case E::Derby: return {};
     case E::Trino: return firstColumn(read(db,"SELECT current_catalog",cancel)).value(0);
@@ -702,6 +703,25 @@ ServerAccountCatalog readServerAccounts(Database &db, const ConnectionProfile &p
             if (name.isEmpty()) continue;
             const bool fixed=postgres ? row.value(1).toString()=="YES" || name=="public" : row.value(1).toBool();
             out.principals<<ServerPrincipal{name,{},P::Role,fixed ? "系统角色" : "数据库角色",fixed};
+        }
+        break;
+    }
+    case E::InterSystems: {
+        auto admin=p;
+        admin.database="%SYS"; admin.advanced.initialSql.clear();
+        auto system=connectDatabase(admin);
+        for (const auto& row:read(*system,"SELECT Name,Enabled FROM Security.Users_List('*','*','*',0) ORDER BY Name",cancel).rows) {
+            const auto name=row.value(0).toString();
+            if (name.isEmpty()) continue;
+            const auto enabled=row.value(1).toString().toLower();
+            const bool fixed=name.compare(p.user,Qt::CaseInsensitive)==0 ||
+                QStringList{"_system","superuser","admin","unknownuser","cspsystem","%system","_public"}.contains(name.toLower());
+            out.principals<<ServerPrincipal{name,{},P::User,QStringList{"1","yes","true"}.contains(enabled)?"已启用":"已停用",fixed};
+        }
+        for (const auto& row:read(*system,"SELECT Name,CanBeEdited FROM Security.Roles_List('*','*',0) ORDER BY Name",cancel).rows) {
+            const auto name=row.value(0).toString();
+            if (!name.isEmpty()) out.principals<<ServerPrincipal{name,{},P::Role,"角色",
+                name.startsWith('%') || !row.value(1).toBool()};
         }
         break;
     }
@@ -1208,6 +1228,22 @@ ServerAccountDetails readServerAccountDetails(Database &db, const ConnectionProf
         appendRows(details,read(db,"SELECT ROLE_NAME,IS_GRANTABLE FROM SYS.GRANTED_ROLES WHERE GRANTEE="+key,cancel),"所属角色");
         appendRows(details,read(db,"SELECT PRIVILEGE,SCHEMA_NAME,OBJECT_NAME,IS_GRANTABLE FROM SYS.GRANTED_PRIVILEGES WHERE GRANTEE="+key,cancel),"直接授权");
         break;
+    case E::InterSystems:
+        readSection(details.notice,cancel,"所属角色",[&] {
+            auto admin=p;
+            admin.database="%SYS"; admin.advanced.initialSql.clear();
+            auto system=connectDatabase(admin);
+            const auto names=principal.kind==P::User ?
+                read(*system,"SELECT Roles FROM Security.Users_List('*','*','*',0) WHERE Name="+key,cancel):
+                read(*system,"SELECT GrantedRoles FROM Security.Roles_List('*','*',0) WHERE Name="+key,cancel);
+            appendRows(details,names,"所属角色");
+        });
+        readSection(details.notice,cancel,"直接表权限",[&] {
+            appendRows(details,read(db,"SELECT TABLE_SCHEMA,TABLE_NAME,PRIVILEGE_TYPE,IS_GRANTABLE "
+                "FROM INFORMATION_SCHEMA.TABLE_PRIVILEGES WHERE GRANTEE="+key+" ORDER BY TABLE_SCHEMA,TABLE_NAME,PRIVILEGE_TYPE",cancel),
+                "直接表权限");
+        });
+        break;
     case E::Materialize:
         readSection(details.notice,cancel,"角色成员关系",[&] {
             const auto memberships="SELECT r.name,m.name,g.name FROM mz_catalog.mz_role_members x"
@@ -1558,6 +1594,14 @@ QStringList serverAccountSchemas(Database &db, const ConnectionProfile &p, const
         }
         return schemas;
     }
+    case E::InterSystems: {
+        CatalogNode root;
+        root.kind="database"; root.database=p.database;
+        QStringList schemas;
+        for (const auto& node:loadInterSystemsSchemas(db,p,root,cancel).nodes)
+            if (!isSystemCatalogNode(p.driver,node)) schemas<<node.schema;
+        return schemas;
+    }
     case E::Materialize:
         return firstColumn(read(db,"SELECT s.name FROM mz_catalog.mz_schemas s JOIN mz_catalog.mz_databases d ON s.database_id=d.id"
             " WHERE d.name=current_database() ORDER BY s.name",cancel));
@@ -1670,6 +1714,12 @@ QStringList serverAccountObjects(Database &db, const ConnectionProfile &p, S sco
         return names;
     }
     if (engine==E::Redis || !accountScopeUsesObject(scope)) return {};
+    if (engine==E::InterSystems && (scope==S::Relation || scope==S::Routine)) {
+        if (schema.isEmpty() || interSystemsSystemSchema(schema)) return {};
+        return firstColumn(read(db,(scope==S::Relation ?
+            "SELECT TABLE_NAME FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_SCHEMA=" :
+            "SELECT ROUTINE_NAME FROM INFORMATION_SCHEMA.ROUTINES WHERE ROUTINE_SCHEMA=")+literal(schema)+" ORDER BY 1",cancel));
+    }
     if (engine==E::Materialize && scope==S::Relation)
         return firstColumn(read(db,"SELECT o.name FROM mz_catalog.mz_objects o JOIN mz_catalog.mz_schemas s ON s.id=o.schema_id"
             " JOIN mz_catalog.mz_databases d ON d.id=s.database_id WHERE d.name=current_database() AND s.name="+literal(schema)+

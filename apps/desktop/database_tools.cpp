@@ -669,7 +669,7 @@ SearchNamespaces searchNamespaces(const ConnectionProfile& profile) {
     if (kind == K::Unknown || kind == K::Ssh || kind == K::Firebird || kind == K::ManticoreSearch || kind == K::QuestDb ||
         (isCommandDatabase(kind) && !isRedisFamily(kind) && !isMongoFamily(kind)))
         return {};
-    if (kind==K::Kylin || kind==K::KwDb || isStreamingSql(kind)) return {true,true};
+    if (kind==K::Kylin || kind==K::KwDb || isStreamingSql(kind) || isInterSystems(kind)) return {true,true};
     if (isSpanner(kind)) return {false,true};
     if (usesTranswarpWarehouse(kind)) return {false,true};
     if (kind==K::Impala || kind==K::IoTDb) return {true,false};
@@ -681,7 +681,7 @@ SearchNamespaces searchNamespaces(const ConnectionProfile& profile) {
         return {true, false};
     if (usesNativePostgres(kind) || kind == K::SQLServer || isTrinoFamily(kind))
         return {true, !profile.http.enabled};
-    if (isInterSystems(kind) || isSpanner(kind) || isManualJdbc(kind)) return {};
+    if (isManualJdbc(kind)) return {};
     return {!usesSchemaAtConnection(kind), usesSchemaAtConnection(kind) && !profile.http.enabled};
 }
 
@@ -785,6 +785,7 @@ QStringList searchKinds(K driver, SearchNamespaces scope) {
     if (driver==K::Ignite3 || driver==K::Ignite2) return {"table","view","column","schema","index"};
     if (driver==K::IoTDb) return {"table","iotdbDevice","view","column","database","function","trigger"};
     if (driver==K::Access) return {"table","view","accessSavedQuery","column","index"};
+    if (isInterSystems(driver)) return {"table","view","column","database","schema","index","function","procedure","trigger"};
     if (driver==K::Spanner) return {"table","view","column","schema","index","function"};
     if (driver==K::SpannerPostgres) return {"table","view","column","schema","index"};
     if (driver==K::BigQuery) return {"table","view","materializedView","column","schema","index","function","procedure"};
@@ -1525,7 +1526,7 @@ void MainWindow::openDatabaseConsole(const QString& id, const navidog::CatalogNo
         options.trackSessionDatabase = !target->http.enabled &&
             (isMySqlFamily(target->driver) || target->driver == K::SQLServer || (target->driver==K::Snowflake || target->driver==K::DatabricksSql));
         if (node.kind == "schema" && !target->http.enabled &&
-            (target->driver == K::PostgreSQL || isStreamingSql(target->driver) || isTrinoFamily(target->driver) || target->driver==K::Snowflake || target->driver==K::DatabricksSql ||
+            (target->driver == K::PostgreSQL || isInterSystems(target->driver) || isStreamingSql(target->driver) || isTrinoFamily(target->driver) || target->driver==K::Snowflake || target->driver==K::DatabricksSql ||
              target->driver==K::SparkSql || (target->driver==K::Kyuubi && !target->sparkJdbcSchema.isNull()) ||
              usesSchemaAtConnection(target->driver)))
             options.schema = node.schema;

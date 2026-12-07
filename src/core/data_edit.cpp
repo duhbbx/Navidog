@@ -1,3 +1,4 @@
+#include "navidog/intersystems.hpp"
 #include "navidog/materialize.hpp"
 #include "h2_objects.hpp"
 #include "hsql_objects.hpp"
@@ -51,7 +52,7 @@ namespace navidog {
 namespace {
 using K=DatabaseKind;
 bool usesDriverEditTransaction(K kind) {
-    if (kind==K::Ignite2) return true;
+    if (kind==K::Ignite2 || isInterSystems(kind)) return true;
     return usesInformixObjectCatalog(kind) || usesVerifiedJdbcBaseTables(kind) || kind == K::Firebird || kind==K::HsqlDb || kind==K::Derby || kind==K::Ignite3 || isH2Family(kind) || kind == K::Db2 || isSpanner(kind) || kind==K::SapHana || kind==K::Vertica || kind==K::Teradata || kind==K::Exasol || kind==K::GBase8a || kind==K::Phoenix || usesSchemaOnlyJdbc(kind) ||
         usesPostgresJdbcBindings(kind) || kind == K::OceanBaseOracle || usesGaussWireCatalog(kind) ||
         usesPostgresCoordinator(kind) || kind==K::Snowflake || kind==K::DatabricksSql;
@@ -514,7 +515,14 @@ DataCommitResult writeTrinoIcebergRow(Database& database,const ConnectionProfile
     return out;
 }
 
-QString keyWhere(const TableDefinition& d,const QVector<QVariant>& original,QVector<QVariant>& args,K k) {
+QString keyWhere(const TableDefinition& d,const QVector<QVariant>& original,QVector<QVariant>& args,K k,
+                 const QString& rowId={}) {
+    if (isInterSystems(k) && primaryKeyColumns(d).isEmpty()) {
+        if (rowId.isEmpty() || rowId.size()>1024 || rowId.contains(QChar::Null) ||
+            !d.node.tableProperties.value("interSystemsWritable").toBool())
+            fail("缺少可核对的 InterSystems RowID。");
+        return "%ID = "+bind(args,rowId,k);
+    }
     if (k==K::Phoenix) return phoenixKeyPredicate(d, original);
     if(original.size()!=d.columns.size())fail("原始行不完整");QStringList clauses;
     for(auto index:primaryKeyColumns(d)){if(isNull(original[index]))fail("主键含 NULL，无法唯一定位记录");clauses<<quoteIdentifier(d.columns[index].name,k)+" = "+bindColumn(args,original[index],k,d.columns[index]);}
@@ -1089,6 +1097,11 @@ QString filterPredicate(const QString& column, const TableColumn& info, DataFilt
                 "STRPOS(CAST("+column+" AS TEXT), "+text+")")+
                 (condition==DataFilter::Contains ? " > 0" : " = 1");
         }
+        if (isInterSystems(kind)) {
+            const auto text=bind(args,value.toString(),kind);
+            return "INSTR(CAST("+column+" AS VARCHAR(32768)), "+text+")"+
+                (condition==DataFilter::Contains?" > 0":" = 1");
+        }
         if (kind==K::Access) {
             const auto text=bind(args,value.toString(),kind);
             return "InStr(1, CStr("+column+"), "+text+", 1)"+
@@ -1227,6 +1240,16 @@ QString h2EditRestriction(Database& db, const CatalogNode& table, const Cancella
 }
 
 QString driverEditRestriction(Database& db, K kind, const CatalogNode& table, const Cancellation& cancel) {
+    if (isInterSystems(kind)) {
+        ConnectionProfile profile;
+        profile.driver=kind; profile.database=table.database;
+        const auto live=readInterSystemsTable(db,profile,table,cancel,false);
+        if (table.key.isEmpty() || live.node.key!=table.key ||
+            !live.node.tableProperties.value("interSystemsWritable").toBool() ||
+            !std::all_of(live.columns.cbegin(),live.columns.cend(),interSystemsScalar))
+            return "InterSystems 数据编辑需要身份未变化的本地可写标量表。";
+        return {};
+    }
     if (usesInformixObjectCatalog(kind)) {
         const auto identity = informixTableIdentity(db,table,cancel,kind);
         if (identity.isEmpty() || identity != table.key || !informixLoggedDatabase(db, table.database, cancel))
@@ -2144,14 +2167,15 @@ DataPageResult DataPageReader::read(const ConnectionProfile& p,const DataPageReq
         if(request.pageSize<1 || request.pageSize>1000 || request.offset<0 || request.offset>1000000000)fail("分页范围无效");
         if (cancel->load()) { out.cancelled = true; return out; }
         auto &cached = *cache_;
-        const bool reusable = !usesInformixObjectCatalog(p.driver) && !p.http.enabled && p.advanced.maxSessions == 0 &&
+        const bool reusable = !usesInformixObjectCatalog(p.driver) && !isInterSystems(p.driver) && !p.http.enabled && p.advanced.maxSessions == 0 &&
             p.advanced.initialSql.trimmed().isEmpty();
         if (!reusable || !cached.database || !(cached.profile == p) ||
             cached.lastRead.hasExpired(60000) || !cached.database->healthy()) {
             cached.database.reset();
             cached.schemaAge.invalidate();
             auto target=usesInformixObjectCatalog(p.driver) ? informixObjectProfile(p,request.node) : p;
-            if (isStreamingSql(p.driver)) target=scopeDatabase(p,request.node);
+            if (isStreamingSql(p.driver) || isInterSystems(p.driver)) target=scopeDatabase(p,request.node);
+            if (isInterSystems(p.driver)) target.advanced.initialSql.clear();
             if (p.driver==K::Access) {
                 target.readOnly=true;
                 target.advanced.initialSql.clear();
@@ -2429,6 +2453,16 @@ DataPageResult DataPageReader::read(const ConnectionProfile& p,const DataPageReq
         const auto prestoDdl=prestoSqlWriteDefinition(*db,p,out.schema,cancel);
         const auto prestoDelete=!prestoDdl.isEmpty() && prestoAcidTable(prestoDdl);
         auto select=columns;if(versioned)select<<"xmin::text";
+        const bool interSystemsRowId=isInterSystems(k) && keys.isEmpty() &&
+            out.schema.node.tableProperties.value("interSystemsWritable").toBool() &&
+            !p.readOnly && cached.editRestriction.isEmpty() && !p.http.enabled;
+        QString interSystemsIdAlias;
+        if (interSystemsRowId) {
+            interSystemsIdAlias="ndg_row_id";
+            while (std::any_of(out.schema.columns.cbegin(),out.schema.columns.cend(),[&](const auto& field){
+                return field.name.compare(interSystemsIdAlias,Qt::CaseInsensitive)==0;
+            })) interSystemsIdAlias+='_';
+        }
         if (!trinoVersion.isEmpty() || prestoDelete) select<<quoteIdentifier("$path",k);
         if (hiveVersioned) select<<hiveRowIdentitySql();
         if (sparkVersioned) select<<sparkRowIdentitySql();
@@ -2508,6 +2542,12 @@ DataPageResult DataPageReader::read(const ConnectionProfile& p,const DataPageReq
                     order<<quoteIdentifier(column.name,k);
             }
         }
+        if (isInterSystems(k) && keys.isEmpty()) {
+            if (out.schema.node.tableProperties.value("interSystemsWritable").toBool()) order<<"%ID ASC";
+            else if (order.isEmpty())
+                for (const auto& column:out.schema.columns)
+                    if (interSystemsScalar(column)) order<<quoteIdentifier(column.name,k);
+        }
         if (k==K::KwDb && kwdbTimeSeries(out.schema.node) && order.isEmpty()) order << columns.front() + " ASC";
         if (isStreamingSql(k) && order.isEmpty())
             for (const auto& column : columns) order<<"CAST("+column+" AS TEXT) ASC";
@@ -2519,7 +2559,9 @@ DataPageResult DataPageReader::read(const ConnectionProfile& p,const DataPageReq
         if (!order.isEmpty())
             sql += " ORDER BY " + order.join(", ");
         bool oracleOffset=false;
-        if (k==K::Teradata) {
+        if (isInterSystems(k)) {
+            sql=interSystemsPageSql(columns,from,order,out.keyset?0:request.offset,request.pageSize+1,interSystemsIdAlias);
+        } else if (k==K::Teradata) {
             if (order.isEmpty()) {
                 if (request.offset) fail("Teradata 继续翻页需要可排序字段。");
                 sql="SELECT TOP "+QString::number(request.pageSize+1)+" "+select.join(", ")+from;
@@ -2587,7 +2629,7 @@ DataPageResult DataPageReader::read(const ConnectionProfile& p,const DataPageReq
         QueryLimits limits;limits.maxRows=request.pageSize+1;out.result=check(*db,sql,args,cancel,limits);if(oracleOffset){out.result.columns.removeLast();if(!out.result.columnTypes.isEmpty())out.result.columnTypes.removeLast();for(auto& row:out.result.rows)row.removeLast();}
         out.hasMore=out.result.rows.size()>request.pageSize || out.result.truncated;
         if(out.result.rows.size()>request.pageSize)out.result.rows.removeLast();
-        if(versioned || warehouseVersioned || !trinoVersion.isEmpty() || prestoDelete){out.result.columns.removeLast();if(!out.result.columnTypes.isEmpty())out.result.columnTypes.removeLast();for(auto& row:out.result.rows){out.versions<<row.takeLast().toString();}}
+        if(versioned || warehouseVersioned || !trinoVersion.isEmpty() || prestoDelete || interSystemsRowId){out.result.columns.removeLast();if(!out.result.columnTypes.isEmpty())out.result.columnTypes.removeLast();for(auto& row:out.result.rows){out.versions<<row.takeLast().toString();}}
         else out.versions.resize(out.result.rows.size());
         if (k==K::Materialize) {
             out.canInsertSingleRow=canEditMaterializeRows(p,out.schema);
@@ -2617,7 +2659,7 @@ DataPageResult DataPageReader::read(const ConnectionProfile& p,const DataPageReq
         }
         const bool editing = supportsDataEditing(k);
         out.editable = editing && out.readOnlyReason.isEmpty() && cached.editRestriction.isEmpty() && !p.http.enabled && !p.readOnly &&
-            request.node.kind == "table" && (warehouseVersioned || !keys.isEmpty()) && !out.result.cellTruncated && !out.result.truncated;
+            request.node.kind == "table" && (warehouseVersioned || interSystemsRowId || !keys.isEmpty()) && !out.result.cellTruncated && !out.result.truncated;
         if (k==K::PrestoSql && !prestoDdl.isEmpty()) {
             out.schema.node.tableProperties["prestoDataDdl"]=prestoDdl;
             const auto safeDelete=prestoDelete && !out.result.truncated && !out.result.cellTruncated;
@@ -2668,8 +2710,8 @@ DataPageResult DataPageReader::read(const ConnectionProfile& p,const DataPageReq
         else if (p.http.enabled) out.readOnlyReason = "HTTP 隧道仅支持读取；数据编辑请使用直连或 SSH";
         else if (p.readOnly) out.readOnlyReason = "只读连接";
         else if (request.node.kind != "table") out.readOnlyReason = "视图仅供查看";
-        else if (keys.isEmpty() && !warehouseVersioned) {
-            out.canInsertSingleRow = k==K::KwDb && !out.schema.node.key.isEmpty();
+        else if (keys.isEmpty() && !warehouseVersioned && !interSystemsRowId) {
+            out.canInsertSingleRow = (k==K::KwDb || isInterSystems(k)) && !out.schema.node.key.isEmpty();
             out.readOnlyReason = out.canInsertSingleRow ? "可以新增记录。修改或删除已有记录需要可见主键。" :
                 "未找到主键，数据只读";
         }
@@ -2678,6 +2720,17 @@ DataPageResult DataPageReader::read(const ConnectionProfile& p,const DataPageReq
         if (warehouseVersioned && std::any_of(out.versions.cbegin(),out.versions.cend(),[](const auto& id){return id.isEmpty();})) {
             out.editable=false;
             out.readOnlyReason="Hive 未返回完整行标识。";
+        }
+        if (interSystemsRowId) {
+            QSet<QString> identities;
+            for (const auto& id:out.versions) {
+                if (id.isEmpty() || identities.contains(id)) {
+                    out.editable=false;
+                    out.readOnlyReason="RowID 缺失或重复，当前页仅供查看。";
+                    break;
+                }
+                identities.insert(id);
+            }
         }
         for(const auto& row:out.result.rows)for(int key:keys)if(isNull(row[key])){out.editable=false;out.readOnlyReason="主键含 NULL，当前页只读";}
     }catch(const std::exception& e){
@@ -2852,10 +2905,15 @@ DataCommitResult commitDataChanges(const ConnectionProfile& p,const TableDefinit
     DataCommitResult out;std::unique_ptr<Database> db;bool transaction=false,committing=false;
     try {
         if(p.http.enabled)fail("HTTP 隧道不支持跨请求事务，请使用直连或 SSH 提交编辑");
-        const bool kwdbNewRows=p.driver==K::KwDb && !schema.node.key.isEmpty() &&
+        const bool appendWithoutKey=(p.driver==K::KwDb || isInterSystems(p.driver)) && !schema.node.key.isEmpty() &&
             std::all_of(changes.cbegin(),changes.cend(),[](const auto& change) { return change.state==DataRowState::Inserted; });
+        const bool interSystemsRowId=isInterSystems(p.driver) &&
+            schema.node.tableProperties.value("interSystemsWritable").toBool() && !schema.node.key.isEmpty() &&
+            std::all_of(changes.cbegin(),changes.cend(),[](const auto& change) {
+                return change.state==DataRowState::Inserted || change.state==DataRowState::Clean || !change.version.isEmpty();
+            });
         if(p.readOnly || !supportsDataEditing(p.driver) || schema.node.kind!="table" ||
-           (primaryKeyColumns(schema).isEmpty() && !kwdbNewRows)) fail("当前表不允许数据写入");
+           (primaryKeyColumns(schema).isEmpty() && !appendWithoutKey && !interSystemsRowId)) fail("当前表不允许数据写入");
         if(changes.size()>1000)fail("每次最多提交 1000 行");if(changes.isEmpty())return out;
         auto connection = usesInformixObjectCatalog(p.driver) ? informixObjectProfile(p,schema.node) : p;
         if (usesInformixObjectCatalog(p.driver) && !std::all_of(schema.columns.cbegin(),schema.columns.cend(),informixScalarColumn))
@@ -2887,6 +2945,10 @@ DataCommitResult commitDataChanges(const ConnectionProfile& p,const TableDefinit
             connection.advanced.initialSql.clear();
             if (!std::all_of(schema.columns.cbegin(),schema.columns.cend(),gbaseScalarColumn))
                 fail("GBase 8a 数据编辑需要完整的标量字段快照。");
+        }
+        if (isInterSystems(p.driver)) {
+            connection=scopeDatabase(p,schema.node);
+            connection.advanced.initialSql.clear();
         }
         if (p.driver==K::HsqlDb || p.driver==K::Derby || p.driver==K::Ignite3 || p.driver==K::Ignite2) connection.advanced.initialSql.clear();
         if (p.driver==K::Ignite3 &&
@@ -2986,6 +3048,8 @@ DataCommitResult commitDataChanges(const ConnectionProfile& p,const TableDefinit
                 check(*db, "SET CURRENT LOCK TIMEOUT = 5", {}, cancel);
             else if (p.driver==K::Snowflake)
                 check(*db,"ALTER SESSION SET LOCK_TIMEOUT=5 HYBRID_TABLE_LOCK_TIMEOUT=5",{},cancel);
+            if (isInterSystems(p.driver))
+                check(*db,"SET OPTION LOCK_TIMEOUT = 5",{},cancel);
             if (p.driver==K::GBase8a) {
                 if (!gbaseStandardTransactions(*db,cancel))
                     fail("当前 GBase 8a 节点未报告标准事务已启用。");
@@ -3007,6 +3071,14 @@ DataCommitResult commitDataChanges(const ConnectionProfile& p,const TableDefinit
                 check(*db,"LOCK TABLE "+table+" WRITE",{},cancel);
             if (p.driver==K::Derby)
                 check(*db,"LOCK TABLE "+table+" IN EXCLUSIVE MODE",{},cancel);
+            if (isInterSystems(p.driver)) {
+                check(*db,"START TRANSACTION",{},cancel);
+                check(*db,"LOCK TABLE "+table+" IN EXCLUSIVE MODE WAIT 5",{},cancel);
+                const auto live=readInterSystemsTable(*db,connection,schema.node,cancel,false);
+                if (live.node.key.isEmpty() || live.node.key!=schema.node.key || live.columns!=schema.columns ||
+                    !live.node.tableProperties.value("interSystemsWritable").toBool())
+                    fail("InterSystems 表身份、字段或写入能力发生变化，请刷新后提交。");
+            }
             if (p.driver==K::Db2 && !queryEditIdentity.isEmpty())
                 check(*db,"LOCK TABLE "+table+" IN EXCLUSIVE MODE",{},cancel);
             if (hasGaussDatabaseNode(p.driver)) {
@@ -3095,7 +3167,7 @@ DataCommitResult commitDataChanges(const ConnectionProfile& p,const TableDefinit
                 })) fail("通过表数据页修改 Holodesk Rowkey 可能覆盖其他行。请先迁移键值。");
             const bool transwarp=usesTranswarpWarehouse(p.driver);
             for (const auto index:change.defaulted)
-                if ((!databricks && !transwarp && !isH2Family(p.driver) && p.driver!=K::HsqlDb && p.driver!=K::Derby && !usesVerifiedJdbcBaseTables(p.driver) && !isSpanner(p.driver) && p.driver!=K::Vertica && p.driver!=K::Teradata && p.driver!=K::Exasol && p.driver!=K::GBase8a && p.driver!=K::Phoenix && p.driver!=K::KwDb && !usesInformixObjectCatalog(p.driver)) || change.state!=DataRowState::Modified || !change.touched.contains(index) ||
+                if ((!databricks && !transwarp && !isInterSystems(p.driver) && !isH2Family(p.driver) && p.driver!=K::HsqlDb && p.driver!=K::Derby && !usesVerifiedJdbcBaseTables(p.driver) && !isSpanner(p.driver) && p.driver!=K::Vertica && p.driver!=K::Teradata && p.driver!=K::Exasol && p.driver!=K::GBase8a && p.driver!=K::Phoenix && p.driver!=K::KwDb && !usesInformixObjectCatalog(p.driver)) || change.state!=DataRowState::Modified || !change.touched.contains(index) ||
                     schema.columns.value(index).defaultExpression.isEmpty())
                     fail("待提交行的默认值选项无效。");
             if (databricks)
@@ -3104,7 +3176,7 @@ DataCommitResult commitDataChanges(const ConnectionProfile& p,const TableDefinit
                         fail("结构、数组和映射字段请使用 Databricks SQL 修改。");
             if(change.state!=DataRowState::Inserted && !versioned) {
                 QVector<QVariant> args;
-                auto where = keyWhere(schema,change.original,args,p.driver);
+                auto where = keyWhere(schema,change.original,args,p.driver,change.version);
                 const auto lock = sqlServer ? " WITH (UPDLOCK, HOLDLOCK)" : "";
                 const QString rowLock = p.driver==K::Snowflake
                     ? (schema.node.tableProperties.value("snowflakeHybrid").toBool() ? " FOR UPDATE NOWAIT" : "")
@@ -3251,7 +3323,7 @@ DataCommitResult commitDataChanges(const ConnectionProfile& p,const TableDefinit
                 if (touched.isEmpty()) continue;
                 QStringList fields;
                 for (const auto index:touched) fields<<cols[index]+" = "+
-                    (change.defaulted.contains(index) ? ((transwarp || p.driver==K::GBase8a || usesInformixObjectCatalog(p.driver)) ? "("+currentSchema.columns[index].defaultExpression+")" :
+                    (change.defaulted.contains(index) ? ((transwarp || p.driver==K::GBase8a || isInterSystems(p.driver) || usesInformixObjectCatalog(p.driver)) ? "("+currentSchema.columns[index].defaultExpression+")" :
                         p.driver==K::Teradata ? "DEFAULT("+cols[index]+")" : QString("DEFAULT")) :
                         bindColumn(args,change.values[index],p.driver,schema.columns[index]));
                 if (p.driver == K::GoldenDb && std::any_of(touched.cbegin(), touched.cend(), [&](int field) {
@@ -3263,10 +3335,10 @@ DataCommitResult commitDataChanges(const ConnectionProfile& p,const TableDefinit
                 if (p.driver == K::TdSql && !schema.tdSqlShardKey.isEmpty() &&
                     touched.contains(dataColumn(schema,schema.tdSqlShardKey)))
                     fail("TDSQL 分表键不能更新。");
-                sql="UPDATE "+table+" SET "+fields.join(", ")+output+" WHERE "+keyWhere(schema,change.original,args,p.driver);
+                sql="UPDATE "+table+" SET "+fields.join(", ")+output+" WHERE "+keyWhere(schema,change.original,args,p.driver,change.version);
             } else if(change.state==DataRowState::Deleted) {
                 sql=QString(p.driver==K::ArgoDb ? "DELETE FROM TABLE " : "DELETE FROM ")+table+output+
-                    " WHERE "+keyWhere(schema,change.original,args,p.driver);
+                    " WHERE "+keyWhere(schema,change.original,args,p.driver,change.version);
             }
             else fail("行状态无效");
             // PostgreSQL tests the row version in the same statement that takes

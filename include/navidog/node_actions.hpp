@@ -100,7 +100,7 @@ inline QVector<NodeAction> baseNodeActions(const QString& kind,bool opened=false
         QVector<A> a={opened?A::Disconnect:A::Connect,A::Separator,A::EditConnection,A::NewConnection,A::DeleteConnection,A::DuplicateConnection,A::RenameConnection,A::ExportConnection,A::Separator};
         if(supportsNamespace(driver,NamespaceKind::Database))a<<A::NewDatabase;
         if(usesOracleSql(driver) || driver==DatabaseKind::Hive || usesTranswarpWarehouse(driver) || driver==DatabaseKind::DuckDb || driver==DatabaseKind::OpenGauss ||
-           supportsRestrictedSchemaDdl(driver) || isCqlFamily(driver) || driver==DatabaseKind::BigQuery || isSpanner(driver) || driver==DatabaseKind::SapHana || driver==DatabaseKind::Ignite3)a<<A::NewSchema;
+           driver==DatabaseKind::Iris || supportsRestrictedSchemaDdl(driver) || isCqlFamily(driver) || driver==DatabaseKind::BigQuery || isSpanner(driver) || driver==DatabaseKind::SapHana || driver==DatabaseKind::Ignite3)a<<A::NewSchema;
         if (driver==DatabaseKind::IoTDb || driver==DatabaseKind::CnosDb) a<<A::NewDatabase;
         a<<A::NewQuery;
         if (supportsVectorService(driver)) a<<A::VectorCommands<<A::SearchDatabase;
@@ -109,6 +109,7 @@ inline QVector<NodeAction> baseNodeActions(const QString& kind,bool opened=false
         if (driver==DatabaseKind::BigQuery || isSpanner(driver) || driver==DatabaseKind::SapHana) a<<A::DatabaseConsole<<A::RunDatabaseSqlFile;
         if (driver==DatabaseKind::Ignite3 || driver==DatabaseKind::Ignite2) a<<A::DatabaseConsole<<A::SearchDatabase;
         if (isStreamingSql(driver)) a<<A::DatabaseConsole<<A::RunDatabaseSqlFile<<A::SearchDatabase;
+        if (isInterSystems(driver)) a<<A::DatabaseConsole<<A::RunDatabaseSqlFile;
         if (driver==DatabaseKind::NebulaGraph) a<<A::DesignGraphObject;
         if(isRedisFamily(driver))a<<A::BrowseRedisKeys;
         if(accountEngine(driver)!=AccountEngine::None)a<<A::ServerAccounts;
@@ -689,7 +690,35 @@ inline QVector<NodeAction> baseNodeActions(const QString& kind,bool opened=false
         if (kind=="primaryKey") return {A::ObjectProperties,A::CopyName};
         return {A::Refresh,A::CopyName};
     }
-    if (isInterSystems(driver) || isSpanner(driver)) {
+    if (isInterSystems(driver)) {
+        if (kind=="database") {
+            QVector<A> actions{opened?A::CloseDatabase:A::OpenDatabase,A::NamespaceProperties,
+                A::NewDatabase,A::DropNamespace,A::NewQuery,A::DatabaseConsole,A::RunDatabaseSqlFile,A::SearchDatabase};
+            if (driver==DatabaseKind::Iris) actions<<A::NewSchema<<A::DumpDatabaseSql;
+            return actions<<A::Refresh<<A::CopyName;
+        }
+        if (kind=="schema") {
+            QVector<A> actions{opened?A::CloseDatabase:A::OpenDatabase,A::NamespaceProperties,A::NewQuery,
+                A::DatabaseConsole,A::RunDatabaseSqlFile,A::NewTable,A::SearchDatabase};
+            if (driver==DatabaseKind::Iris)
+                actions<<A::NewSchema<<A::DropNamespace<<A::DropCascade<<A::DumpDatabaseSql;
+            return actions<<A::Refresh<<A::CopyName;
+        }
+        if (kind=="tables") return {A::NewTable,A::ClearAllTables,A::DropAllTables,A::Refresh,A::CopyName};
+        if (kind=="table")
+            return {A::Preview,A::Definition,A::ObjectProperties,A::NewQuery,A::GenerateSql,
+                A::AlterTable,A::RenameTable,A::DropTable,A::DropCascade,A::DeleteRows,A::TruncateTable,
+                A::CopyTable,A::ImportTable,A::ExportTable,A::DumpTable,A::Dictionary,A::MaintainTable,
+                A::TablePermissions,A::GenerateTableData,A::TableModel,A::Refresh,A::CopyName};
+        if (kind=="views") return {A::NewSource,A::Refresh,A::CopyName};
+        if (kind=="view") return {A::Preview,A::Definition,A::ObjectProperties,A::NewQuery,A::EditSource,A::DropSource,A::DropCascade,A::Refresh,A::CopyName};
+        if (QStringList{"columns","indexes","foreignKeys","primaryKeys"}.contains(kind))
+            return {A::NewTableChild,A::Refresh,A::CopyName};
+        if (QStringList{"column","index","foreignKey","primaryKey"}.contains(kind))
+            return {A::ObjectProperties,A::EditTableChild,A::DeleteTableChild,A::Refresh,A::CopyName};
+        return {A::Refresh,A::CopyName};
+    }
+    if (isSpanner(driver)) {
         if (kind == "schema") return {A::NewQuery,A::Separator,A::Refresh,A::CopyName};
         if (kind == "table" || kind == "view") return {A::Preview,A::NewQuery,A::Separator,A::Refresh,A::CopyName};
         if (QStringList{"tables","views","columns","functions","procedures"}.contains(kind))
