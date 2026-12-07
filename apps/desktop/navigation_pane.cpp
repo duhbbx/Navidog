@@ -847,7 +847,7 @@ void NavigationPane::activate(QTreeWidgetItem *item) {
         return;
     }
     if (node.kind == "table" || navidog::isSourceRelation(node.kind) || node.kind == "redisKey" || node.kind == "mongoCollection" ||
-        QStringList{"rabbitOverview", "rabbitQueue", "rabbitExchange", "rabbitBindings", "etcdStatus", "etcdKey", "consulKey", "consulToken", "consulRole", "consulPolicy", "nacosConfig", "zooStatus", "kafkaBrokers", "kafkaGroup",
+        QStringList{"rabbitOverview", "rabbitQueue", "rabbitExchange", "rabbitBindings", "etcdStatus", "etcdKey", "consulKey", "consulToken", "consulRole", "consulPolicy", "nacosConfig", "zooStatus", "kafkaBrokers", "kafkaGroup", "kafkaPartition",
                     "rocketBrokers", "rocketQueues", "rocketOffsets", "rocketGroup", "searchIndex", "searchAlias",
                     "couchbaseCollection", "firestoreCollection", "cosmosContainer", "ravenCollection", "couchdbDatabase", "hbaseTable", "dynamoTable", "natsConsumer",
                     "timescaleAggregate", "timescaleChunk", "streamTable", "streamView", "streamSource", "streamSink", "messageResource",

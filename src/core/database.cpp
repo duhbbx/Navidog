@@ -678,7 +678,7 @@ QVector<DriverInfo> driverRegistry() {
         {DatabaseKind::Ssh, "SSH", "libssh2 · 终端、SFTP、本地端口转发", {}, false, 22},
         {DatabaseKind::Nats, "NATS JetStream", "官方 NATS C SDK", {}, false, 4222},
         {DatabaseKind::Mqtt, "MQTT", "MQTT 3.1.1 TCP / TLS", {}, false, 1883},
-        {DatabaseKind::Kafka, "Apache Kafka", "librdkafka · 只读", {}, false, 9092},
+        {DatabaseKind::Kafka, "Apache Kafka", "librdkafka", {}, false, 9092},
         {DatabaseKind::Ignite3, "Apache Ignite 3", "Ignite 3 官方 C++ 客户端", {}, false, 10800},
         {DatabaseKind::BigQuery, "Google BigQuery", "Google BigQuery Jobs REST API · OAuth", {}, false, 443},
         {DatabaseKind::Spanner, "Google Cloud Spanner（GoogleSQL）", "Google Cloud Spanner JDBC · 应用默认凭据", {}, false, 443},

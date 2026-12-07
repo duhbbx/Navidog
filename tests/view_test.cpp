@@ -10,6 +10,7 @@
 #include "navidog/nacos_commands.hpp"
 #include "navidog/nacos_accounts.hpp"
 #include "navidog/zookeeper_commands.hpp"
+#include "navidog/kafka_commands.hpp"
 #include "navidog/oscar.hpp"
 #include "navidog/sequence_design.hpp"
 #include "navidog/node_actions.hpp"
@@ -233,6 +234,64 @@ private slots:
         QCOMPARE(search.hits.front().node.object,"app/item");
         QCOMPARE(search.scanned,2);
         QVERIFY(search.warnings.isEmpty());
+    }
+
+    void kafkaMessageCommandsPreserveOffsetsAndBytes() {
+        ConnectionProfile profile;
+        profile.driver=DatabaseKind::Kafka;
+        const auto preview=parseKafkaCommand(profile,
+            R"({"operation":"preview","topic":"owned.events","partition":0,"offset":"9007199254740993","key_b64":"AP8="})");
+        QCOMPARE(preview.offset,9007199254740993LL);
+        QVERIFY(preview.key);
+        QCOMPARE(*preview.key,QByteArray::fromHex("00ff"));
+        const auto tombstone=parseKafkaCommand(profile,
+            R"({"operation":"publish","topic":"owned.events","confirm":"owned.events","value":null,"key":""})");
+        QVERIFY(!tombstone.value);
+        QVERIFY(tombstone.key);
+        QVERIFY(tombstone.key->isEmpty());
+        const auto empty=parseKafkaCommand(profile,
+            R"({"operation":"publish","topic":"owned.events","confirm":"owned.events","value_b64":""})");
+        QVERIFY(empty.value);
+        QVERIFY(empty.value->isEmpty());
+        const auto subscription=parseKafkaCommand(profile,
+            R"({"operation":"subscribe","topic":"owned.events","from":"latest","seconds":3})");
+        QVERIFY(subscription.latest);
+        QCOMPARE(subscription.seconds,3);
+        QVERIFY_EXCEPTION_THROWN(parseKafkaCommand(profile,
+            R"({"operation":"subscribe","topic":"owned.events","group":"production"})"),std::runtime_error);
+        QVERIFY_EXCEPTION_THROWN(parseKafkaCommand(profile,
+            R"({"operation":"publish","topic":"owned.events","confirm":"other.events","value":"test"})"),std::runtime_error);
+        profile.readOnly=true;
+        QVERIFY_EXCEPTION_THROWN(parseKafkaCommand(profile,
+            R"({"operation":"publish","topic":"owned.events","confirm":"owned.events","value":"test"})"),std::runtime_error);
+    }
+
+    void kafkaCachedMessageFilterKeepsOffsetsAndBinaryKeysExact() {
+        auto result=rows({{qlonglong(9007199254740993LL),QByteArray::fromHex("00ff")},
+                          {qlonglong(9007199254740992LL),QByteArray("other")}},
+                         {"Offset","键"});
+        QCOMPARE(filterCachedResult(result,DatabaseKind::Kafka,
+                 R"("Offset" = 9007199254740993 AND hex("键") = '00FF')",cancellation()),QVector<int>{0});
+    }
+
+    void kafkaPartitionCatalogOpensOffsetPreview() {
+        ConnectionProfile profile;
+        profile.driver=DatabaseKind::Kafka;
+        ViewCatalog db;
+        db.answer=[](const QString&) { return rows({{2,1,"1","1"}},{"Partition","Leader","副本","同步副本"}); };
+        CatalogNode topic;
+        topic.kind="kafkaTopic";
+        topic.name=topic.object="owned.events";
+        const auto catalog=loadCatalog(db,profile,topic,cancellation());
+        QVERIFY2(catalog.error.isEmpty(),qPrintable(catalog.error));
+        QCOMPARE(catalog.nodes.size(),1);
+        const auto& partition=catalog.nodes.front();
+        QCOMPARE(partition.kind,"kafkaPartition");
+        QCOMPARE(partition.object,"owned.events");
+        const auto command=parseKafkaCommand(profile,previewSql(profile,partition));
+        QCOMPARE(command.partition,2);
+        QCOMPARE(command.offset,-1);
+        QVERIFY(nodeActions(partition.kind,true,profile.driver).contains(NodeAction::KafkaCommands));
     }
 
     void zooKeeperRequiresExactVersionsAndPreservesPayloadEncoding() {

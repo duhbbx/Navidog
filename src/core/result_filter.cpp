@@ -27,6 +27,23 @@ constexpr auto cacheSchema = "result";
 
 [[noreturn]] void fail(const QString& message) { throw std::runtime_error(message.toStdString()); }
 
+bool usesMessageResultFilter(DatabaseKind driver) {
+    using K=DatabaseKind;
+    switch (driver) {
+    case K::Kafka:
+    case K::Pulsar:
+    case K::RocketMq:
+    case K::RabbitMq:
+    case K::Nats:
+    case K::Artemis:
+    case K::Sqs:
+    case K::ServiceBus:
+    case K::PubSub:
+    case K::Mqtt: return true;
+    default: return false;
+    }
+}
+
 QString sqliteAffinity(const QString& declaration) {
     const auto type = declaration.toUpper();
     // SQLite INTEGER would round unsigned values above INT64_MAX. Keep those
@@ -372,7 +389,7 @@ QVector<int> filterCachedDocuments(const QueryResult& result, const QString& fil
 }
 
 bool supportsCachedSqlWhere(DatabaseKind driver) {
-    if (isStreamingSql(driver) || isInterSystems(driver)) return true;
+    if (isStreamingSql(driver) || isInterSystems(driver) || usesMessageResultFilter(driver)) return true;
     if (supportsVectorService(driver) || isEtcd(driver) || driver==DatabaseKind::ZooKeeper || driver==DatabaseKind::Consul || driver==DatabaseKind::Nacos) return true;
     if (driver==DatabaseKind::Ignite3 || driver==DatabaseKind::Ignite2) return true;
     return isH2Family(driver) || driver==DatabaseKind::HsqlDb || driver==DatabaseKind::Derby || driver==DatabaseKind::Dremio || isTrinoFamily(driver) || usesInformixObjectCatalog(driver) || driver==DatabaseKind::SunDb || driver==DatabaseKind::Oscar || driver==DatabaseKind::XuguDb || driver==DatabaseKind::Redshift || driver==DatabaseKind::Firebird || driver==DatabaseKind::KwDb || usesTimeSeriesHttpQuery(driver) || driver==DatabaseKind::CnosDb || driver==DatabaseKind::IoTDb || driver==DatabaseKind::QuestDb || driver==DatabaseKind::Tdengine || isGraphDatabase(driver) || driver==DatabaseKind::Phoenix || driver==DatabaseKind::SapHana || driver==DatabaseKind::BigQuery || isSpanner(driver) || driver==DatabaseKind::SQLite || usesRemoteSqliteDialect(driver) || driver==DatabaseKind::Kylin || driver==DatabaseKind::Db2 || isCqlFamily(driver) || isMySqlFamily(driver) || driver==DatabaseKind::Access || driver==DatabaseKind::ManticoreSearch || usesPostgresResultValues(driver) || driver == DatabaseKind::SQLServer || (driver==DatabaseKind::DatabricksSql || driver==DatabaseKind::Hive || usesTranswarpWarehouse(driver) || usesSparkObjectDialect(driver) || driver==DatabaseKind::Impala) || usesOracleSql(driver) || usesSchemaOnlyJdbc(driver);
@@ -383,7 +400,8 @@ QVector<int> filterCachedResult(const QueryResult& result, DatabaseKind driver, 
     if (!supportsCachedSqlWhere(driver) || result.columns.isEmpty()) fail("此结果无法使用离线 WHERE 筛选");
     if (result.cellTruncated) fail("结果中有截断的单元格，请重新读取完整字段后筛选");
     if (result.rows.size() > 50000) fail("离线 WHERE 最多筛选 50,000 个缓存行");
-    if (isEtcd(driver) || driver==DatabaseKind::ZooKeeper || driver==DatabaseKind::Consul || driver==DatabaseKind::Nacos)
+    if (isEtcd(driver) || driver==DatabaseKind::ZooKeeper || driver==DatabaseKind::Consul ||
+        driver==DatabaseKind::Nacos || usesMessageResultFilter(driver))
         return filterSQLiteRows(result, dataWhereExpression(DatabaseKind::SQLite, where), cancel);
     if (driver == DatabaseKind::SQLite || usesRemoteSqliteDialect(driver) || supportsVectorService(driver))
         return filterSQLiteRows(result, dataWhereExpression(driver, where), cancel);

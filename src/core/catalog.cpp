@@ -665,6 +665,8 @@ QString kafkaCommand(const CatalogNode &node) {
   QJsonObject request;
   if (node.kind == "kafkaBrokers") request["operation"] = "status";
   else if (node.kind == "kafkaTopic") request = {{"operation","partitions"},{"topic",node.object}};
+  else if (node.kind == "kafkaPartition") request = {{"operation","preview"},{"topic",node.object},
+    {"partition",node.name.toInt()},{"offset","earliest"}};
   else if (node.kind == "kafkaGroups") request["operation"] = "groups";
   else if (node.kind == "kafkaGroup") request = {{"operation","lag"},{"group",node.object}};
   else request["operation"] = "topics";
@@ -691,7 +693,7 @@ CatalogResult loadKafkaCatalog(Database &db, const CatalogNode &parent, const Ca
   for (const auto &row : result.rows) {
     auto node = child(parent,topics ? "kafkaTopic" : partitions ? "kafkaPartition" : "kafkaGroup",
                       row.value(0).toString(),topics,row.value(1).toString());
-    if (!partitions) node.object = node.name;
+    node.object = partitions ? parent.object : node.name;
     out.nodes << std::move(node);
   }
   return out;

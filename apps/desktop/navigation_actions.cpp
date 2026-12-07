@@ -145,6 +145,7 @@ Icon nodeActionIcon(navidog::NodeAction action) {
   case A::ManticoreManageObject: return Icon::Settings;
   case A::EtcdKeyCommands: return Icon::Key;
   case A::ZooKeeperCommands: return Icon::Network;
+  case A::KafkaCommands: return Icon::Message;
   case A::OpenQueryLibrary: return Icon::Folder;
   case A::NewQuery:
   case A::VectorCommands:
@@ -868,6 +869,34 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
       }
       added = commands->menuAction();
       added->setObjectName("contextVectorCommands");
+      break;
+    }
+    case A::KafkaCommands: {
+      const bool partition=node.kind=="kafkaPartition";
+      bool validPartition=false;
+      const auto number=node.name.toInt(&validPartition);
+      if (partition && (!validPartition || number<0)) break;
+      auto *commands=addIconMenu(menu,Icon::Message,"Kafka 消息");
+      const auto draft=[&](Icon icon,const QString& label,QJsonObject request,bool writes) {
+        request["topic"]=node.object;
+        auto* action=addIconAction(*commands,icon,label,this,[this,id,node,request] {
+          newQuery(QString::fromUtf8(QJsonDocument(request).toJson(QJsonDocument::Indented)),id,node.database);
+        });
+        action->setEnabled(!writes || !readOnly);
+      };
+      if (partition) {
+        draft(Icon::Search,"按位点预览",{{"operation","preview"},{"partition",number},{"offset","earliest"}},false);
+        draft(Icon::Search,"按消息键筛选",{{"operation","preview"},{"partition",number},{"offset","earliest"},
+              {"key",""}},false);
+      } else {
+        draft(Icon::Query,"订阅新消息",{{"operation","subscribe"},{"from","latest"},{"seconds",5}},false);
+        draft(Icon::Views,"订阅保留消息",{{"operation","subscribe"},{"from","earliest"},{"seconds",5}},false);
+      }
+      QJsonObject publish{{"operation","publish"},{"value",""},{"confirm",""}};
+      if (partition) publish["partition"]=number;
+      draft(Icon::Export,"发布消息",publish,true);
+      added=commands->menuAction();
+      added->setObjectName("contextKafkaCommands");
       break;
     }
     case A::NacosCommands: {
