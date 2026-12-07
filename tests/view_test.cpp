@@ -857,6 +857,7 @@ private slots:
             "\"metadatas\":[[{\"tag\":\"article\"}],[null]],\"distances\":[[0.2],[0.4]]}";
         const auto result=decodeVectorServiceResult(profile.driver,request,200,reply,{},cancellation());
         QCOMPARE(result.rows.size(),2);
+        QCOMPARE(result.vectorRecordScope.value("collectionId").toString(),id);
         QCOMPARE(result.rows.last().value(result.columns.indexOf("query_index")).toInt(),2);
         QCOMPARE(result.rows.first().value(result.columns.indexOf("id")).toString(),"a");
         QCOMPARE(filterCachedResult(result,profile.driver,"WHERE \"metadata.tag\" = 'article'",cancellation()),QVector<int>{0});
@@ -872,6 +873,49 @@ private slots:
         QVERIFY(vectorServiceRequest(profile,insert,{}).wireBody.contains("\"ids\":[\"a\",\"b\"]"));
         insert["documents"]=QJsonArray{"one"};
         QVERIFY_EXCEPTION_THROWN(vectorServiceRequest(profile,insert,{}),std::runtime_error);
+    }
+
+    void chromaResultEditingUsesExactScopeAndConditionalWrite() {
+        ConnectionProfile profile;
+        profile.driver=DatabaseKind::ChromaDb;
+        profile.database="other/default";
+        CatalogNode selected;
+        selected.kind="chromaRecord";
+        selected.schema="research";
+        selected.database="articles";
+        selected.object="ae2252de-51f8-427c-b6bb-c7ce03d38a20";
+        selected.key="record/one";
+        const auto read=vectorServiceRequest(profile,chromaRecordRead(selected),{2});
+        const auto prefix=QByteArray("/api/v2/tenants/research/databases/articles/collections/")+selected.object.toLatin1();
+        QCOMPARE(read.path,prefix+"/conditional/get");
+        const auto snapshot=decodeVectorServiceResult(profile.driver,read,200,
+            "{\"read_token\":9007199254740993,\"ids\":[\"record/one\"],\"documents\":[\"original\"]}",
+            {},cancellation());
+        QCOMPARE(snapshot.vectorReadToken,"9007199254740993");
+        QCOMPARE(snapshot.rows.size(),1);
+        auto update=chromaRecordChange(selected,snapshot.vectorReadToken,{{"documents","updated"}},false);
+        const auto write=vectorServiceRequest(profile,update,{});
+        QCOMPARE(write.path,prefix+"/conditional/commit");
+        QVERIFY(write.writes);
+        QVERIFY(write.wireBody.contains("\"read_token\":9007199254740993"));
+        const auto payload=QJsonDocument::fromJson(write.wireBody).object();
+        QCOMPARE(payload.value("read_ids").toArray(),QJsonArray{"record/one"});
+        const auto operation=payload.value("operations").toArray().first().toObject();
+        QCOMPARE(operation.value("operation").toString(),"update");
+        QCOMPARE(operation.value("payload").toObject().value("ids").toArray(),QJsonArray{"record/one"});
+        const auto conflict=decodeVectorServiceResult(profile.driver,write,409,"{}",{},cancellation());
+        QVERIFY(conflict.error.contains("已变化"));
+        QVERIFY(!conflict.executionUnknown);
+        const auto unknown=decodeVectorServiceResult(profile.driver,write,200,"{}",{},cancellation());
+        QVERIFY(unknown.executionUnknown);
+        QCOMPARE(decodeVectorServiceResult(profile.driver,write,200,"{\"record_count\":1}",{},cancellation()).affectedRows,1);
+        update["read_ids"]=QJsonArray{"other-record"};
+        QVERIFY_EXCEPTION_THROWN(vectorServiceRequest(profile,update,{}),std::runtime_error);
+        const auto remove=chromaRecordChange(selected,snapshot.vectorReadToken,{},true);
+        const auto deletion=vectorServiceRequest(profile,remove,{});
+        QVERIFY(deletion.wireBody.contains("\"operation\":\"delete\""));
+        profile.readOnly=true;
+        QVERIFY_EXCEPTION_THROWN(vectorServiceRequest(profile,remove,{}),std::runtime_error);
     }
 
     void chromaRestoresCollectionUuidFromOfflineSearch() {

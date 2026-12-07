@@ -109,6 +109,7 @@ class MainWindow final : public QMainWindow {
     void editDatabaseProperties(const QString &, const navidog::CatalogNode &);
     void chooseMySqlDebugCopy(SourcePane *);
     void openDatabaseConsole(const QString &, const navidog::CatalogNode &);
+    void openChromaRecordEditor(const QString&,const navidog::CatalogNode&,bool remove,const std::function<void()>& refreshed);
     void openDocumentEditor(const QString&,const navidog::CatalogNode&,const QString&);
     void openEtcdKeyEditor(const QString&, const navidog::CatalogNode&, const QString&,
                           const std::function<void()>& refreshed);

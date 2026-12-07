@@ -13,6 +13,7 @@ struct VectorServiceRequest {
     bool writes = false;
     QString selectedField;
     QByteArray wireBody;
+    QVariantMap recordScope;
 };
 
 struct VectorServiceTemplate {
@@ -32,5 +33,7 @@ QueryResult decodeVectorServiceResult(DatabaseKind, const VectorServiceRequest&,
 QJsonObject vectorServiceCommand(DatabaseKind, const CatalogNode&, bool definition = false);
 QVector<VectorServiceTemplate> vectorServiceTemplates(DatabaseKind, const CatalogNode&);
 QString vectorServiceCommandText(const QJsonObject&);
+QJsonObject chromaRecordRead(const CatalogNode&);
+QJsonObject chromaRecordChange(const CatalogNode&,const QString& readToken,const QJsonObject& changes,bool remove);
 
 }

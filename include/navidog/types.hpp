@@ -141,6 +141,8 @@ struct QueryResult {
     bool truncated = false, cancelled = false, cellTruncated = false;
     bool executionUnknown = false; // Submission succeeded or may have succeeded before transport failed.
     CachedRecordKind cachedRecordKind = CachedRecordKind::None;
+    QVariantMap vectorRecordScope;
+    QString vectorReadToken;
     int nativeNextPage = 0;
 };
 struct EditableQuerySnapshot;

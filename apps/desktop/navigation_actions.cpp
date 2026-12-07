@@ -334,6 +334,138 @@ std::optional<QJsonObject> vectorEntityForm(QWidget* parent, navidog::Connection
 }
 } // namespace
 
+void MainWindow::openChromaRecordEditor(const QString& id,const navidog::CatalogNode& node,bool remove,
+                                        const std::function<void()>& refreshed) {
+  const auto target=databaseToolProfile(id,node);
+  if (!target || target->driver!=navidog::DatabaseKind::ChromaDb || target->readOnly) return;
+  status_->setText("正在读取所选 ChromaDB 记录");
+  const auto select=navidog::chromaRecordRead(node);
+  runDatabaseJob(this,[profile=*target,select,node] {
+    auto db=navidog::connectDatabase(profile);
+    const auto token=navidog::cancellation();
+    auto result=db->execute(navidog::vectorServiceCommandText(select),{2,4*1024*1024,2*1024*1024},token);
+    if (!result.error.isEmpty()) throw std::runtime_error(result.error.toStdString());
+    if (result.cancelled || result.truncated || result.cellTruncated || result.rows.size()!=1 ||
+        result.vectorReadToken.isEmpty() ||
+        result.rows.front().value(result.columns.indexOf("id")).toString()!=node.key)
+      throw std::runtime_error("所选记录已不存在或无法完整读取。");
+    return result;
+  },[this,id,node,remove,refreshed](std::optional<navidog::QueryResult> selected,const QString& error) {
+    if (!selected) { status_->setText(error); return; }
+    const auto profile=databaseToolProfile(id,node);
+    if (!profile || profile->driver!=navidog::DatabaseKind::ChromaDb || profile->readOnly) return;
+    navidog::ui::Dialog dialog(this);
+    dialog.setWindowTitle(remove?"删除 ChromaDB 记录":"编辑 ChromaDB 记录");
+    dialog.resize(560,440);
+    auto *form=new QFormLayout(&dialog);
+    auto *destination=new QLabel(node.schema+'/'+node.database+'/'+node.object,&dialog);
+    destination->setTextFormat(Qt::PlainText);
+    destination->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    form->addRow("集合",destination);
+    auto *recordId=new QLabel(node.key,&dialog);
+    recordId->setTextFormat(Qt::PlainText);
+    recordId->setWordWrap(true);
+    recordId->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    form->addRow("记录 ID",recordId);
+
+    auto *editor=new QPlainTextEdit(&dialog);
+    editor->setObjectName("chromaRecordChanges");
+    auto *confirmation=new navidog::ui::TextInput(&dialog);
+    const QVector<QPair<QString,QString>> fields{{"document","documents"},{"metadata","metadatas"},
+        {"embedding","embeddings"},{"uri","uris"}};
+    const auto editKeys=QStringList{"documents","metadatas","embeddings","uris"};
+    QJsonObject base;
+    for (const auto& field:fields) {
+      const auto column=selected->columns.indexOf(field.first);
+      const auto cell=selected->rows.front().value(column);
+      if (!cell.isValid() || cell.isNull()) continue;
+      if (field.first=="metadata" || field.first=="embedding") {
+        const auto parsed=QJsonDocument::fromJson(cell.toString().toUtf8());
+        if (parsed.isObject()) base[field.second]=parsed.object();
+        if (parsed.isArray()) base[field.second]=parsed.array();
+      } else base[field.second]=cell.toString();
+    }
+    const auto suggested=navidog::vectorServiceCommandText(base);
+    if (remove) {
+      form->addRow("输入完整记录 ID 以确认",confirmation);
+      editor->setReadOnly(true);
+      editor->setPlainText(suggested);
+      form->addRow("当前数据",editor);
+    } else {
+      confirmation->hide();
+      editor->setPlainText(suggested);
+      form->addRow("记录数据",editor);
+      auto *help=new QLabel("修改需要保存的字段。省略的字段保持原值。",&dialog);
+      help->setWordWrap(true);
+      form->addRow(help);
+    }
+    auto *status=new QLabel(&dialog);
+    status->setTextFormat(Qt::PlainText);
+    status->setWordWrap(true);
+    status->setStyleSheet("color: #a52121");
+    form->addRow(status);
+    auto *buttons=new QDialogButtonBox(QDialogButtonBox::Ok|QDialogButtonBox::Cancel,&dialog);
+    auto *submit=buttons->button(QDialogButtonBox::Ok);
+    submit->setText(remove?"删除记录":"保存修改");
+    submit->setAutoDefault(false);
+    buttons->button(QDialogButtonBox::Cancel)->setDefault(true);
+    form->addRow(buttons);
+    QObject::connect(buttons,&QDialogButtonBox::rejected,&dialog,&QDialog::reject);
+    QObject::connect(buttons,&QDialogButtonBox::accepted,&dialog,[&,dialogGuard=QPointer<navidog::ui::Dialog>(&dialog)] {
+      QJsonObject changes;
+      if (remove && confirmation->text()!=node.key) {
+        status->setText("请输入完整记录 ID。");
+        return;
+      }
+      if (!remove) {
+        try {
+          const auto value=navidog::parseVectorServiceCommand(profile->driver,editor->toPlainText().toUtf8());
+          for (auto field=value.constBegin();field!=value.constEnd();++field) {
+            if (!editKeys.contains(field.key()))
+              throw std::runtime_error("可以修改 documents、metadatas、embeddings 或 uris。");
+            if (base.value(field.key())!=field.value()) changes[field.key()]=field.value();
+          }
+        } catch (const std::exception& failure) { status->setText(QString::fromUtf8(failure.what())); return; }
+        if (changes.isEmpty()) { status->setText("请修改至少一个字段。"); return; }
+      }
+      QJsonObject command;
+      try {
+        command=navidog::chromaRecordChange(node,selected->vectorReadToken,changes,remove);
+        navidog::vectorServiceRequest(*profile,command,{});
+      } catch (const std::exception& failure) { status->setText(QString::fromUtf8(failure.what())); return; }
+      submit->setEnabled(false);
+      status->clear();
+      dialog.setEnabled(false);
+      runDatabaseJob(this,[target=*profile,command] {
+        auto db=navidog::connectDatabase(target);
+        return db->execute(navidog::vectorServiceCommandText(command),{1,65536,8192},navidog::cancellation());
+      },[this,dialogGuard,status,submit,refreshed](std::optional<navidog::QueryResult> result,const QString& failure) {
+        if (!dialogGuard) {
+          if (refreshed) refreshed();
+          status_->setText("请重新查询，核对 ChromaDB 记录当前状态。");
+          return;
+        }
+        if (!result || result->executionUnknown || result->cancelled || !result->error.isEmpty() || result->affectedRows!=1) {
+          dialogGuard->setEnabled(true);
+          if (!result || result->executionUnknown || result->cancelled) {
+            if (refreshed) refreshed();
+            status->setText(failure.isEmpty()?QString("提交状态待确认，请重新查询。"):failure);
+          } else {
+            status->setText(result->error.isEmpty()?QString("服务端未确认更新，请重新查询。"):result->error);
+            if (refreshed) refreshed();
+          }
+          submit->setEnabled(false);
+          return;
+        }
+        dialogGuard->accept();
+        if (refreshed) refreshed();
+        status_->setText("ChromaDB 记录变更已提交，请重新运行查询。");
+      });
+    });
+    dialog.exec();
+  });
+}
+
 void MainWindow::populateNavigationMenu(QMenu *contextMenu, QTreeWidgetItem *item) {
   populateCatalogMenu(contextMenu, item, {});
 }

@@ -505,6 +505,28 @@ void QueryPane::prepareResultGrid(navidog::ui::ObjectGrid* grid) {
         using namespace navidog;
         using Icon = ui::QuickActionIcon;
         const auto records=source->result().cachedRecordKind;
+        const auto& vectorScope=source->result().vectorRecordScope;
+        if (!vectorScope.isEmpty()) {
+            if (!index.isValid() || recordResultProfile_!=profileId || recordResultProfile_.isEmpty() ||
+                executing || previewing_ || sessionContextChanged) return;
+            const auto idColumn=source->result().columns.indexOf("id");
+            if (idColumn<0) return;
+            CatalogNode node;
+            node.kind="chromaRecord";
+            node.schema=vectorScope.value("tenant").toString();
+            node.database=vectorScope.value("database").toString();
+            node.object=vectorScope.value("collectionId").toString();
+            node.key=source->index(index.row(),idColumn).data(Qt::UserRole).toString();
+            if (node.key.isEmpty() || node.schema.isEmpty() || node.database.isEmpty() || node.object.isEmpty()) return;
+            if (!menu.isEmpty()) menu.addSeparator();
+            ui::addIconAction(menu,Icon::Edit,"编辑此记录",grid,[this,node] {
+                emit editResultRecordRequested(node,"update");
+            });
+            ui::addIconAction(menu,Icon::Remove,"删除此记录",grid,[this,node] {
+                emit editResultRecordRequested(node,"delete");
+            });
+            return;
+        }
         if (records==CachedRecordKind::NacosHistory) {
             if (!index.isValid() || executing || previewing_) return;
             const auto value=[&](int column) { return source->index(index.row(),column).data(Qt::UserRole).toString(); };

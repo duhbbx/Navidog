@@ -15,7 +15,7 @@ namespace {
 using native::fail;
 
 enum class Scope { Instance, Tenants, Tenant, Databases, Database, Collections, CollectionName, CollectionId };
-enum class Shape { Databases, Collections, Properties, Fields, Indexes, Count, Records, Query, Mutation };
+enum class Shape { Databases, Collections, Properties, Fields, Indexes, Count, Records, ConditionalRecord, Query, ConditionalCommit, Mutation };
 struct Operation {
     const char *name, *method, *suffix;
     Scope scope;
@@ -49,6 +49,8 @@ const Operation& operationFor(const QString& name) {
         {"forkCollection","POST","/fork",C::CollectionId,{"new_name"},S::Mutation},
         {"count","GET","/count",C::CollectionId,{},S::Count},
         {"get","POST","/get",C::CollectionId,{"ids","where","where_document","include","limit","offset"},S::Records},
+        {"conditionalRecord","POST","/conditional/get",C::CollectionId,{"ids","include"},S::ConditionalRecord},
+        {"conditionalCommit","POST","/conditional/commit",C::CollectionId,{"read_ids","read_token","operations"},S::ConditionalCommit,true},
         {"query","POST","/query",C::CollectionId,{"ids","where","where_document","include","query_embeddings","n_results"},S::Query},
         {"insert","POST","/add",C::CollectionId,{"ids","documents","embeddings","metadatas","uris"},S::Mutation},
         {"update","POST","/update",C::CollectionId,{"ids","documents","embeddings","metadatas","uris"},S::Mutation,true},
@@ -248,7 +250,7 @@ QString chromaProfileNamespace(const ConnectionProfile& profile) {
 VectorServiceRequest chromaRequest(const ConnectionProfile& profile, const QJsonObject& command, QueryLimits limits) {
     const auto name=command.value("operation").toString();
     const auto& operation=operationFor(name);
-    const bool writes=operation.shape==Shape::Mutation;
+    const bool writes=operation.shape==Shape::Mutation || operation.shape==Shape::ConditionalCommit;
     if (writes && profile.readOnly) fail("此 ChromaDB 连接处于只读模式。");
     auto body=command;
     body.remove("operation");
@@ -310,6 +312,38 @@ VectorServiceRequest chromaRequest(const ConnectionProfile& profile, const QJson
             if (!QStringList{"documents","metadatas","embeddings","uris","distances"}.contains(field.toString()) ||
                 (name=="get" && field=="distances")) fail("include 中的返回字段无效。");
     }
+    if (operation.shape==Shape::ConditionalRecord &&
+        (validateIds(body.value("ids"))!=1 || limits.maxRows<1))
+        fail("Chroma 条件编辑需要明确的单条记录。");
+    if (operation.shape==Shape::ConditionalCommit) {
+        const auto ids=body.value("read_ids");
+        const auto ops=body.value("operations").toArray();
+        const auto edit=ops.isEmpty()?QJsonObject{}:ops.first().toObject();
+        const auto action=edit.value("operation").toString();
+        const auto payload=edit.value("payload").toObject();
+        if (validateIds(ids)!=1 || ops.size()!=1 || edit.size()!=2 || payload.value("ids")!=ids ||
+            (action!="update" && action!="delete"))
+            fail("Chroma 条件提交只能处理读取过的单条记录。");
+        auto token=body.value("read_token").toString();
+        if (body.value("read_token").isDouble())
+            token=QString::number(jsonInteger(body.value("read_token"),-1));
+        static const QRegularExpression digits(R"(\A[0-9]{1,19}\z)");
+        bool exact=false;
+        const auto offset=token.toLongLong(&exact);
+        if (!exact || offset<0 || !digits.match(token).hasMatch())
+            fail("Chroma 条件事务的读取标记无效。");
+        if (action=="update") {
+            for (auto field=payload.constBegin();field!=payload.constEnd();++field)
+                if (!QStringList{"ids","documents","metadatas","embeddings","uris"}.contains(field.key()))
+                    fail("Chroma 条件提交包含未知字段。");
+            validateBatch(payload,true);
+        } else if (payload.size()!=1) fail("Chroma 条件删除只接受记录 ID。");
+        body.remove("read_token");
+        auto wire=jsonBody(body);
+        wire.chop(1);
+        wire+=",\"read_token\":"+QByteArray::number(offset)+'}';
+        return {"POST",path,body,{{"Content-Type","application/json"}},name,true,{},wire};
+    }
     const auto cap=qBound(1,limits.maxRows,10000);
     QMap<QString,int> url;
     if (name=="collections" || name=="databases" || name=="get") {
@@ -332,7 +366,11 @@ VectorServiceRequest chromaRequest(const ConnectionProfile& profile, const QJson
     const auto wire=method=="GET" || method=="DELETE" ? QByteArray{} : jsonBody(body);
     // The lookup stores an expected identity separately from the server payload.
     if (!responseOptions.isEmpty()) body=responseOptions;
-    return {method,path+scopeQuery(url),std::move(body),{{"Content-Type","application/json"}},name,writes,pickedField,wire};
+    VectorServiceRequest request{method,path+scopeQuery(url),std::move(body),
+        {{"Content-Type","application/json"}},name,writes,pickedField,wire};
+    if (operation.shape==Shape::Records || operation.shape==Shape::Query)
+        request.recordScope={{"tenant",tenant},{"database",database},{"collectionId",id}};
+    return request;
 }
 
 QueryResult decodeChromaResult(const VectorServiceRequest& request, int status, const QByteArray& bytes,
@@ -343,6 +381,10 @@ QueryResult decodeChromaResult(const VectorServiceRequest& request, int status, 
     const auto transport=QJsonDocument::fromJson("[" + bytes + "]").array();
     const auto envelope=transport.size()==1 ? transport.first() : QJsonValue(QJsonValue::Undefined);
     const auto data=envelope.toObject();
+    if (request.operation=="conditionalCommit" && status==409) {
+        out.result.error="ChromaDB 记录在编辑期间已变化，请重新打开该记录。";
+        return std::move(out.result);
+    }
     if (status<200 || status>=300 || data.contains("error")) {
         const auto details=data.value("message").toString(data.value("error").toString()).left(2048);
         out.result.error=QString("ChromaDB · HTTP %1").arg(status) + (details.isEmpty() ? QString{} : " · "+details);
@@ -383,13 +425,30 @@ QueryResult decodeChromaResult(const VectorServiceRequest& request, int status, 
         out.add({count});
         return std::move(out.result);
     }
-    case Shape::Records: case Shape::Query: {
+    case Shape::Records: case Shape::ConditionalRecord: case Shape::Query: {
         bool truncated=false;
         const auto rows=recordRows(data,request.operation=="query",limits.maxRows,cancel,truncated);
         auto result=objectRows(rows,{"id","query_index","distance","document","metadata","embedding","uri"},limits,cancel);
         result.truncated |= truncated;
         result.cancelled |= cancel->load();
+        if (request.operation=="conditionalRecord") {
+            // The read token is a server-side log offset and may exceed JSON double precision.
+            const auto exact=QJsonDocument::fromJson(preserveWideJsonIntegers(bytes)).object().value("read_token");
+            const auto token=exact.isString() ? exact.toString() : QString::number(jsonInteger(exact,-1));
+            bool valid=false;
+            const auto offset=token.toLongLong(&valid);
+            if (!valid || offset<0 || !data.value("read_token").isDouble()) fail("Chroma 记录缺少有效读取标记。");
+            result.vectorReadToken=QString::number(offset);
+        } else if (!result.cancelled && !result.cellTruncated) result.vectorRecordScope=request.recordScope;
         return result;
+    }
+    case Shape::ConditionalCommit: {
+        const auto count=jsonInteger(data.value("record_count"),-1);
+        if (count!=1) {
+            out.result.error="ChromaDB 未确认单条记录的提交结果，请重新读取。";
+            out.result.executionUnknown=true;
+        } else out.result.affectedRows=count;
+        return std::move(out.result);
     }
     case Shape::Mutation:
         if (!data.isEmpty()) return objectRows({data},{"name","id","deleted"},limits,cancel);

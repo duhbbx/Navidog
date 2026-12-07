@@ -78,6 +78,25 @@ QVector<VectorServiceTemplate> vectorServiceTemplates(DatabaseKind kind, const C
     return {};
 }
 
+QJsonObject chromaRecordRead(const CatalogNode& node) {
+    return {{"operation","conditionalRecord"},{"tenant",node.schema},{"database",node.database},
+        {"collectionId",node.object},{"ids",QJsonArray{node.key}},
+        {"include",QJsonArray{"documents","metadatas","embeddings","uris"}}};
+}
+
+QJsonObject chromaRecordChange(const CatalogNode& node,const QString& readToken,const QJsonObject& changes,bool remove) {
+    const QJsonArray ids{node.key};
+    QJsonObject payload{{"ids",ids}};
+    for (auto field=changes.constBegin();!remove && field!=changes.constEnd();++field) {
+        if (field.key()=="ids") native::fail("记录 ID 由当前结果行确定。");
+        payload[field.key()]=QJsonArray{field.value()};
+    }
+    const QJsonObject action{{"operation",remove?"delete":"update"},{"payload",payload}};
+    return {{"operation","conditionalCommit"},{"tenant",node.schema},{"database",node.database},
+        {"collectionId",node.object},{"read_ids",ids},{"read_token",readToken},
+        {"operations",QJsonArray{action}},{"confirm",node.schema+'/'+node.database+'/'+node.object}};
+}
+
 QString vectorServiceCommandText(const QJsonObject& command) {
     return QString::fromUtf8(QJsonDocument(command).toJson(QJsonDocument::Indented)).trimmed();
 }

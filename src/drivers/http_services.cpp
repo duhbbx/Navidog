@@ -195,7 +195,7 @@ class HttpServiceDatabase final : public Database {
             return result;
         }
         auto result = decodeVectorServiceResult(info_.kind, request, response.status, response.body, limits, cancel);
-        result.executionUnknown = request.writes && (result.cancelled || (response.status >= 500 && !result.error.isEmpty()));
+        result.executionUnknown |= request.writes && (result.cancelled || (response.status >= 500 && !result.error.isEmpty()));
         return result;
     }
 
