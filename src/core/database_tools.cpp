@@ -716,6 +716,28 @@ DatabaseSearchResult searchDatabaseObjects(const ConnectionProfile& profile, con
         const auto error = databaseSearchRegexError(request.text);
         require(error.isEmpty(), "正则表达式无效：" + error);
     }
+    if (profile.driver==DatabaseKind::Etcd) {
+        DatabaseSearchResult unavailable;
+        if (!canRefresh) {
+            unavailable.skipped=1;
+            unavailable.warnings << "请先打开连接，再搜索当前键前缀。";
+            return unavailable;
+        }
+        auto target=profile;
+        target.readOnly=true;
+        target.advanced.initialSql.clear();
+        target.advanced.readTimeout=qBound(1,target.advanced.readTimeout>0 ? target.advanced.readTimeout : 10,15);
+        try {
+            auto service=connectDatabase(target);
+            return search_detail::etcdObjects(*service,target,request,cancel,onHit);
+        } catch (const std::exception& error) {
+            if (!cancel->load()) {
+                unavailable.skipped=1;
+                unavailable.warnings << QString::fromUtf8(error.what()).left(500);
+            }
+            return unavailable;
+        }
+    }
     if (supportsVectorService(profile.driver))
         return search_detail::vectorObjects(profile, database, request, cachePath, canRefresh, cancel, onHit);
     if (isCommandDatabase(profile.driver)) {

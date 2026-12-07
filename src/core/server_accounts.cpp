@@ -39,6 +39,7 @@ AccountEngine accountEngine(DatabaseKind kind, AccountRealm realm) {
     case K::MongoDb: case K::DocumentDb: return E::Mongo;
     case K::Milvus: return realm==AccountRealm::Database ? E::Milvus : E::None;
     case K::Weaviate: return realm==AccountRealm::Database ? E::Weaviate : E::None;
+    case K::Etcd: return realm==AccountRealm::Database ? E::Etcd : E::None;
     case K::Redis: case K::Valkey: return E::Redis;
     case K::Cassandra: case K::ScyllaDb: return E::Cassandra;
     case K::Snowflake: return E::Snowflake;
@@ -78,6 +79,7 @@ QString accountEngineDescription(E engine) {
     case E::Derby: return "在当前 Derby 数据库管理角色和对象授权。用户操作需要已启用的本地 NATIVE 认证。";
     case E::Milvus: return "管理 Milvus 用户、角色和集合权限。账号由当前实例管理，修改密码需要验证原密码。";
     case E::Weaviate: return "管理 Weaviate 数据库用户和角色。创建用户或轮换密钥后，服务器仅返回一次新密钥。";
+    case E::Etcd: return "管理 etcd 用户、角色，以及单个键或键前缀的读写权限。";
     case E::HsqlDb: return "管理 HyperSQL 当前数据库的用户、角色、成员和表权限。";
     case E::Dremio: return "管理 Dremio Enterprise 用户、角色和表授权。外部账号的登录密码由身份提供方管理。";
     case E::Trino: return "管理当前 Catalog 的角色和表授权。用户身份由外部认证服务管理。";
@@ -150,6 +152,8 @@ QString accountScopeLabel(E engine, S scope) {
     case S::RedisCommand: return "命令 / 命令类别";
     case S::RedisKeys: return "键模式";
     case S::RedisChannels: return "频道模式";
+    case S::EtcdKey: return "单个键";
+    case S::EtcdPrefix: return "键前缀";
     }
     return {};
 }
@@ -170,6 +174,9 @@ bool accountActionAvailable(E engine, A action, const ServerPrincipal &principal
     if (engine==E::Weaviate)
         return !principal.fixed && (action==A::Create || action==A::Drop || action==A::Grant || action==A::Revoke ||
             (principal.kind==P::User && (action==A::Password || action==A::Enable || action==A::Disable)));
+    if (engine==E::Etcd)
+        return (principal.kind==P::User && action==A::Password) || (!principal.fixed &&
+            (action==A::Create || action==A::Drop || action==A::Grant || action==A::Revoke));
     if (engine==E::Dremio) return !principal.fixed &&
         (action==A::Create || action==A::Drop || action==A::Grant || action==A::Revoke ||
          (action==A::Password && principal.kind==P::User && principal.status=="LOCAL"));
@@ -256,6 +263,7 @@ QVector<S> accountScopes(E engine, P kind) {
     case E::Dremio: return {S::Membership,S::Relation};
     case E::Milvus: return kind==P::User ? QVector<S>{S::Membership} : QVector<S>{S::Relation,S::Schema,S::Server};
     case E::Weaviate: return kind==P::User ? QVector<S>{S::Membership} : QVector<S>{S::Relation};
+    case E::Etcd: return kind==P::User ? QVector<S>{S::Membership} : QVector<S>{S::EtcdKey,S::EtcdPrefix};
     case E::Trino: case E::Redshift: return {S::Membership,S::Schema,S::Relation};
     case E::XuguDb: return {S::Membership,S::Relation};
     case E::Oscar: return kind==P::User ? QVector<S>{S::Membership,S::Relation} : QVector<S>{S::Relation};
@@ -305,6 +313,7 @@ QVector<S> accountScopes(E engine, P kind) {
 }
 
 QStringList accountPrivileges(E engine, S scope) {
+    if (engine==E::Etcd) return scope==S::Membership ? QStringList{} : QStringList{"READ","WRITE","READWRITE"};
     if (engine==E::Weaviate && scope==S::Relation)
         return {"read_data","create_data","update_data","delete_data","read_collections","update_collections",
             "delete_collections","read_tenants","create_tenants","update_tenants","delete_tenants"};
@@ -463,7 +472,7 @@ QStringList accountPrivileges(E engine, S scope) {
 }
 
 bool accountDelegationAvailable(E engine, S scope) {
-    if (engine==E::Milvus || engine==E::Weaviate) return false;
+    if (engine==E::Milvus || engine==E::Weaviate || engine==E::Etcd) return false;
     if (engine==E::Trino) return scope==S::Membership || scope==S::Schema || scope==S::Relation;
     if (engine==E::Oscar || engine==E::XuguDb || engine==E::Redshift || engine==E::Dremio || engine==E::HsqlDb || engine==E::Derby) return false;
     if (engine==E::Informix) return scope==S::Membership || scope==S::Relation;
@@ -483,11 +492,12 @@ bool accountDelegationAvailable(E engine, S scope) {
 bool accountScopeUsesSchema(E engine, S scope) {
     return scope == S::Schema || (engine==E::Impala && scope==S::Database) ||
         (accountScopeUsesObject(scope) && engine!=E::Mongo && engine!=E::Firebird && engine!=E::Manticore &&
-         engine!=E::QuestDb && engine!=E::Weaviate);
+         engine!=E::QuestDb && engine!=E::Weaviate && engine!=E::Etcd);
 }
 
 bool accountScopeUsesObject(S scope) {
-    return scope == S::Relation || scope == S::Sequence || scope == S::Routine || scope==S::Function || scope==S::Package;
+    return scope == S::Relation || scope == S::Sequence || scope == S::Routine || scope==S::Function || scope==S::Package ||
+        scope==S::EtcdKey || scope==S::EtcdPrefix;
 }
 
 namespace accounts {

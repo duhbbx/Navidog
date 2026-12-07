@@ -517,7 +517,9 @@ void ServerAccountsPane::updateScope() {
     object_->setVisible(redis || accountScopeUsesObject(choice));
     privilege_->setVisible(!membership && !redis);
     object_->lineEdit()->setPlaceholderText(choice==S::RedisCommand ? "命令或 @命令类别" :
-        choice==S::RedisKeys || choice==S::RedisChannels ? "模式，例如 app:*" : "选择或输入对象");
+        choice==S::RedisKeys || choice==S::RedisChannels ? "模式，例如 app:*" :
+        choice==S::EtcdKey ? "输入完整键，例如 /app/config" :
+        choice==S::EtcdPrefix ? "输入前缀，例如 /app/" : "选择或输入对象");
     {
         QSignalBlocker blocker(privilege_);
         privilege_->clear();
@@ -761,7 +763,8 @@ void ServerAccountsPane::permissionAction(A action) {
     change.scope=S(scope_->currentData().toInt());
     change.privilege=privilege_->currentText();
     change.schema=schema_->currentText().trimmed();
-    change.object=(change.scope==S::Membership ? role_->currentText() : object_->currentText()).trimmed();
+    change.object=change.scope==S::Membership ? role_->currentText() : object_->currentText();
+    if (change.scope!=S::EtcdKey && change.scope!=S::EtcdPrefix) change.object=change.object.trimmed();
     if (change.scope==S::Membership) change.extra=qualifier_->text().trimmed();
     change.option=action==A::Grant && option_->isVisible() && option_->isChecked();
     confirm(std::move(change));

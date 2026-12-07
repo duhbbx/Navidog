@@ -223,7 +223,7 @@ QString resultSelectionText(QTableView* grid,bool includeHeaders,int valueRole){
     }
     return text;
 }
-void configureResultGrid(ObjectGrid* grid){
+void configureResultGrid(ObjectGrid* grid, std::function<void(QMenu&, const QModelIndex&)> appendActions){
     retainResultColumnVisibility(*grid);
     grid->setAlternatingRowColors(true);grid->setSelectionBehavior(QAbstractItemView::SelectItems);grid->setSelectionMode(QAbstractItemView::ExtendedSelection);grid->setEditTriggers(QAbstractItemView::NoEditTriggers);grid->setWordWrap(false);
     grid->verticalHeader()->setDefaultSectionSize(24);grid->verticalHeader()->setMinimumWidth(38);auto* header=grid->horizontalHeader();header->setSectionResizeMode(QHeaderView::Interactive);header->setDefaultSectionSize(155);header->setStretchLastSection(false);header->setDefaultAlignment(Qt::AlignLeft|Qt::AlignVCenter);header->setSectionsMovable(true);
@@ -232,9 +232,23 @@ void configureResultGrid(ObjectGrid* grid){
     QObject::connect(grid,&QTableView::doubleClicked,grid,[grid](const QModelIndex& index) {
         grid->afterDoubleClick(index,[grid](const QModelIndex& activated) { inspectCell(grid,activated); });
     });
-    grid->setContextMenuPolicy(Qt::CustomContextMenu);QObject::connect(grid,&QWidget::customContextMenuRequested,grid,[grid](QPoint point){
-        auto index=grid->indexAt(point);if(!index.isValid())return;if(!grid->selectionModel()->isSelected(index))grid->setCurrentIndex(index);
-        ContextMenu menu(grid);navidog::ui::addIconAction(menu, navidog::ui::QuickActionIcon::Views, "查看单元格",grid,[grid,index]{inspectCell(grid,index);})->setShortcut(QKeySequence(Qt::Key_F2));menu.addSeparator();navidog::ui::addIconAction(menu, navidog::ui::QuickActionIcon::Copy, "复制",grid,[grid]{copySelection(grid,false);})->setShortcut(QKeySequence::Copy);navidog::ui::addIconAction(menu, navidog::ui::QuickActionIcon::Copy, "复制并包含列名",grid,[grid]{copySelection(grid,true);});menu.addSeparator();navidog::ui::addIconAction(menu, navidog::ui::QuickActionIcon::SelectAll, "全选",grid,&QTableView::selectAll);menu.execAt(grid->viewport()->mapToGlobal(point),grid);
+    grid->setContextMenuPolicy(Qt::CustomContextMenu);
+    QObject::connect(grid,&QWidget::customContextMenuRequested,grid,[grid,appendActions=std::move(appendActions)](QPoint point) {
+        const auto index=grid->indexAt(point);
+        ContextMenu menu(grid);
+        using Icon = QuickActionIcon;
+        if (index.isValid()) {
+            if (!grid->selectionModel()->isSelected(index)) grid->setCurrentIndex(index);
+            addIconAction(menu,Icon::Views,"查看单元格",grid,[grid,index] { inspectCell(grid,index); })
+                ->setShortcut(QKeySequence(Qt::Key_F2));
+            menu.addSeparator();
+            addIconAction(menu,Icon::Copy,"复制",grid,[grid] { copySelection(grid,false); })->setShortcut(QKeySequence::Copy);
+            addIconAction(menu,Icon::Copy,"复制并包含列名",grid,[grid] { copySelection(grid,true); });
+            menu.addSeparator();
+            addIconAction(menu,Icon::SelectAll,"全选",grid,&QTableView::selectAll);
+        }
+        if (appendActions) appendActions(menu,index);
+        if (!menu.isEmpty()) menu.execAt(grid->viewport()->mapToGlobal(point),grid);
     });
 }
 }

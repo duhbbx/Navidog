@@ -1,6 +1,7 @@
 #include "navidog/database_sql.hpp"
 #include "navidog/metadata_cache.hpp"
 #include "query_pane.hpp"
+#include "navidog/etcd_commands.hpp"
 #include "neo4j_graph_view.hpp"
 #include "workspace_session_store.hpp"
 #include "editor_sql_tools.hpp"
@@ -449,6 +450,7 @@ void QueryPane::resetSession() {
 
 void QueryPane::resetResultDetails() {
     dataSource_.reset();
+    recordResultProfile_.clear();
     updateResultColumnActions();
     analysisOutcome_ = {};
     analysisPending_ = astPending_ = generatedPending_ = false;
@@ -492,13 +494,43 @@ void QueryPane::updateResultColumnActions() {
 
 void QueryPane::invalidateResultEditing() {
     dataSource_.reset();
+    recordResultProfile_.clear();
     updateResultColumnActions();
     emit statusRequested("请重新运行查询，读取最新结果");
 }
 
 void QueryPane::prepareResultGrid(navidog::ui::ObjectGrid* grid) {
-    navidog::ui::configureResultGrid(grid);
     auto* source = static_cast<ResultModel*>(grid->model());
+    navidog::ui::configureResultGrid(grid,[this,source,grid](QMenu& menu,const QModelIndex& index) {
+        using namespace navidog;
+        using Icon = ui::QuickActionIcon;
+        if (recordResultProfile_.isEmpty() || recordResultProfile_!=profileId || executing || previewing_ ||
+            source->result().cachedRecordKind!=CachedRecordKind::EtcdKey) return;
+        if (!menu.isEmpty()) menu.addSeparator();
+        const auto add=[&](Icon icon,const QString& label,const QString& operation,const CatalogNode& node) {
+            ui::addIconAction(menu,icon,label,grid,[this,operation,node] {
+                emit editResultRecordRequested(node,operation);
+            });
+        };
+        CatalogNode folder;
+        folder.kind="etcdKeys";
+        add(Icon::Add,"新增键","create",folder);
+        if (!index.isValid()) return;
+        const auto key=source->index(index.row(),0).data(Qt::UserRole).toByteArray();
+        const auto revision=source->index(index.row(),2).data(Qt::UserRole).toLongLong();
+        if (key.isEmpty() || revision<1) return;
+        auto node=folder;
+        node.kind="etcdKey";
+        node.expandable=false;
+        node.name=etcdKeyLabel(key);
+        const auto selector=etcdKeySelector(key);
+        node.object=selector.value("key").toString();
+        node.key=selector.value("key_b64").toString();
+        node.tableProperties["etcdRevision"]=revision;
+        node.tableProperties["etcdValue"]=source->index(index.row(),1).data(Qt::UserRole);
+        add(Icon::Edit,"编辑此键","update",node);
+        add(Icon::Remove,"删除此键","delete",node);
+    });
     auto* header = grid->horizontalHeader();
     header->setSectionsClickable(true);
     header->setContextMenuPolicy(Qt::CustomContextMenu);
@@ -923,6 +955,8 @@ void QueryPane::applyOutcome(const navidog::QueryOutcome &outcome,
         resultExportContext = profile ? navidog::ui::exportContext(*profile, outcome.database, schema)
                                       : scriptExportContext();
         resultExportDriver = profile ? profile->driver : navidog::DatabaseKind::SQLite;
+        recordResultProfile_ = profile && !profile->readOnly && kind==navidog::WorkspaceTabKind::Query &&
+            !outcome.result.cancelled && outcome.result.error.isEmpty() ? profile->id : QString{};
         showResults(outcome);
     }
     transactionState = outcome.transactionState;

@@ -53,6 +53,7 @@ class QueryPane : public WorkspacePane {
     QToolButton *resultColumns_, *resultColumnJump_, *resultSource_, *resultFilter_, *resultSort_;
     QLabel *resultFilteredRows_;
     std::optional<navidog::QueryDataSource> dataSource_;
+    QString recordResultProfile_;
     navidog::Cancellation resultFilterCancellation_;
     QTableView *activeResultGrid() const;
     void updateResultColumnActions();
@@ -292,6 +293,7 @@ signals:
     void formatRequested();
     void exportRequested();
     void editSourceTableRequested(const navidog::QueryDataSource &);
+    void editResultRecordRequested(const navidog::CatalogNode&, const QString& operation);
     void contextChangeRequested(QueryContextPart);
     void namespaceListRequested(bool schema);
     void transactionRequested(navidog::TransactionAction);

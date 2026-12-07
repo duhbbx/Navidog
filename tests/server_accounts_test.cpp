@@ -1,5 +1,7 @@
 #include "navidog/server_accounts.hpp"
+#include "navidog/etcd_commands.hpp"
 #include "navidog/native_wire_profiles.hpp"
+#include <QJsonArray>
 #include <QTest>
 #include <QUuid>
 #include <algorithm>
@@ -14,6 +16,39 @@ using S = AccountScope;
 class ServerAccountsTest final : public QObject {
     Q_OBJECT
 private slots:
+    void etcdUsesExactPermissionRangesAndBoundPasswords() {
+        ConnectionProfile profile;
+        profile.driver=K::Etcd;
+        QCOMPARE(accountEngine(profile.driver),E::Etcd);
+        ServerAccountChange change;
+        change.principal={"reader",{},P::User,{},false};
+        change.password="fixture-secret";
+        const auto preview=previewServerAccountChange(profile,change);
+        QVERIFY(preview.startsWith("POST /v3/auth/user/add"));
+        QVERIFY(!preview.contains(change.password));
+        change.action=A::Grant;
+        change.principal={"readers",{},P::Role,{},false};
+        change.scope=S::EtcdPrefix;
+        change.object="/config/";
+        change.privilege="READ";
+        const auto grant=previewServerAccountChange(profile,change);
+        QVERIFY(grant.contains("键前缀 · /config/"));
+        QVERIFY(grant.contains("/v3/auth/role/grant"));
+        QVERIFY(grant.contains(QString::fromLatin1(QByteArray("/config0").toBase64())));
+        change.action=A::Revoke;
+        const auto revoke=previewServerAccountChange(profile,change);
+        QVERIFY(revoke.contains("/v3/auth/role/revoke"));
+        QVERIFY(!revoke.contains("permType"));
+        const auto lookup=etcdV3AccountRequest(profile,{{"operation","accountRole"},{"principal","readers"}});
+        const QJsonObject permission{{"permType","WRITE"},{"key","L2NvbmZpZy8="},{"range_end","L2NvbmZpZzA="}};
+        const auto details=decodeEtcdV3Account(lookup,{{"header",QJsonObject{}},{"perm",QJsonArray{permission}}},{});
+        QCOMPARE(details.rows.first().value(0).toString(),"WRITE");
+        QCOMPARE(details.rows.first().value(1).toString(),"/config/");
+        QCOMPARE(details.rows.first().value(2).toString(),"/config0");
+        change.principal.name="root";
+        QVERIFY_EXCEPTION_THROWN(previewServerAccountChange(profile,change),std::runtime_error);
+    }
+
     void weaviateUsesNativeScopedRolesAndGeneratedKeys() {
         ConnectionProfile profile;
         profile.driver=K::Weaviate;

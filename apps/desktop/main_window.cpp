@@ -862,6 +862,11 @@ void MainWindow::newQuery(const QString &sql, const QString &explicitProfile,
     snippets_->bind(*pane);
     connect(pane, &QueryPane::formatRequested, this, &MainWindow::formatCurrent);
     connect(pane, &QueryPane::exportRequested, this, &MainWindow::exportCurrent);
+    connect(pane,&QueryPane::editResultRecordRequested,this,[this,pane](const navidog::CatalogNode& node,const QString& operation) {
+        openEtcdKeyEditor(pane->profileId,node,operation,[guard=QPointer<QueryPane>(pane)] {
+            if (guard) guard->invalidateResultEditing();
+        });
+    });
     connect(pane, &QueryPane::editSourceTableRequested, this,
             [this, pane](const navidog::QueryDataSource &source) {
                 const auto profile = std::find_if(profiles_.cbegin(), profiles_.cend(),

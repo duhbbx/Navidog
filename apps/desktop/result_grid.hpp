@@ -1,11 +1,14 @@
 #pragma once
 #include <QString>
 #include <Qt>
+#include <functional>
+class QMenu;
+class QModelIndex;
 class QTableView;
 namespace navidog::ui {
 class ObjectGrid;
 // Read-only query grids share native cell inspection, menus and bounded copy.
-void configureResultGrid(ObjectGrid*);
+void configureResultGrid(ObjectGrid*, std::function<void(QMenu&, const QModelIndex&)> = {});
 // Both browse and edit grids use the same presentation controls.
 void retainResultColumnVisibility(QTableView&);
 void editResultColumns(QTableView&);

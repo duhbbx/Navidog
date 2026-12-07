@@ -118,6 +118,8 @@ struct QueryLimits {
     int maxCellBytes = 64 * 1024;
     bool rejectInvalidTextEncoding = false;
 };
+enum class CachedRecordKind { None, EtcdKey };
+
 struct QueryResult {
     QVector<QueryResult> moreResults;
     QStringList columns;
@@ -138,6 +140,7 @@ struct QueryResult {
     qint64 affectedRows = 0, elapsedMs = 0, cachedBytes = 0;
     bool truncated = false, cancelled = false, cellTruncated = false;
     bool executionUnknown = false; // Submission succeeded or may have succeeded before transport failed.
+    CachedRecordKind cachedRecordKind = CachedRecordKind::None;
 };
 struct EditableQuerySnapshot;
 struct QueryDataSource {

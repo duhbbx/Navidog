@@ -1,4 +1,5 @@
 #include "navidog/database.hpp"
+#include "navidog/etcd_commands.hpp"
 #include "collector.hpp"
 #include "http_json.hpp"
 #include <QJsonArray>
@@ -19,7 +20,7 @@ QJsonObject decodeObject(const QByteArray &bytes) {
 
 void verifyStatus(const native::HttpResponse &response) {
     if (response.status >= 200 && response.status < 300) return;
-    if (response.status == 401 || response.status == 403) fail("etcd 凭据或读取权限无效");
+    if (response.status == 401 || response.status == 403) fail("etcd 凭据无效或当前账号没有操作权限");
     const auto message = QJsonDocument::fromJson(response.body).object().value("message").toString();
     fail(QString("etcd 返回 HTTP %1").arg(response.status) +
          (message.isEmpty() ? QString{} : "：" + message.left(240)));
@@ -37,22 +38,22 @@ struct Request {
     QByteArray key;
     QString revision;
     bool prefix = false;
+    QByteArray after;
 };
 
-Request parseRequest(const QString &text, const QString &defaultPrefix, bool legacy) {
-    if (text.size() > 16384) fail("etcd 查询超过长度上限");
-    const auto object = decodeObject(text.toUtf8());
+Request parseRequest(const QJsonObject &object, const QString &defaultPrefix, bool legacy) {
     for (auto field = object.begin(); field != object.end(); ++field)
-        if (!field.value().isString() || !QStringList{"operation","key","key_b64","prefix","revision"}.contains(field.key()))
-            fail("etcd 查询只接受 operation、key、key_b64、prefix 和 revision");
+        if (!field.value().isString() || !QStringList{"operation","key","key_b64","prefix","revision","after_b64"}.contains(field.key()))
+            fail("etcd 查询包含不支持的参数");
     Request request;
     request.operation = object.value("operation").toString();
-    if (request.operation == "status" && object.size() == 1) return request;
-    if (request.operation != "get" && request.operation != "prefix" && request.operation != "keys" && request.operation != "watch")
+    if ((request.operation == "status" || (!legacy && (request.operation == "memberStatus" || request.operation == "health"))) &&
+        object.size() == 1) return request;
+    const bool exact = request.operation=="get" || (!legacy && request.operation=="getRevision");
+    if (!exact && request.operation != "prefix" && request.operation != "keys" && request.operation != "watch")
         fail("etcd 查询支持 status、get、prefix、keys 和 watch");
     const int selectors = int(object.contains("key")) + int(object.contains("key_b64")) + int(object.contains("prefix"));
-    if (selectors > 1 || (request.operation == "get" && selectors != 1) ||
-        (request.operation == "get" && object.contains("prefix")) ||
+    if (selectors > 1 || (exact && (selectors!=1 || object.contains("prefix"))) ||
         (legacy && object.contains("key_b64")))
         fail("etcd 键或前缀选择无效");
     request.prefix = (request.operation == "prefix" || request.operation == "keys") || object.contains("prefix") ||
@@ -62,6 +63,12 @@ Request parseRequest(const QString &text, const QString &defaultPrefix, bool leg
                   object.value("prefix").toString(defaultPrefix).toUtf8();
     if (request.key.size() > 4096 || (!request.prefix && request.key.isEmpty()))
         fail("etcd 键为空或超过长度上限");
+    if (object.contains("after_b64")) {
+        if (legacy || (request.operation!="prefix" && request.operation!="keys")) fail("after_b64 只用于 etcd v3 前缀读取");
+        request.after=bytes(object,"after_b64");
+        if (request.after.isEmpty() || request.after.size()>4096 || !request.after.startsWith(request.key))
+            fail("分页游标必须属于当前前缀");
+    }
     if (object.contains("revision")) {
         bool valid = false;
         const auto value = object.value("revision").toString().toLongLong(&valid);
@@ -70,17 +77,6 @@ Request parseRequest(const QString &text, const QString &defaultPrefix, bool leg
         request.revision = QString::number(value);
     }
     return request;
-}
-
-QByteArray rangeEnd(QByteArray prefix) {
-    for (int i = prefix.size() - 1; i >= 0; --i) {
-        const auto byte = static_cast<unsigned char>(prefix.at(i));
-        if (byte < 255) {
-            prefix[i] = char(byte + 1);
-            return prefix.left(i + 1);
-        }
-    }
-    return QByteArray(1, '\0');
 }
 
 QByteArray legacyPath(QByteArray key) {
@@ -111,21 +107,25 @@ QString integer(const QJsonValue &value) {
 class EtcdDatabase final : public Database {
     native::HttpJsonTransport http_;
     native::HttpHeaders headers_{{"Content-Type","application/json"}};
-    QString version_, clusterVersion_, prefix_;
+    QString version_, clusterVersion_, prefix_, user_;
     int timeoutMs_;
     bool legacy_;
+    bool readOnly_;
+    bool httpTunnel_;
 
     native::HttpResponse call(const QByteArray &method, const QByteArray &path, const QJsonObject &body,
                               const Cancellation &cancel, int timeoutMs, const native::HttpJsonTransport::Consume &consume = {}) {
-        const auto encoded = body.isEmpty() ? QByteArray{} : QJsonDocument(body).toJson(QJsonDocument::Compact);
+        const auto encoded = body.isEmpty() && method=="GET" ? QByteArray{} :
+            QJsonDocument(body).toJson(QJsonDocument::Compact);
         return http_.request(method,path,encoded,headers_,cancel,timeoutMs,consume);
     }
 
     void range(const Request &request, native::Collector &collector, const Cancellation &cancel) {
         auto &out = collector.result;
-        const auto key = request.key.isEmpty() ? QByteArray(1,'\0') : request.key;
+        const auto key = !request.after.isEmpty() ? request.after + '\0' :
+            request.key.isEmpty() ? QByteArray(1,'\0') : request.key;
         QJsonObject args{{"key", QString::fromLatin1(key.toBase64())}};
-        if (request.prefix) args["range_end"] = QString::fromLatin1(rangeEnd(request.key).toBase64());
+        if (request.prefix) args["range_end"] = QString::fromLatin1(etcdPrefixEnd(request.key).toBase64());
         if (request.operation == "watch") {
             if (!request.revision.isEmpty()) args["start_revision"] = request.revision;
             args["progress_notify"] = true;
@@ -152,28 +152,75 @@ class EtcdDatabase final : public Database {
                 return !cancel->load();
             };
             out.columns = QStringList{"事件","键","值","Revision"};
+            out.columnTypes = QStringList{"TEXT","BYTES","BYTES","BIGINT"};
             const auto response = call("POST","/v3/watch",{{"create_request",args}},cancel,timeoutMs_,consume);
             if (!response.cancelled) verifyStatus(response);
             return;
         }
-        if (request.operation == "keys") args["keys_only"] = true;
+        if (request.operation == "keys" || request.operation=="getRevision") args["keys_only"] = true;
         args["limit"] = QString::number(collector.limits.maxRows + 1);
         args["sort_order"] = "ASCEND";
         args["sort_target"] = "KEY";
         if (!request.revision.isEmpty()) args["revision"] = request.revision;
         const auto response = call("POST","/v3/kv/range",args,cancel,timeoutMs_);
-        out.columns = QStringList{"键","值","修改 Revision","创建 Revision","租约"};
+        out.columns = QStringList{"键","值","修改 Revision","创建 Revision","租约","读取 Revision"};
+        out.columnTypes = QStringList{"BYTES","BYTES","BIGINT","BIGINT","BIGINT","BIGINT"};
         if (response.cancelled) return;
         verifyStatus(response);
         const auto body = decodeObject(response.body);
+        const auto readRevision=etcdWireInteger(body.value("header").toObject().value("revision"));
         for (const auto &entry : body.value("kvs").toArray()) {
             if (cancel->load()) break;
             const auto kv = entry.toObject();
             if (!collector.add({limited(bytes(kv,"key"),collector),limited(bytes(kv,"value"),collector),
-                                integer(kv.value("mod_revision")),integer(kv.value("create_revision")),
-                                integer(kv.value("lease"))})) break;
+                                etcdWireInteger(kv.value("mod_revision")),etcdWireInteger(kv.value("create_revision")),
+                                etcdWireInteger(kv.value("lease")),readRevision})) break;
         }
         out.truncated |= body.value("more").toBool();
+        if (!out.cellTruncated && request.revision.isEmpty() &&
+            (request.operation=="get" || request.operation=="prefix"))
+            out.cachedRecordKind=CachedRecordKind::EtcdKey;
+    }
+
+    QueryResult changeV3(const QJsonObject& command, QueryLimits limits, const Cancellation& cancel) {
+        ConnectionProfile capabilities;
+        capabilities.driver=DatabaseKind::Etcd;
+        capabilities.readOnly=readOnly_;
+        const auto request=etcdV3Mutation(capabilities,command);
+        QueryResult result;
+        try {
+            if (cancel->load()) { result.cancelled=true; return result; }
+            result.executionUnknown=true;
+            const auto response=call("POST","/v3/kv/txn",request.transaction,cancel,timeoutMs_);
+            if (response.cancelled || cancel->load()) {
+                result.cancelled=true;
+                result.executionUnknown=true;
+                return result;
+            }
+            result.executionUnknown=response.status>=500 || (response.status>=200 && response.status<300);
+            verifyStatus(response);
+            return decodeEtcdV3Mutation(request,decodeObject(response.body),limits);
+        } catch (const std::exception& error) {
+            result.error=QString::fromUtf8(error.what());
+            return result;
+        }
+    }
+
+    void memberStatus(bool health, native::Collector& collector, const Cancellation& cancel) {
+        const auto response=health ? call("GET","/health",{},cancel,timeoutMs_) :
+            call("POST","/v3/maintenance/status",{},cancel,timeoutMs_);
+        if (response.cancelled) return;
+        const auto body=decodeObject(response.body);
+        if (!health || !body.contains("health")) verifyStatus(response);
+        collector.result.columns={"属性","值"};
+        collector.result.columnTypes={"TEXT","TEXT"};
+        for (auto field=body.constBegin(); field!=body.constEnd(); ++field) {
+            if (field.value().isObject() || field.value().isArray()) {
+                const auto json=field.value().isObject() ? QJsonDocument(field.value().toObject()) :
+                    QJsonDocument(field.value().toArray());
+                if (!collector.add({field.key(),limited(json.toJson(QJsonDocument::Compact),collector)})) break;
+            } else if (!collector.add({field.key(),field.value().toVariant()})) break;
+        }
     }
 
     void readV2(const Request &request, native::Collector &collector, const Cancellation &cancel) {
@@ -211,9 +258,9 @@ class EtcdDatabase final : public Database {
 
 public:
     explicit EtcdDatabase(const ConnectionProfile &profile)
-        : http_(profile), prefix_(profile.database), timeoutMs_(1000 * qBound(1,
+        : http_(profile), prefix_(profile.database), user_(profile.user), timeoutMs_(1000 * qBound(1,
             profile.advanced.readTimeout > 0 ? profile.advanced.readTimeout : 30, 600)),
-          legacy_(profile.driver == DatabaseKind::EtcdV2) {
+          legacy_(profile.driver == DatabaseKind::EtcdV2), readOnly_(profile.readOnly), httpTunnel_(profile.http.enabled) {
         const auto token = cancellation();
         auto response = call("GET","/version",{},token,profile.advanced.connectTimeout * 1000);
         verifyStatus(response);
@@ -249,15 +296,57 @@ public:
     QStringList tables() override { return {}; }
     QString serverVersion() override { return version_; }
 
+    QueryResult executeBound(const QString& text, const QVector<QVariant>& parameters, QueryLimits limits,
+                             const Cancellation& cancel) override {
+        if (legacy_ || text.size()>16384) return Database::executeBound(text,parameters,limits,cancel);
+        const auto command=QJsonDocument::fromJson(text.toUtf8()).object();
+        if (!command.value("operation").toString().startsWith("account"))
+            return Database::executeBound(text,parameters,limits,cancel);
+        QueryResult out;
+        try {
+            if (cancel->load()) { out.cancelled=true; return out; }
+            ConnectionProfile capabilities;
+            capabilities.driver=DatabaseKind::Etcd;
+            capabilities.user=user_;
+            capabilities.readOnly=readOnly_;
+            capabilities.http.enabled=httpTunnel_;
+            auto request=etcdV3AccountRequest(capabilities,command);
+            if (parameters.size()!=(request.needsPassword ? 1 : 0))
+                fail("etcd 账号操作参数数量无效。");
+            if (request.needsPassword) {
+                const auto secret=parameters.front().toString();
+                if (secret.isEmpty() || secret.size()>1024 || secret.contains(QChar(0)))
+                    fail("请输入有效的密码。");
+                request.body["password"]=secret;
+            }
+            out.executionUnknown=request.writes;
+            const auto response=call("POST",request.path,request.body,cancel,timeoutMs_);
+            if (response.cancelled || cancel->load()) { out.cancelled=true; return out; }
+            if (response.status>=400 && response.status<500) out.executionUnknown=false;
+            verifyStatus(response);
+            return decodeEtcdV3Account(request,decodeObject(response.body),limits);
+        } catch (const std::exception& error) {
+            out.error=parameters.isEmpty() ? QString::fromUtf8(error.what()) : QString("etcd 拒绝密码操作或请求失败。");
+            return out;
+        }
+    }
+
     QueryResult execute(const QString &text, QueryLimits limits, const Cancellation &cancel) override {
         native::Collector collector(limits);
         try {
-            const auto request = parseRequest(text,prefix_,legacy_);
+            if (text.size() > (legacy_ ? 16384 : 1536*1024)) fail("etcd 命令超过长度上限");
+            const auto object=decodeObject(text.toUtf8());
+            const bool mutation=!legacy_ && isEtcdMutation(object.value("operation").toString());
+            if (mutation) return changeV3(object,limits,cancel);
+            if (text.size()>16384) fail("etcd 查询超过长度上限");
+            const auto request = parseRequest(object,prefix_,legacy_);
             if (request.operation == "status") {
                 collector.result.columns = QStringList{"服务版本","集群版本","API"};
                 collector.add({version_,clusterVersion_,legacy_ ? "v2" : "v3"});
             } else if (!cancel->load()) {
-                if (legacy_) readV2(request,collector,cancel);
+                if (request.operation=="memberStatus" || request.operation=="health")
+                    memberStatus(request.operation=="health",collector,cancel);
+                else if (legacy_) readV2(request,collector,cancel);
                 else range(request,collector,cancel);
             }
         } catch (const std::exception &error) {

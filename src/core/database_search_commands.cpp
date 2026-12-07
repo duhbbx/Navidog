@@ -1,5 +1,6 @@
 #include "database_search_internal.hpp"
 #include "navidog/document_commands.hpp"
+#include "navidog/etcd_commands.hpp"
 #include "navidog/redis_commands.hpp"
 #include "navidog/metadata_cache.hpp"
 #include "navidog/vector_service.hpp"
@@ -36,6 +37,98 @@ QString jsonString(const QString& text) {
     const auto bytes=QJsonDocument(QJsonArray{text}).toJson(QJsonDocument::Compact);
     return QString::fromUtf8(bytes.mid(1,bytes.size()-2));
 }
+}
+
+DatabaseSearchResult etcdObjects(Database& service, const ConnectionProfile& profile,
+                                 const DatabaseSearchRequest& request, const Cancellation& cancel,
+                                 const DatabaseSearchHitSink& onHit) {
+    DatabaseSearchResult out;
+    const bool names=request.scope.testFlag(DatabaseSearchScope::ObjectNames);
+    const bool data=request.scope.testFlag(DatabaseSearchScope::Data);
+    if ((!names && !data) || (!request.objectKinds.isEmpty() && !request.objectKinds.contains("etcdKey")))
+        return out;
+    ++out.refreshedScopes;
+    const TextMatcher matcher(request);
+    QJsonObject command{{"operation",data ? "prefix" : "keys"},{"prefix",profile.database}};
+    QByteArray after;
+    qint64 bytes=0;
+    constexpr int maxScanned=20000;
+    int pageSize=250;
+    while (!cancel->load() && out.scanned<maxScanned) {
+        const auto page=service.execute(json(command),{qMin(pageSize,maxScanned-out.scanned),4*1024*1024,65536},cancel);
+        if (page.cancelled || cancel->load()) break;
+        if (!page.error.isEmpty()) {
+            if (data && pageSize>1 && page.error.contains("HTTP 响应超过 8 MiB")) {
+                pageSize=qMax(1,pageSize/2);
+                continue;
+            }
+            ++out.skipped;
+            out.warnings << page.error.left(500);
+            break;
+        }
+        if (page.cellTruncated && out.warnings.isEmpty()) {
+            ++out.skipped;
+            out.warnings << "部分值超过读取上限，内容搜索结果可能不完整。";
+        }
+        if (page.rows.isEmpty()) break;
+        for (const auto& row : page.rows) {
+            if (cancel->load()) break;
+            const auto key=row.value(0).toByteArray();
+            if (key.isEmpty() || key.size()>4096 || (!after.isEmpty() && key<=after)) {
+                ++out.skipped;
+                out.warnings << "etcd 分页返回了无效的键顺序，请重试。";
+                return out;
+            }
+            after=key;
+            ++out.scanned;
+            CatalogNode node;
+            node.kind="etcdKey";
+            node.name=etcdKeyLabel(key);
+            node.schema=profile.database;
+            node.expandable=false;
+            const auto selector=etcdKeySelector(key);
+            node.object=selector.value("key").toString();
+            node.key=selector.value("key_b64").toString();
+            const auto ranges=names ? matcher.ranges(node.name) : SearchHighlightRanges{};
+            const auto value=row.value(1);
+            const auto text=value.userType()==QMetaType::QByteArray ? etcdKeyLabel(value.toByteArray()) : value.toString();
+            const bool matchName=names && matcher.matches(node.name);
+            const bool matchValue=data && matcher.matches(text);
+            if (!matchName && !matchValue) continue;
+            QStringList matched;
+            if (matchName) matched << "键名称";
+            if (matchValue) matched << "键值";
+            const auto excerpt=matchValue ? matcher.snippet(text,"键值") : DatabaseSearchSnippet{};
+            bytes+=2LL*(node.name.size()+excerpt.text.size()+node.key.size());
+            if (out.hits.size()>=5000 || bytes>8*1024*1024) {
+                ++out.skipped;
+                out.warnings << "搜索结果达到显示上限，请缩小范围。";
+                return out;
+            }
+            DatabaseSearchHit hit{node,matched.size(),previewSql(profile,node),{},matched.join("、"),excerpt.text};
+            hit.nameHighlights=ranges;
+            hit.matchPreview=excerpt;
+            out.hits << hit;
+            if (onHit) onHit(hit);
+        }
+        if (!page.truncated || cancel->load()) break;
+        if (out.scanned>=maxScanned) {
+            ++out.skipped;
+            out.warnings << "搜索达到键扫描上限，请缩小连接配置中的键前缀。";
+            break;
+        }
+        if (!command.contains("revision")) {
+            const auto revision=page.rows.front().value(5).toLongLong();
+            if (revision<1) {
+                ++out.skipped;
+                out.warnings << "etcd 未返回分页所需的读取 Revision。";
+                break;
+            }
+            command["revision"]=QString::number(revision);
+        }
+        command["after_b64"]=QString::fromLatin1(after.toBase64());
+    }
+    return out;
 }
 
 DatabaseSearchResult vectorObjects(const ConnectionProfile& profile, const QString& selected,

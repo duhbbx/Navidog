@@ -4,6 +4,7 @@
 #include "postgres_catalog_names.hpp"
 #include "server_accounts_internal.hpp"
 #include "navidog/vector_service.hpp"
+#include "navidog/etcd_commands.hpp"
 #include "navidog/tdengine.hpp"
 #include "navidog/iotdb.hpp"
 #include "navidog/cnosdb.hpp"
@@ -575,6 +576,30 @@ QJsonObject weaviateAccountCommand(const ServerAccountChange& change) {
     return command;
 }
 
+QJsonObject etcdAccountCommand(const ServerAccountChange& change) {
+    const bool role=change.principal.kind==P::Role;
+    const bool grant=change.action==A::Grant;
+    QJsonObject command{{"principal",change.principal.name}};
+    switch (change.action) {
+    case A::Create: command["operation"]=role ? "accountCreateRole" : "accountCreateUser"; break;
+    case A::Drop: command["operation"]=role ? "accountDropRole" : "accountDropUser"; break;
+    case A::Password: command["operation"]="accountPassword"; break;
+    case A::Grant: case A::Revoke:
+        if (change.scope==S::Membership) {
+            command["operation"]=grant ? "accountGrantRole" : "accountRevokeRole";
+            command["role"]=change.object;
+        } else {
+            command["operation"]=grant ? "accountGrantPermission" : "accountRevokePermission";
+            command["key"]=change.object;
+            command["prefix"]=change.scope==S::EtcdPrefix;
+            if (grant) command["privilege"]=change.privilege;
+        }
+        break;
+    default: fail("此 etcd 账号操作不可用。");
+    }
+    return command;
+}
+
 QString build(const ConnectionProfile &p, const ServerAccountChange &change, bool preview, bool mysqlLiteral = false) {
     validate(p,change);
     const auto engine=accountEngine(p.driver,change.realm);
@@ -591,6 +616,17 @@ QString build(const ConnectionProfile &p, const ServerAccountChange &change, boo
         const auto request=vectorServiceRequest(p,weaviateAccountCommand(change),{});
         const auto summary=QString::fromLatin1(request.method)+' '+QString::fromLatin1(request.path);
         return request.body.isEmpty() ? summary : summary+'\n'+vectorServiceCommandText(request.body);
+    }
+    if (engine==E::Etcd) {
+        auto request=etcdV3AccountRequest(p,etcdAccountCommand(change));
+        if (request.needsPassword) {
+            checkName(change.password,1024);
+            request.body["password"]="••••••••";
+        }
+        QString scope;
+        if (change.scope==S::EtcdPrefix || change.scope==S::EtcdKey)
+            scope=accountScopeLabel(engine,change.scope)+" · "+change.object+"\n";
+        return scope + "POST " + QString::fromLatin1(request.path) + '\n' + vectorServiceCommandText(request.body);
     }
     if (engine==E::Derby) {
         const auto name=identifier(change.principal.name,p.driver);
@@ -1275,12 +1311,12 @@ void applyServerAccountChange(Database &db, const ConnectionProfile &p, const Se
         const auto command = milvusAccountCommand(change);
         if (change.action != A::Create) {
             const auto kind = change.principal.kind == P::User ? "accountListUsers" : "accountListRoles";
-            if (!firstColumn(vectorAccountResult(db,{{"operation",kind}},cancel)).contains(change.principal.name))
+            if (!firstColumn(jsonAccountResult(db,{{"operation",kind}},cancel)).contains(change.principal.name))
                 fail("目标 Milvus 账号已变更，请刷新列表。");
         }
         if (permissionAction(change.action)) {
             if (change.scope == S::Membership &&
-                !firstColumn(vectorAccountResult(db,{{"operation","accountListRoles"}},cancel)).contains(change.object))
+                !firstColumn(jsonAccountResult(db,{{"operation","accountListRoles"}},cancel)).contains(change.object))
                 fail("Milvus 角色已变更，请刷新列表。");
             if (change.scope == S::Schema && !serverAccountSchemas(db,p,cancel).contains(change.schema))
                 fail("Milvus 数据库已变更，请刷新目录。");
@@ -1290,7 +1326,7 @@ void applyServerAccountChange(Database &db, const ConnectionProfile &p, const Se
         QVector<QVariant> parameters;
         if (change.action == A::Password) parameters << change.currentPassword << change.password;
         else if (change.action == A::Create && change.principal.kind == P::User) parameters << change.password;
-        vectorAccountResult(db, command, cancel, parameters);
+        jsonAccountResult(db, command, cancel, parameters);
         return;
     }
     if (engine==E::Weaviate) {
@@ -1299,7 +1335,7 @@ void applyServerAccountChange(Database &db, const ConnectionProfile &p, const Se
         const bool generatesKey=operation=="accountCreateUser" || operation=="accountRotateKey";
         if (generatesKey && !issuedCredential) fail("请从用户与权限工作区接收新生成的 API 密钥。");
         if (change.principal.kind==P::User && change.action!=A::Create) {
-            const auto own=vectorAccountResult(db,{{"operation","accountOwnInfo"}},cancel);
+            const auto own=jsonAccountResult(db,{{"operation","accountOwnInfo"}},cancel);
             const auto current=own.rows.value(0).value(own.columns.indexOf("username")).toString();
             if (current.isEmpty()) fail("无法核对当前 Weaviate 账号。");
             if (current==change.principal.name) fail("请从其他管理员账号管理当前用户。");
@@ -1307,8 +1343,25 @@ void applyServerAccountChange(Database &db, const ConnectionProfile &p, const Se
         if (permissionAction(change.action) && change.scope==S::Relation &&
             !serverAccountObjects(db,p,change.scope,{},cancel).contains(change.object))
             fail("Weaviate 集合已变更，请刷新目录。");
-        const auto result=vectorAccountResult(db,command,cancel);
+        const auto result=jsonAccountResult(db,command,cancel);
         if (generatesKey) *issuedCredential=result.rows.value(0).value(0).toString();
+        return;
+    }
+    if (engine==E::Etcd) {
+        const auto command=etcdAccountCommand(change);
+        const auto request=etcdV3AccountRequest(p,command);
+        if (change.action!=A::Create) {
+            const auto operation=change.principal.kind==P::Role ? "accountRole" : "accountUser";
+            jsonAccountResult(db,{{"operation",operation},{"principal",change.principal.name}},cancel);
+        }
+        if (permissionAction(change.action) && change.scope==S::Membership)
+            jsonAccountResult(db,{{"operation","accountRole"},{"principal",change.object}},cancel);
+        QVector<QVariant> parameters;
+        if (request.needsPassword) {
+            checkName(change.password,1024);
+            parameters << change.password;
+        }
+        jsonAccountResult(db,command,cancel,parameters);
         return;
     }
     const bool secret=credentialChange(engine,change);

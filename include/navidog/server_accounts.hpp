@@ -6,7 +6,7 @@ namespace navidog {
 
 enum class AccountEngine {
     None, File, Postgres, Cockroach, SqlServer, SqlServerInstance, Oracle, MySql, Doris, StarRocks,
-    ClickHouse, H2, Db2, Mongo, Redis, Firebird, Cassandra, Snowflake, Databricks, Hive, Impala, Manticore, Spanner, Hana, Databend, Vertica, Teradata, Exasol, GBase8a, QuestDb, Tdengine, IoTDb, CnosDb, Informix, SunDb, Oscar, XuguDb, Redshift, Trino, Dremio, HsqlDb, Derby, Milvus, Weaviate
+    ClickHouse, H2, Db2, Mongo, Redis, Firebird, Cassandra, Snowflake, Databricks, Hive, Impala, Manticore, Spanner, Hana, Databend, Vertica, Teradata, Exasol, GBase8a, QuestDb, Tdengine, IoTDb, CnosDb, Informix, SunDb, Oscar, XuguDb, Redshift, Trino, Dremio, HsqlDb, Derby, Milvus, Weaviate, Etcd
 };
 enum class AccountRealm { Database, Instance };
 enum class PrincipalKind { User, Role };
@@ -15,7 +15,7 @@ enum class AccountAction {
 };
 enum class AccountScope {
     Membership, Server, Database, Schema, Relation, Sequence, Routine,
-    RedisCommand, RedisKeys, RedisChannels, Function, Package
+    RedisCommand, RedisKeys, RedisChannels, Function, Package, EtcdKey, EtcdPrefix
 };
 
 struct ServerPrincipal {

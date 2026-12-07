@@ -241,7 +241,7 @@ inline QIcon objectIcon(const QString& kind, bool expandable = false) {
         {"neoLabel", Icon::Network}, {"neoLabels", Icon::Network}, {"neoType", Icon::Link}, {"neoTypes", Icon::Link},
         {"nebulaSpace", Icon::Network}, {"nebulaTag", Icon::Network}, {"nebulaTags", Icon::Network},
         {"nebulaEdge", Icon::Link}, {"nebulaEdges", Icon::Link},
-        {"etcdDirectory", Icon::Folder}, {"etcdKey", Icon::Document}, {"etcdKeys", Icon::Document},
+        {"etcdDirectory", Icon::Folder}, {"etcdKey", Icon::Key}, {"etcdKeys", Icon::Key},
         {"etcdStatus", Icon::Bi}, {"zooNode", Icon::Network}, {"nativeWireInfo", Icon::Plug},
         {"kafkaBrokers", Icon::Network}, {"kafkaGroup", Icon::Users}, {"kafkaGroups", Icon::Users},
         {"kafkaPartition", Icon::Tables}, {"kafkaTopic", Icon::Message}, {"kafkaTopics", Icon::Message},

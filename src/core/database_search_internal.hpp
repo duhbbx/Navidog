@@ -25,6 +25,8 @@ MetadataSnapshot collectTdengine(Database&, const ConnectionProfile&, const Canc
 MetadataSnapshot collectQuestDb(Database&, const ConnectionProfile&, const Cancellation&, bool fields, bool indexes);
 MetadataSnapshot collectManticore(Database&, const ConnectionProfile&, const Cancellation&, bool fields, bool indexes, bool code, bool data);
 DatabaseSearchResult commands(const ConnectionProfile&, const QString&, const DatabaseSearchRequest&, const Cancellation&, const DatabaseSearchHitSink&);
+DatabaseSearchResult etcdObjects(Database&, const ConnectionProfile&, const DatabaseSearchRequest&,
+                                 const Cancellation&, const DatabaseSearchHitSink&);
 DatabaseSearchResult vectorObjects(const ConnectionProfile&, const QString&, const DatabaseSearchRequest&,
                                    const QString& cachePath, bool canRefresh, const Cancellation&, const DatabaseSearchHitSink&);
 }

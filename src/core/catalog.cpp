@@ -720,7 +720,7 @@ CatalogResult loadEtcdCatalog(Database &db, const ConnectionProfile &profile, co
   out.error = result.error;
   out.cancelled = result.cancelled;
   out.truncated = result.truncated || result.cellTruncated;
-  if (out.cancelled || !out.error.isEmpty()) return out;
+  if (out.cancelled || result.cellTruncated || !out.error.isEmpty()) return out;
   for (const auto &row : result.rows) {
     const auto key = row.value(0);
     const bool binary = key.userType() == QMetaType::QByteArray;

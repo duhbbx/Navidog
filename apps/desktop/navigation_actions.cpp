@@ -141,6 +141,7 @@ Icon nodeActionIcon(navidog::NodeAction action) {
   case A::SearchDatabase: return Icon::Search;
   case A::ManageSearchIndex: case A::DynamoManageTable: case A::ManageHttpDocuments: return Icon::Settings;
   case A::ManticoreManageObject: return Icon::Settings;
+  case A::EtcdKeyCommands: return Icon::Key;
   case A::OpenQueryLibrary: return Icon::Folder;
   case A::NewQuery:
   case A::VectorCommands:
@@ -864,6 +865,40 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
       }
       added = commands->menuAction();
       added->setObjectName("contextVectorCommands");
+      break;
+    }
+    case A::EtcdKeyCommands: {
+      auto *commands = addIconMenu(menu,Icon::Key,node.kind=="etcdStatus" ? "服务状态" : "键操作");
+      const auto openCommand = [this,id,node](const QJsonObject& command) {
+        newQuery(QString::fromUtf8(QJsonDocument(command).toJson(QJsonDocument::Indented)),id,node.database,
+                 navidog::WorkspaceTabKind::Query,node.schema);
+        runCurrent();
+      };
+      if (node.kind=="etcdStatus") {
+        addIconAction(*commands,Icon::Info,"查看成员状态",this,[openCommand] { openCommand({{"operation","memberStatus"}}); });
+        addIconAction(*commands,Icon::Check,"检查健康状态",this,[openCommand] { openCommand({{"operation","health"}}); });
+      } else {
+        const auto edit = [&](Icon icon,const QString& label,const QString& operation) {
+          auto *entry=addIconAction(*commands,icon,label,this,[this,id,node,operation,refreshSearch] {
+            openEtcdKeyEditor(id,node,operation,refreshSearch);
+          });
+          entry->setEnabled(idle && !readOnly);
+        };
+        QJsonObject watch{{"operation","watch"}};
+        if (node.kind=="etcdKey") {
+          edit(Icon::Edit,"编辑键","update");
+          edit(Icon::Remove,"删除键","delete");
+          if (!node.key.isEmpty()) watch["key_b64"]=node.key;
+          else watch["key"]=node.object;
+        } else {
+          edit(Icon::Add,"新增键","create");
+          watch["prefix"]=node.schema;
+        }
+        addIconAction(*commands,Icon::Run,node.kind=="etcdKey" ? "监听此键" : "监听此前缀",this,
+                      [openCommand,watch] { openCommand(watch); });
+      }
+      added=commands->menuAction();
+      added->setObjectName("contextEtcdKeyCommands");
       break;
     }
     case A::NewTableChild:

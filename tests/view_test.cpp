@@ -3,6 +3,8 @@
 #include "../src/core/derby_objects.hpp"
 #include "../src/core/ignite3_objects.hpp"
 #include "../src/core/ignite2_objects.hpp"
+#include "../src/core/database_search_internal.hpp"
+#include "navidog/etcd_commands.hpp"
 #include "navidog/oscar.hpp"
 #include "navidog/sequence_design.hpp"
 #include "navidog/node_actions.hpp"
@@ -57,6 +59,85 @@ CatalogNode viewNode(QString schema="main", QString name="view_owned") {
 class ViewTest final : public QObject {
     Q_OBJECT
 private slots:
+    void etcdV3WritesCompareExactKeysAndRevisions() {
+        ConnectionProfile profile;
+        profile.driver=DatabaseKind::Etcd;
+        const auto key=QByteArray::fromHex("0061ff");
+        auto command=etcdKeySelector(key);
+        command["operation"]="create";
+        command["value_b64"]="AP8=";
+        auto create=etcdV3Mutation(profile,command);
+        const auto compare=create.transaction.value("compare").toArray().first().toObject();
+        const auto put=create.transaction.value("success").toArray().first().toObject().value("request_put").toObject();
+        QCOMPARE(compare.value("target").toString(),"VERSION");
+        QCOMPARE(compare.value("version").toString(),"0");
+        QCOMPARE(put.value("key").toString(),QString::fromLatin1(key.toBase64()));
+        QCOMPARE(put.value("value").toString(),"AP8=");
+        command["operation"]="update";
+        command["expected_revision"]="9007199254740993";
+        const auto update=etcdV3Mutation(profile,command);
+        QCOMPARE(update.transaction.value("compare").toArray().first().toObject().value("mod_revision").toString(),"9007199254740993");
+        QVERIFY(update.transaction.value("success").toArray().first().toObject().value("request_put").toObject().value("ignore_lease").toBool());
+        const QJsonObject header{{"header",QJsonObject{{"revision","9007199254740994"}}}};
+        const auto conflict=decodeEtcdV3Mutation(update,header,{});
+        QVERIFY(conflict.error.contains("键已变化"));
+        auto updated=header;
+        updated["succeeded"]=true;
+        updated["responses"]=QJsonArray{QJsonObject{{"response_put",QJsonObject{}}}};
+        QCOMPARE(decodeEtcdV3Mutation(update,updated,{}).rows.first().value(1).toLongLong(),9007199254740994LL);
+        command.remove("value_b64");
+        command["operation"]="delete";
+        QVERIFY_EXCEPTION_THROWN(etcdV3Mutation(profile,command),std::runtime_error);
+        command["confirm"]="0x0061ff";
+        const auto remove=etcdV3Mutation(profile,command);
+        const auto deleteRange=remove.transaction.value("success").toArray().first().toObject().value("request_delete_range").toObject();
+        QCOMPARE(deleteRange.keys(),QStringList{"key"});
+        updated["responses"]=QJsonArray{QJsonObject{{"response_delete_range",QJsonObject{{"deleted","1"}}}}};
+        QCOMPARE(decodeEtcdV3Mutation(remove,updated,{}).affectedRows,1);
+        profile.readOnly=true;
+        QVERIFY_EXCEPTION_THROWN(etcdV3Mutation(profile,command),std::runtime_error);
+    }
+
+    void etcdSearchStreamsPagesAtOneRevisionAndKeepsBinaryKeys() {
+        ConnectionProfile profile;
+        profile.driver=DatabaseKind::Etcd;
+        profile.database="/config/";
+        DatabaseSearchRequest request;
+        request.text="hello";
+        request.scope=DatabaseSearchScope::Data;
+        request.objectKinds={"etcdKey"};
+        ViewCatalog db;
+        int streamed=0;
+        const QByteArray binary=QByteArray("/config/") + char(255);
+        QString firstPrefix, secondRevision, secondAfter;
+        db.answer=[&](const QString& sql) {
+            const auto json=QJsonDocument::fromJson(sql.toUtf8()).object();
+            if (!json.contains("after_b64")) {
+                firstPrefix=json.value("prefix").toString();
+                auto result=rows({{"/config/a","hello",8,2,0,15}},{"键","值","修改 Revision","创建 Revision","租约","读取 Revision"});
+                result.truncated=true;
+                return result;
+            }
+            secondRevision=json.value("revision").toString();
+            secondAfter=json.value("after_b64").toString();
+            if (streamed!=1) throw std::runtime_error("first search hit was not streamed");
+            return rows({{binary,"hello!",9,5,0,15}},{"键","值","修改 Revision","创建 Revision","租约","读取 Revision"});
+        };
+        const auto result=search_detail::etcdObjects(db,profile,request,cancellation(),[&](const auto&) { ++streamed; });
+        QCOMPARE(firstPrefix,profile.database);
+        QCOMPARE(secondRevision,"15");
+        QCOMPARE(secondAfter,QString::fromLatin1(QByteArray("/config/a").toBase64()));
+        QCOMPARE(streamed,2);
+        QCOMPARE(result.hits.size(),2);
+        QCOMPARE(result.hits.last().node.key,QString::fromLatin1(binary.toBase64()));
+        QCOMPARE(result.hits.last().node.name,etcdKeyLabel(binary));
+        QVERIFY(result.hits.last().previewSql.contains("key_b64"));
+        const auto cache=rows({{QString("/config/a"),QString("hello"),9007199254740993LL}},
+                              {"键","值","修改 Revision"});
+        QCOMPARE(filterCachedResult(cache,profile.driver,"WHERE \"修改 Revision\" = 9007199254740993",cancellation()),
+                 QVector<int>{0});
+    }
+
     void chromaUsesTenantDatabaseAndCollectionIdentity() {
         ConnectionProfile profile;
         profile.driver=DatabaseKind::ChromaDb;

@@ -4,7 +4,7 @@
 #include <QRegularExpression>
 
 namespace navidog::accounts {
-QueryResult vectorAccountResult(Database& db, const QJsonObject& command, const Cancellation& cancel,
+QueryResult jsonAccountResult(Database& db, const QJsonObject& command, const Cancellation& cancel,
                                 const QVector<QVariant>& parameters) {
     const auto result = db.executeBound(vectorServiceCommandText(command), parameters, {5001,4*1024*1024,16384}, cancel);
     if (result.executionUnknown) fail("服务器未能确认账号操作结果，请重新读取服务器状态。");
