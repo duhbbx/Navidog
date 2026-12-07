@@ -17,7 +17,7 @@ final class IrisSources {
         if(!connectionType.isInstance(connection))throw new SQLException("IRIS 源码操作需要官方 IRIS JDBC 连接");
         iris=irisType.getMethod("createIRIS",connectionType).invoke(null,connection);
     }
-    private static Object call(Method method,Object target,Object... args) throws Exception {
+    static Object call(Method method,Object target,Object... args) throws Exception {
         try{return method.invoke(target,args);}
         catch(InvocationTargetException failure){
             Throwable cause=failure.getCause();if(cause instanceof Exception ex)throw ex;throw failure;

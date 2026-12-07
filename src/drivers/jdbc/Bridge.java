@@ -53,6 +53,12 @@ public final class Bridge {
                 if (!path.equals(key.jar()) && Files.isRegularFile(path)) urls.add(path.toUri().toURL());
             }
         }
+        if (key.name().equals("com.intersys.jdbc.CacheDriver")) {
+            // Newer Caché installations ship the object binding beside the SQL driver.
+            Path companion = key.jar().getParent().resolve("cache-db-2.0.0.jar");
+            if (!companion.equals(key.jar()) && Files.isRegularFile(companion))
+                urls.add(companion.toUri().toURL());
+        }
         URLClassLoader loader = new URLClassLoader(urls.toArray(URL[]::new), Bridge.class.getClassLoader());
         try {
             if ("org.h2.Driver".equals(key.name())) System.setProperty("h2.bindAddress", "127.0.0.1");
@@ -581,7 +587,11 @@ public final class Bridge {
     private static void irisSource(Request request,Connection connection,DataInputStream input,Bytes response) throws Exception {
         int action=input.readUnsignedByte();String className=readText(input),member=readText(input),expected=readText(input),body=readText(input);
         request.checkCancelled();
-        var result=IrisSources.execute(connection,action,className,member,expected,body);
+        String product=(action==10 || action==11)?connection.getMetaData().getDatabaseProductName():"";
+        var result=("Caché".equalsIgnoreCase(product) || "InterSystems Caché".equalsIgnoreCase(product) ||
+                    "Cache".equalsIgnoreCase(product)) ?
+            CacheMaintenance.execute(connection,action,className,member) :
+            IrisSources.execute(connection,action,className,member,expected,body);
         String[] columns={"BODY","LANGUAGE","READ_ONLY","APPLIED","RESTORED","ERROR","WARNING"};
         String[] values={result.body(),result.language(),result.readOnly()?"1":"0",result.applied()?"1":"0",result.restored()?"1":"0",result.error(),result.warning()};
         response.data.writeInt(1);response.data.writeInt(columns.length);

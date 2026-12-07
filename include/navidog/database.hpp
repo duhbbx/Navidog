@@ -21,7 +21,7 @@ enum class JdbcMetadata : quint8 {
     GenericPrimaryKeys = 23, GenericIndexes = 24, GenericForeignKeys = 25,
     GenericFunctions = 26, GenericProcedures = 27, GenericFunctionColumns = 28, GenericProcedureColumns = 29
 };
-enum class IrisSourceAction : quint8 { ReadMethod, SaveMethod, CompileMethod, ReadTrigger, SaveTrigger, CompileTrigger, ReadQuery, SaveQuery, CompileQuery, ExportDdl, ValidateIndexes };
+enum class IrisSourceAction : quint8 { ReadMethod, SaveMethod, CompileMethod, ReadTrigger, SaveTrigger, CompileTrigger, ReadQuery, SaveQuery, CompileQuery, ExportDdl, ValidateIndexes, TuneCacheTable };
 struct IrisSourceRequest {
     IrisSourceAction action=IrisSourceAction::ReadMethod;
     QString className,memberName,expectedBody,body;

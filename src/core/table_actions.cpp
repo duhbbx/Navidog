@@ -863,8 +863,7 @@ bool supportsTableAction(K k,A a) {
     if (isGenericJdbc(k))
         return a==A::CountRows || a==A::DeleteRows || a==A::ExportCsv || a==A::ImportCsv || a==A::Dictionary;
     if (isInterSystems(k))
-        return a!=A::Repair && a!=A::Optimize && a!=A::BuildBI &&
-            ((a!=A::Check && a!=A::Analyze) || k==K::Iris);
+        return a!=A::Repair && a!=A::Optimize && a!=A::BuildBI;
     if (isStreamingSql(k))
         return a==A::Rename || a==A::Drop || a==A::DeleteRows || a==A::CountRows || a==A::Check ||
             a==A::CopyStructure || a==A::CopyData || a==A::ImportCsv || a==A::ExportCsv || a==A::ExportSql ||
@@ -990,8 +989,16 @@ QString tableTaskSql(const ConnectionProfile& p,const TableTask& task) {
         if (task.action==A::Drop) return "DROP TABLE "+table+(task.cascade?" CASCADE":" RESTRICT")+" %DELDATA";
         if (task.action==A::DeleteRows) return "DELETE FROM "+table;
         if (task.action==A::Truncate) return "TRUNCATE TABLE "+table;
-        if (task.action==A::Analyze) return "TUNE TABLE "+table;
-        if (task.action==A::Check) return "-- 通过 IRIS 原生索引校验接口检查 "+table;
+        if (task.action==A::Analyze || task.action==A::Check) {
+            if (isSystemCatalogNode(k,task.node) ||
+                (k==K::Cache && (task.node.schema.contains('*') || task.node.object.contains('*'))))
+                fail("请选择明确的用户表。");
+            if (task.action==A::Analyze) {
+                if (p.readOnly) fail("只读连接不能分析表统计信息。");
+                return k==K::Iris ? "TUNE TABLE "+table : "-- 通过 Caché TuneTable 接口更新统计信息 "+table;
+            }
+            return "-- 通过 InterSystems 原生索引校验接口检查 "+table;
+        }
         if (task.action==A::TablePrivileges)
             return "SELECT GRANTOR,GRANTEE,PRIVILEGE_TYPE,IS_GRANTABLE FROM INFORMATION_SCHEMA.TABLE_PRIVILEGES "
                 "WHERE TABLE_SCHEMA="+literal(task.node.schema,k)+" AND TABLE_NAME="+literal(task.node.object,k)+
@@ -2604,7 +2611,8 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
             if (!result.error.isEmpty()) fail(result.error);
         };
         QString interSystemsWriteIdentity;
-        if (isInterSystems(p.driver) && tableActionWrites(a) && !(a==A::GenerateData && task.generation.preview)) {
+        if (isInterSystems(p.driver) && tableActionWrites(a) && !(a==A::GenerateData && task.generation.preview) &&
+            !(p.driver==K::Cache && a==A::Analyze)) {
             const auto live=readInterSystemsTable(*db,connection,task.node,cancel,false);
             const bool ddl=a==A::Drop || a==A::Rename;
             if (live.node.key.isEmpty() || (ddl && !live.node.tableProperties.value("interSystemsDdlAllowed").toBool()) ||
@@ -4309,18 +4317,24 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
             if(a==A::Truncate && (p.driver==K::SQLite || isInterSystems(p.driver) || usesPostgresCatalogDdl(p.driver)))begin();
             if(a==A::BuildBI){auto schema=readTableDefinition(*db,p,task.node,cancel,false);if(std::none_of(schema.columns.begin(),schema.columns.end(),[&](auto c){return c.name==task.dimension;}))fail("分组字段不存在");}
             if(tableActionWrites(a) && !transaction)irreversibleStarted=true;
-            if (p.driver==K::Iris && a==A::Check) {
+            if ((isInterSystems(p.driver) && a==A::Check) || (p.driver==K::Cache && a==A::Analyze)) {
                 const auto table=readInterSystemsTable(*db,connection,task.node,cancel,false);
                 const auto className=table.node.tableProperties.value("interSystemsClass").toString();
-                if (table.node.key.isEmpty() || className.isEmpty()) fail("请选择普通 IRIS 持久类表。");
-                const auto validation=db->irisSource({IrisSourceAction::ValidateIndexes,className,"indexes",{},{}},cancel);
+                if (table.node.key.isEmpty() || className.isEmpty()) fail("请选择普通 InterSystems 持久类表。");
+                if (p.driver==K::Cache && a==A::Analyze &&
+                    !table.node.tableProperties.value("interSystemsWritable").toBool())
+                    fail("请选择 Caché 的可写普通基表。");
+                const auto operation=a==A::Check ? IrisSourceAction::ValidateIndexes : IrisSourceAction::TuneCacheTable;
+                const auto argument=p.driver==K::Cache ? interSystemsRelationName(table.node,p.driver) : QString("indexes");
+                const auto validation=db->irisSource({operation,className,argument,{},{}},cancel);
                 if (validation.cancelled || cancel->load()) fail("操作已停止。");
                 if (!validation.error.isEmpty()) fail(validation.error);
                 const auto outcome=validation.rows.value(0);
-                if (outcome.value(3).toString()!="1")
-                    fail(outcome.value(5).toString().isEmpty()?QString("未收到索引校验结果。"):outcome.value(5).toString());
-                out.result.columns={"索引校验"};
-                out.result.rows={{"通过"}};
+                if (validation.rows.size()!=1 || outcome.value(3).toString()!="1")
+                    fail(outcome.value(5).toString().isEmpty()?QString("未收到表维护结果。"):outcome.value(5).toString());
+                out.result.columns={a==A::Check?"索引校验":"统计分析"};
+                const auto details=outcome.value(0).toString().trimmed();
+                out.result.rows={{a==A::Check?QString("通过"):details.isEmpty()?QString("已更新"):details}};
             } else if (p.driver == K::TdSql && (a == A::Analyze || a == A::Check || a == A::Optimize)) {
                 const auto source = readTableDefinition(*db,p,task.node,cancel,false);
                 if (source.tdSqlLayout.isEmpty()) fail("无法确认需维护的 TDSQL 用户表。");
