@@ -2918,7 +2918,7 @@ private slots:
     void h2MaterializedCatalogHidesBackingTablesAndUsesNativeScript() {
         ConnectionProfile p; p.driver=DatabaseKind::H2;
         ViewCatalog db;
-        db.version="2.3.232 (2024-08-11)";
+        db.version="2.5.252 (2026-09-23)";
         db.answer=[](const QString& sql) {
             if (sql.startsWith("SELECT TABLE_NAME,TABLE_TYPE,TABLE_CLASS"))
                 return rows({{"readings","BASE TABLE","org.h2.mvstore.db.MVTable","raw"},
@@ -2957,6 +2957,11 @@ private slots:
         const auto ordinary=viewNode("owned","normal");
         QCOMPARE(catalogObjectChangeSql(p,ordinary,CatalogObjectChange::Compile),QString(R"(ALTER VIEW "owned"."normal" RECOMPILE)"));
         QCOMPARE(catalogObjectChangeSql(p,ordinary,CatalogObjectChange::DropCascade),QString(R"(DROP VIEW "owned"."normal" CASCADE)"));
+        db.version="2.3.232 (2024-08-11)";
+        const auto legacyDefinition=readSourceDefinition(db,p,view,cancellation());
+        QCOMPARE(legacyDefinition.sql,d.sql);
+        QVERIFY(!legacyDefinition.creationContext.value("h2MaterializedRevisionAvailable").toBool());
+        QVERIFY_EXCEPTION_THROWN(materializedViewRevisionDraft(p,legacyDefinition,"ROLLOUT"),std::runtime_error);
         db.version="2.1.214";
         QVERIFY_EXCEPTION_THROWN(readSourceDefinition(db,p,view,cancellation()),std::runtime_error);
         p.driver=DatabaseKind::H2Legacy;

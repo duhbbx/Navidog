@@ -215,8 +215,12 @@ void SourcePane::setBusy(bool busy){serviceBusy_=busy;
     query->setEnabled(ready && baseline.exists);
     run->setToolTip(navidog::isSourceRelation(node.kind)?"查看服务器上已保存的视图数据":overloadChoice?"此对象包含多个重载，请按完整定义选择参数后编写调用 SQL":"生成当前对象的调用 SQL");
     if (splitButton_) splitButton_->setEnabled(!busy && baseline.exists);
-    if (materializedViewRevision_)
-        materializedViewRevision_->setEnabled(ready && baseline.exists && !profile.readOnly && !profile.http.enabled);
+    if (materializedViewRevision_) {
+        const auto available=!baseline.creationContext.contains("h2MaterializedRevisionAvailable") ||
+            baseline.creationContext.value("h2MaterializedRevisionAvailable").toBool();
+        materializedViewRevision_->setEnabled(available && ready && baseline.exists && !profile.readOnly && !profile.http.enabled);
+        materializedViewRevision_->setToolTip(available ? QString{} : baseline.creationContext.value("readOnlyReason").toString());
+    }
     if (deploymentDefinition_)
         deploymentDefinition_->setEnabled(ready && baseline.exists && baseline.node.key.toUInt()!=0);
     copy->setEnabled(!editor->toPlainText().isEmpty());

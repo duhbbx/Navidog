@@ -535,6 +535,9 @@ SourceDefinition materializedViewRevisionDraft(const ConnectionProfile& profile,
         (profile.driver==K::PrestoSql && prior.database.isEmpty()) ||
         isSystemCatalogNode(profile.driver,prior) || profile.readOnly || profile.http.enabled)
         fail("请选择可写连接中的已保存物化视图。");
+    if (profile.driver==K::H2 && original.creationContext.contains("h2MaterializedRevisionAvailable") &&
+        !original.creationContext.value("h2MaterializedRevisionAvailable").toBool())
+        fail("另存物化视图要求 H2 2.5.252 或更新版本。");
     if (newName.trimmed()!=newName || newName.isEmpty() || newName.toUtf8().size()>(gbase?64:128) ||
         newName.compare(prior.object,Qt::CaseInsensitive)==0 ||
         std::any_of(newName.cbegin(),newName.cend(),[](QChar character) { return character.unicode()<32; }) ||
@@ -1946,6 +1949,8 @@ SourceDesignResult applySourceChanges(const ConnectionProfile& original,const So
         }
         if (p.driver==K::H2 && node.kind=="materializedView") {
             if (!h2MaterializedViews(db->serverVersion())) fail("当前 H2 版本不支持物化视图。");
+            if (!remove && !h2WritableMaterializedViews(db->serverVersion()))
+                fail("创建物化视图要求 H2 2.5.252 或更新版本。旧版本创建后可能无法重新打开数据库。");
             if (before.exists && readH2MaterializedSource(*db,p,before.node,cancel).sql!=before.sql)
                 fail("H2 物化视图定义已变化，请刷新。");
         }

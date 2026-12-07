@@ -22,6 +22,10 @@ QString name(const ConnectionProfile& p,const CatalogNode& node) {
 bool h2MaterializedViews(const QString& version) {
     return QVersionNumber::fromString(version)>=QVersionNumber(2,3,230);
 }
+bool h2WritableMaterializedViews(const QString& version) {
+    // Older H2 releases cannot reopen a file database after creating a materialized view (H2 #4380).
+    return QVersionNumber::fromString(version)>=QVersionNumber(2,5,252);
+}
 bool h2WritableBaseTable(Database& db,const CatalogNode& node,const Cancellation& cancel) {
     if (node.schema.isEmpty() || node.object.isEmpty() || node.schema.compare("INFORMATION_SCHEMA",Qt::CaseInsensitive)==0)
         return false;
@@ -74,7 +78,7 @@ QString h2ScriptSql(const ConnectionProfile& p,const CatalogNode& node,bool with
 }
 
 QStringList readH2Script(Database& db,const ConnectionProfile& p,const CatalogNode& node,const Cancellation& cancel,bool withData) {
-    const auto result=db.execute(h2ScriptSql(p,node,withData),{10000,32*1024*1024,4*1024*1024},cancel);
+    const auto result=db.execute(h2ScriptSql(p,node,withData),{10000,32*1024*1024,1024*1024},cancel);
     if (result.cancelled || cancel->load()) fail("H2 导出已停止。");
     if (!result.error.isEmpty()) fail(result.error);
     if (result.truncated || result.cellTruncated) fail("H2 定义或数据达到完整导出上限。");
@@ -122,7 +126,10 @@ SourceDefinition readH2MaterializedSource(Database& db,const ConnectionProfile& 
     }
     if (!out.exists) fail("未能读取 H2 物化视图的完整定义。");
     out.creationContext["readOnlyDefinition"]=true;
-    out.creationContext["readOnlyReason"]="使用另存新版编辑查询。H2 原位替换会与已有存储表冲突。";
+    out.creationContext["h2MaterializedRevisionAvailable"]=h2WritableMaterializedViews(db.serverVersion());
+    out.creationContext["readOnlyReason"]=out.creationContext.value("h2MaterializedRevisionAvailable").toBool()
+        ? "使用另存新版编辑查询。H2 原位替换会与已有存储表冲突。"
+        : "此 H2 版本创建物化视图后可能无法重新打开数据库。另存新版要求 H2 2.5.252 或更新版本。";
     return out;
 }
 
