@@ -453,7 +453,9 @@ ImportResult reverse(Database& db,const ConnectionProfile& profile,const ImportO
     }
     if (kind==K::Dremio || hasAnalyticalJdbcWorkbench(kind) || isSpanner(kind) || kind==K::SapHana || isStreamingSql(kind) || isInterSystems(kind)) {
         project.schema=options.schema.isEmpty() && isStreamingSql(kind) ? QString("public") : options.schema;
-        if (isInterSystems(kind) && project.schema.isEmpty()) {
+        if (kind==K::Cache && project.schema.isEmpty())
+            design::fail("请从 Caché SQL Schema 打开关系模型。");
+        if (kind==K::Iris && project.schema.isEmpty()) {
             const auto current=db.jdbcMetadata(JdbcMetadata::CurrentSchema,{},{},{1,4096,512},cancel);
             if (current.cancelled || cancel->load()) design::fail("逆向读取已停止。");
             if (!current.error.isEmpty()) design::fail(current.error);

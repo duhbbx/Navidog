@@ -693,15 +693,16 @@ inline QVector<NodeAction> baseNodeActions(const QString& kind,bool opened=false
     if (isInterSystems(driver)) {
         if (kind=="database") {
             QVector<A> actions{opened?A::CloseDatabase:A::OpenDatabase,A::NamespaceProperties,
-                A::NewDatabase,A::DropNamespace,A::NewQuery,A::DatabaseConsole,A::RunDatabaseSqlFile,A::SearchDatabase};
-            if (driver==DatabaseKind::Iris) actions<<A::NewSchema<<A::DumpDatabaseSql;
+                A::NewDatabase,A::DropNamespace,A::NewQuery,A::DatabaseConsole,A::RunDatabaseSqlFile,A::SearchDatabase,
+                A::DumpDatabaseSql};
+            if (driver==DatabaseKind::Iris) actions<<A::NewSchema;
             return actions<<A::Refresh<<A::CopyName;
         }
         if (kind=="schema") {
             QVector<A> actions{opened?A::CloseDatabase:A::OpenDatabase,A::NamespaceProperties,A::NewQuery,
-                A::DatabaseConsole,A::RunDatabaseSqlFile,A::NewTable,A::SearchDatabase};
+                A::DatabaseConsole,A::RunDatabaseSqlFile,A::NewTable,A::NewSourceList,A::SearchDatabase,A::DumpDatabaseSql};
             if (driver==DatabaseKind::Iris)
-                actions<<A::NewSchema<<A::DropNamespace<<A::DropCascade<<A::DumpDatabaseSql;
+                actions<<A::NewSchema<<A::DropNamespace<<A::DropCascade;
             return actions<<A::Refresh<<A::CopyName;
         }
         if (kind=="tables") return {A::NewTable,A::ClearAllTables,A::DropAllTables,A::Refresh,A::CopyName};

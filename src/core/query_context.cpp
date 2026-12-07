@@ -16,7 +16,12 @@ void applyQuerySchema(Database& db,const ConnectionProfile& profile,const QStrin
     if(schema.size()>512 || schema.contains(QChar(0)))throw std::runtime_error("Schema 名称无效");
     if(profile.http.enabled)throw std::runtime_error("HTTP 隧道不保留会话，不能切换默认 Schema；请使用 Schema 限定名称");
     QString sql;
-    if (isInterSystems(profile.driver)) {
+    if (profile.driver==DatabaseKind::Cache) {
+        // Caché only exposes instance and namespace default-schema settings.
+        // SQL generated for this driver qualifies its object names explicitly.
+        return;
+    }
+    if (profile.driver==DatabaseKind::Iris) {
         auto name=schema;
         name.replace("'","''");
         sql="SET OPTION DEFAULT_SCHEMA = '"+name+"'";

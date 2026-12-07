@@ -590,7 +590,7 @@ CatalogResult loadJdbcCatalog(Database& db, const ConnectionProfile& profile, co
         relation.kind="table";
         const auto table=readInterSystemsTable(db,profile,relation,cancel,true);
         if (parent.kind=="primaryKeys") {
-            add("primaryKey",table.primaryKeyName,"PRIMARY KEY",false);
+            if (!table.primaryKeyName.isEmpty()) add("primaryKey",table.primaryKeyName,"PRIMARY KEY",false);
         } else {
             const auto kind=parent.kind=="indexes"?TableObjectKind::Index:
                 parent.kind=="foreignKeys"?TableObjectKind::ForeignKey:TableObjectKind::Check;

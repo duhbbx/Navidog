@@ -1001,6 +1001,8 @@ std::optional<QueryDataSource> queryDataSource(Database& database, const Connect
             node.object=node.name=relation->names.last();
             if (relation->names.size()==2) node.schema=relation->names.front();
             else {
+                // Older Caché JDBC does not guarantee that getSchema reports the SQL default.
+                if (kind==K::Cache) return {};
                 const auto current=database.jdbcMetadata(JdbcMetadata::CurrentSchema,{},{},{1,8192,1024},cancel);
                 if (!current.error.isEmpty() || current.cancelled || current.rows.size()!=1) return {};
                 node.schema=current.rows.front().value(0).toString();

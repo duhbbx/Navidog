@@ -578,7 +578,7 @@ BulkTablePlan planBulkTables(const ConnectionProfile& p,const BulkTableInventory
             }
             out.dependencyProof<<QStringList{label(table),table.key};
             const auto prefix=action==A::Drop?"DROP TABLE ":action==A::Truncate?"TRUNCATE TABLE ":"DELETE FROM ";
-            add(prefix+qualified[i]+(action==A::Drop?" RESTRICT":""),{out.tables[i]});
+            add(prefix+qualified[i]+(action==A::Drop?" RESTRICT %DELDATA":""),{out.tables[i]});
         }
         out.notes<<(action==A::Drop?"按表确认删除，有依赖的表由服务器拒绝。":"在 JDBC 事务内清空所选表。");
         return out;

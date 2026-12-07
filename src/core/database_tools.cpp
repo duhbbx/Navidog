@@ -432,7 +432,7 @@ bool supportsDatabaseEdit(DatabaseKind kind) {
 }
 
 bool supportsDatabaseSqlDump(DatabaseKind kind, bool schema, bool withData) {
-    if (kind==K::Materialize || kind==K::Iris) return !withData;
+    if (kind==K::Materialize || isInterSystems(kind)) return !withData;
     if (kind==K::RisingWave) return schema && !withData;
     if (kind==K::HsqlDb || kind==K::Derby) return schema && !withData;
     if (kind==K::Tdengine || kind==K::IoTDb || kind==K::CnosDb || kind==K::Firebird) return !schema;

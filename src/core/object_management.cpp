@@ -343,7 +343,7 @@ void verifyRoutineIdentity(Database& db, const ConnectionProfile& original, cons
                            const Cancellation& cancel) {
     if(isPackageMember(node)){readPackageMember(db,original,node,cancel);return;}
     auto profile=original;if(routine(node.kind))profile.driver=routineSqlKind(profile.driver);
-    if(original.driver==K::Iris && routine(node.kind) && node.key.contains("||")) {
+    if(isInterSystems(original.driver) && routine(node.kind) && node.key.contains("||")) {
         const auto row=read(db,"SELECT CLASSNAME,METHOD_OR_QUERY_NAME FROM INFORMATION_SCHEMA.ROUTINES WHERE ROUTINE_SCHEMA="+
             literal(node.schema,profile.driver)+" AND ROUTINE_NAME="+literal(node.object,profile.driver),cancel,2);
         if(row.rows.size()!=1 || row.rows[0][0].toString()+"||"+row.rows[0][1].toString()!=node.key)fail("例程所属类或成员已变化，请刷新后重新选择");return;
@@ -637,7 +637,8 @@ void describeTable(Database& db, const ConnectionProfile& profile, const Catalog
     auto table = node;
     table.kind = "table";
     table.name = table.object;
-    if (profile.driver==K::Ignite3 && (node.kind=="index" || node.kind=="primaryKey"))
+    if ((profile.driver==K::Ignite3 && (node.kind=="index" || node.kind=="primaryKey")) ||
+        (isInterSystems(profile.driver) && tableChild(node.kind)))
         table.key.clear();
     if (node.kind == "table" && isMySqlFamily(profile.driver)) {
         try {

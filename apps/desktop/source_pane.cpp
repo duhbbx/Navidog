@@ -66,7 +66,7 @@ SourcePane::SourcePane(const navidog::ConnectionProfile& p,const navidog::Catalo
     tabs->addTab(editorArea_, "定义");
     connect(outlineToggle, &QToolButton::toggled, tabs, [tabs, area = editorArea_](bool open) {
         if (open) tabs->setCurrentWidget(area);
-    });auto* parameterPage=new QWidget(tabs);auto* parameterLayout=new QVBoxLayout(parameterPage);parameterLayout->setContentsMargins(0,0,0,0);auto* table=new QTableView;parameters=new QStandardItemModel(table);parameters->setHorizontalHeaderLabels({"参数","类型 / 模式"});table->setModel(parameters);table->setSelectionBehavior(QAbstractItemView::SelectItems);table->setEditTriggers(QAbstractItemView::NoEditTriggers);table->setAlternatingRowColors(true);table->horizontalHeader()->setStretchLastSection(true);table->horizontalHeader()->setDefaultSectionSize(220);parameterLayout->addWidget(table);auto* help=new QLabel(p.driver==navidog::DatabaseKind::Iris && existing ? "参数和成员属性由所属类维护；此页显示当前签名，定义页编辑成员源码体。" : "在完整定义中修改参数，保存后重新读取。例程内部变量可在定义中查看和编辑。");help->setContentsMargins(12,8,12,8);parameterLayout->addWidget(help);if(navidog::isRoutineObject(n.kind))tabs->addTab(parameterPage,"参数");else parameterPage->hide();
+    });auto* parameterPage=new QWidget(tabs);auto* parameterLayout=new QVBoxLayout(parameterPage);parameterLayout->setContentsMargins(0,0,0,0);auto* table=new QTableView;parameters=new QStandardItemModel(table);parameters->setHorizontalHeaderLabels({"参数","类型 / 模式"});table->setModel(parameters);table->setSelectionBehavior(QAbstractItemView::SelectItems);table->setEditTriggers(QAbstractItemView::NoEditTriggers);table->setAlternatingRowColors(true);table->horizontalHeader()->setStretchLastSection(true);table->horizontalHeader()->setDefaultSectionSize(220);parameterLayout->addWidget(table);auto* help=new QLabel(navidog::isInterSystems(p.driver) && existing ? "参数和成员属性由所属类维护；此页显示当前签名，定义页编辑成员源码体。" : "在完整定义中修改参数，保存后重新读取。例程内部变量可在定义中查看和编辑。");help->setContentsMargins(12,8,12,8);parameterLayout->addWidget(help);if(navidog::isRoutineObject(n.kind))tabs->addTab(parameterPage,"参数");else parameterPage->hide();
     if(!navidog::isPackageMember(n) && navidog::isRoutineObject(n.kind) && (navidog::debugCapabilities(p.driver,p.serverVersion).backend!=navidog::DebugBackend::None || navidog::supportsAssistedRoutineDebug(p.driver))){debugger=new DebugPane(editor,this);tabs->addTab(debugger,navidog::debugCapabilities(p.driver,p.serverVersion).backend==navidog::DebugBackend::None?"辅助调试":"调试");editor->setDebugAssistanceEnabled(true);
     connect(debugger,&DebugPane::activated,this,[this]{sections_->setCurrentWidget(debugger);});
     connect(debugger,&DebugPane::changed,this,&SourcePane::draftChanged);
@@ -102,7 +102,7 @@ SourcePane::SourcePane(const navidog::ConnectionProfile& p,const navidog::Catalo
 bool SourcePane::dirty()const{return !baseline.exists?!editor->toPlainText().trimmed().isEmpty():editor->toPlainText()!=(node.kind=="sequence"?navidog::sequenceEditSql(baseline):baseline.sql);}
 bool SourcePane::sqlToolsAvailable()const{
     return !(navidog::isPackageObject(node.kind) && baseline.creationContext.value("wrapped").toBool()) &&
-        !(profile.driver==navidog::DatabaseKind::Iris && baseline.creationContext.value("sourceFormat").toString()!="iris-query");
+        !(navidog::isInterSystems(profile.driver) && baseline.creationContext.value("sourceFormat").toString()!="iris-query");
 }
 navidog::CatalogNode SourcePane::desiredNode()const{
     if(baseline.exists)return baseline.node;
@@ -150,7 +150,7 @@ void SourcePane::setBusy(bool busy){serviceBusy_=busy;
     copy->setEnabled(!editor->toPlainText().isEmpty());
     editor->setReadOnly(readOnly || !editableSequence || !navidog::supportsSourceDesign(profile.driver,node.kind) ||
         activeDebug || busy || (baseline.exists && !loaded));name->setEnabled(!busy);
-    const bool objectScript=profile.driver==navidog::DatabaseKind::Iris && baseline.creationContext.value("sourceFormat").toString()!="iris-query";
+    const bool objectScript=navidog::isInterSystems(profile.driver) && baseline.creationContext.value("sourceFormat").toString()!="iris-query";
     for(const auto& control:{QString("formatSource"),QString("convertSource"),QString("toggleSqlOutline")})
         if(auto* button=findChild<QToolButton*>(control))button->setVisible(sqlToolsAvailable());
     editor->setSqlToolsEnabled(sqlToolsAvailable(),sqlToolsAvailable());

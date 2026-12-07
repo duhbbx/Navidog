@@ -723,7 +723,8 @@ bool tableActionRunsInBackground(A action) {
 }
 bool supportsTableAction(K k,A a) {
     if (isInterSystems(k))
-        return a!=A::Repair && a!=A::Optimize && a!=A::BuildBI && (a!=A::Check || k==K::Iris);
+        return a!=A::Repair && a!=A::Optimize && a!=A::BuildBI &&
+            ((a!=A::Check && a!=A::Analyze) || k==K::Iris);
     if (isStreamingSql(k))
         return a==A::Rename || a==A::Drop || a==A::DeleteRows || a==A::CountRows || a==A::Check ||
             a==A::CopyStructure || a==A::CopyData || a==A::ImportCsv || a==A::ExportCsv || a==A::ExportSql ||
@@ -842,7 +843,7 @@ QString tableTaskSql(const ConnectionProfile& p,const TableTask& task) {
                 task.targetName.compare(task.node.object,Qt::CaseInsensitive)==0) fail("请输入新的有效表名。");
             return "ALTER TABLE "+table+" RENAME "+quoteIdentifier(task.targetName,k);
         }
-        if (task.action==A::Drop) return "DROP TABLE "+table+(task.cascade?" CASCADE":" RESTRICT");
+        if (task.action==A::Drop) return "DROP TABLE "+table+(task.cascade?" CASCADE":" RESTRICT")+" %DELDATA";
         if (task.action==A::DeleteRows) return "DELETE FROM "+table;
         if (task.action==A::Truncate) return "TRUNCATE TABLE "+table;
         if (task.action==A::Analyze) return "TUNE TABLE "+table;
@@ -3074,6 +3075,10 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
             if (destination.object.compare(source.node.object,Qt::CaseInsensitive)==0)
                 fail("请为副本输入新表名。");
             auto copy=source;
+            // CREATE TABLE builds the internal data index for the new class.
+            copy.objects.erase(std::remove_if(copy.objects.begin(),copy.objects.end(),[](const auto& object) {
+                return object.kind==TableObjectKind::Index && object.name=="%%DDLBEIndex";
+            }),copy.objects.end());
             for (auto& object:copy.objects)
                 if (object.kind==TableObjectKind::ForeignKey && object.referenceTable==source.node.object &&
                     (object.referenceSchema.isEmpty() || object.referenceSchema==source.node.schema))

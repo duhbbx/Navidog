@@ -239,7 +239,7 @@ QVector<CatalogNode> readDb2RoutineParameters(Database& db, const CatalogNode& n
 CatalogResult loadRoutineCatalog(Database& db,const ConnectionProfile& p,const CatalogNode& folder,const Cancellation& c) {
     if(p.driver==K::Databend)return loadDatabendRoutines(db,p,folder,c);
     if(usesStandardRoutines(p.driver))return loadStandardRoutines(db,p,folder,c);
-    if(p.driver==K::Iris)return loadIrisSources(db,p,folder,c);
+    if(isInterSystems(p.driver))return loadIrisSources(db,p,folder,c);
     if(p.driver==K::Exasol)return loadExasolRoutines(db,folder,c);
     if(p.driver==K::Teradata)return loadTeradataSources(db,folder,c);
     if(p.driver==K::Vertica)return loadVerticaRoutines(db,p,folder,c);
@@ -286,7 +286,7 @@ CatalogResult loadRoutineCatalog(Database& db,const ConnectionProfile& p,const C
 QString routineTemplate(const ConnectionProfile& p,const CatalogNode& n) {
     if(p.driver==K::Databend)return databendRoutineTemplate(n);
     if(usesStandardRoutines(p.driver))return standardRoutineTemplate(p,n);
-    if(p.driver==K::Iris)return irisSourceTemplate(p,n);
+    if(isInterSystems(p.driver))return irisSourceTemplate(p,n);
     if(p.driver==K::Exasol)return exasolFunctionTemplate(n);
     if(p.driver==K::Teradata)return teradataSourceTemplate(n);
     if(p.driver==K::Vertica)return verticaRoutineTemplate(n);
@@ -307,7 +307,7 @@ QString routineTemplate(const ConnectionProfile& p,const CatalogNode& n) {
 QString routineDropSql(const ConnectionProfile& p,const CatalogNode& n) {
     if(p.driver==K::Databend)return databendRoutineDropSql(n);
     if(usesStandardRoutines(p.driver))return standardRoutineDropSql(p,n);
-    if(p.driver==K::Iris)return irisSourceDropSql(p,n);
+    if(isInterSystems(p.driver))return irisSourceDropSql(p,n);
     if(p.driver==K::Exasol)return exasolFunctionDrop(n);
     if(p.driver==K::Teradata)return teradataSourceDropSql(n);
     if(p.driver==K::Vertica)return verticaRoutineDropSql(n);
@@ -337,7 +337,7 @@ QString rewriteRoutineTarget(const QString& input,const ConnectionProfile& p,con
 SourceDefinition readRoutineDefinition(Database& db,const ConnectionProfile& p,const CatalogNode& n,const Cancellation& c) {
     if(p.driver==K::Databend)return readDatabendRoutine(db,p,n,c);
     if(usesStandardRoutines(p.driver))return readStandardRoutine(db,p,n,c);
-    if(p.driver==K::Iris)return readIrisSource(db,p,n,c);
+    if(isInterSystems(p.driver))return readIrisSource(db,p,n,c);
     if(p.driver==K::Exasol)return readExasolFunction(db,n,c);
     if(p.driver==K::Teradata)return readTeradataSource(db,n,c);
     if(p.driver==K::Vertica)return readVerticaRoutine(db,p,n,c);
@@ -434,7 +434,7 @@ SourceDesignResult applyRoutineChanges(const ConnectionProfile& p,const SourceDe
                                       const QString& input,bool remove,const Cancellation& c) {
     if(p.driver==K::Databend)return applyDatabendRoutine(p,before,requested,input,remove,c);
     if(usesStandardRoutines(p.driver))return applyStandardRoutine(p,before,requested,input,remove,c);
-    if(p.driver==K::Iris)return applyIrisSource(p,before,requested,input,remove,c);
+    if(isInterSystems(p.driver))return applyIrisSource(p,before,requested,input,remove,c);
     if(p.driver==K::Exasol)return applyExasolFunction(p,before,requested,input,remove,c);
     if(p.driver==K::Teradata)return applyTeradataSource(p,before,requested,input,remove,c);
     if(p.driver==K::Vertica)return applyVerticaRoutine(p,before,requested,input,remove,c);

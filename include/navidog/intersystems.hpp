@@ -21,6 +21,7 @@ TableDefinition readInterSystemsTable(Database&, const ConnectionProfile&, const
 QStringList interSystemsTableChanges(const ConnectionProfile&, const TableDefinition&, const TableDefinition&);
 QString interSystemsTableGrantSql(const ConnectionProfile&, const TableTask&);
 QString interSystemsNativeDdl(Database&, const QString& schema, const QString& relation, const Cancellation&);
+QString interSystemsCatalogDdl(Database&, const ConnectionProfile&, const CatalogNode&, const Cancellation&);
 QString exportInterSystemsStructure(const ConnectionProfile&, const CatalogNode&, const QString& path, const TaskContext&);
 QString interSystemsTableDdl(const ConnectionProfile&, const TableDefinition&, const CatalogNode& destination);
 SourceDefinition readInterSystemsView(Database&, const ConnectionProfile&, const CatalogNode&, const Cancellation&);

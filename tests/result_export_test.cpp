@@ -3515,6 +3515,7 @@ private slots:
             bool sharded=false;
             bool view=false;
             QString version="5";
+            bool userPrimary=false;
             QStringList tables() override { return {}; }
             QString serverVersion() override { return "IRIS 2026.1"; }
             QueryResult execute(const QString&,QueryLimits,const Cancellation&) override {
@@ -3528,8 +3529,12 @@ private slots:
                                       view?"NO":"YES","Stock","owner",sharded?"YES":"NO"}});
                 if (sql.contains("FROM %Dictionary.CompiledClass") && args==QVector<QVariant>{"Inventory.Part"})
                     return mockRows({{"Inventory.Part","1",version,true,false,view?"view":"persistent","Stock"}});
+                if (sql.contains("FROM INFORMATION_SCHEMA.KEY_COLUMN_USAGE")) {
+                    if (userPrimary) return mockRows({{"pk_part","Amount",1}});
+                    return mockRows({{"RowID","ID",1}});
+                }
                 if (sql.contains("FROM %Dictionary.CompiledProperty"))
-                    return mockRows({{"Amount","Amount",false,false,false,false,"",QVariant{},false,false,2}});
+                    return mockRows({{"Amount","Amount",false,false,false,false,"",QVariant{},false,false}});
                 if (sql.contains("FROM INFORMATION_SCHEMA.VIEWS") && limits.maxCellBytes==1048576)
                     return mockRows({{"(vAmount) SELECT Amount FROM Inventory.Source WHERE Amount>0","LOCAL","YES"}});
                 throw std::runtime_error("Unexpected InterSystems catalog SQL");
@@ -3538,10 +3543,15 @@ private slots:
                                      const Cancellation&) override {
                 if (schema!="Inventory" || object!="Part")
                     throw std::runtime_error("Unexpected JDBC catalog scope");
-                if (kind==JdbcMetadata::PrimaryKeys) return {};
+                if (kind==JdbcMetadata::PrimaryKeys) {
+                    auto out=mockRows({{"Inventory","Part","ID",1,"RowID"}});
+                    out.columns={"TABLE_SCHEM","TABLE_NAME","COLUMN_NAME","KEY_SEQ","PK_NAME"};
+                    return out;
+                }
                 if (kind!=JdbcMetadata::Columns) throw std::runtime_error("Unexpected JDBC catalog request");
                 auto out=mockRows({
                     {"Inventory","Unrelated","other","INTEGER",4,0,1},
+                    {"Inventory","Part","ID","INTEGER",4,0,0},
                     {"Inventory","Part","Amount","INTEGER",4,0,1}});
                 out.columns={"TABLE_SCHEM","TABLE_NAME","COLUMN_NAME","TYPE_NAME","DATA_TYPE","COLUMN_SIZE","NULLABLE"};
                 return out;
@@ -3559,6 +3569,13 @@ private slots:
         QCOMPARE(table.node.key,QString("Inventory.Part|1|5"));
         QVERIFY(table.node.tableProperties.value("interSystemsWritable").toBool());
         QCOMPARE(table.columns.size(),1);
+        QVERIFY(table.primaryKeyName.isEmpty());
+        QVERIFY(primaryKeyColumns(table).isEmpty());
+        db.userPrimary=true;
+        const auto withPrimary=readInterSystemsTable(db,profile,node,cancel,false);
+        QCOMPARE(withPrimary.primaryKeyName,QString("pk_part"));
+        QCOMPARE(withPrimary.columns.front().primaryKey,1);
+        db.userPrimary=false;
         QCOMPARE(statementTemplate(profile,table,StatementTemplate::Select),
                  QString("SELECT TOP 100 * FROM \"Inventory\".\"Part\";\n"));
         QCOMPARE(interSystemsPageSql({"\"Amount\"" }," FROM \"Inventory\".\"Part\"",{"%ID ASC"},20,11,"ndg_row"),

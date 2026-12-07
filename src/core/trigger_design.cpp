@@ -439,7 +439,7 @@ bool usesOracleTriggers(K k) {
     return k==K::XuguDb || usesOracleSql(k) || k == K::Dameng || k==K::YashanDb || k==K::Oscar;
 }
 bool supportsCrossDatabaseTriggers(K k) {
-    return k==K::HsqlDb || k==K::Derby || k == K::SapHana || k == K::Iris || k == K::SQLite || k == K::SQLServer || k == K::Db2 || (k == K::H2 || k == K::H2Legacy) || k==K::Firebird ||
+    return k==K::HsqlDb || k==K::Derby || k == K::SapHana || isInterSystems(k) || k == K::SQLite || k == K::SQLServer || k == K::Db2 || (k == K::H2 || k == K::H2Legacy) || k==K::Firebird ||
            usesPostgresTriggers(k) || usesOracleTriggers(k);
 }
 bool supportsTriggerState(K k) {
@@ -455,6 +455,7 @@ QString triggerDesignHint(K k) {
     if(k==K::GreatSql)return "GreatSQL 新版可原位替换启用中的触发器，保留创建会话设置和执行顺序。已禁用的定义可查看，状态使用原生 ALTER TRIGGER 管理。";
     if(k==K::SapHana)return "SAP HANA SQLScript 触发器从 SYS.TRIGGERS 读取完整定义。保存使用 CREATE OR REPLACE，保留启用状态；失败时尝试恢复。启用和禁用只作用于当前表上的指定触发器。";
     if(k==K::YugabyteDb)return "YugabyteDB 默认自动提交 DDL。触发器编辑使用删除重建，失败时尝试恢复原定义和激活状态；新建失败会清理本次创建的辅助函数。删除触发器保留函数。";
+    if(k==K::Cache)return "Caché 使用 SQL 新建或删除触发器，定义页读取类成员源码。";
     if(k==K::Iris)return "IRIS 触发器属于表的类。新建使用 SQL 和 ObjectScript；已有触发器编辑原代码，保留触发时机、事件、顺序和类属性，保存时编译所属类。";
     if(k==K::CockroachDb)return "CockroachDB 触发器关联独立触发函数。此版本的触发器 DDL 使用自动提交；编辑会删除重建，失败时尝试恢复原定义。新建失败会清理本次创建的辅助函数；删除触发器保留函数。";
     if(k==K::Firebird)return "Firebird DML 触发器使用 PSQL 和 NEW / OLD。保存使用 CREATE OR ALTER 原位更新，保留权限、执行顺序及激活状态；启用和禁用使用 ACTIVE / INACTIVE。";
@@ -487,7 +488,7 @@ QString triggerDesignHint(K k) {
     return {};
 }
 QString triggerTemplate(const ConnectionProfile &p, const CatalogNode &n) {
-    if(p.driver==K::Iris)return irisSourceTemplate(p,n);
+    if(isInterSystems(p.driver))return irisSourceTemplate(p,n);
     const auto k = p.driver;
     const auto scope = schema(p, n);
     const auto table = qualified(scope, n.key.isEmpty() ? QString("table_name") : n.key, k);
@@ -533,7 +534,7 @@ QString triggerTemplate(const ConnectionProfile &p, const CatalogNode &n) {
            "};\n}\n$$;";
 }
 QString triggerDropSql(const ConnectionProfile &p, const CatalogNode &n) {
-    if(p.driver==K::Iris)return irisSourceDropSql(p,n);
+    if(isInterSystems(p.driver))return irisSourceDropSql(p,n);
     if (usesPostgresTriggers(p.driver)) {
         if (n.key.isEmpty())
             fail("请选择带有所属表的触发器");
@@ -583,7 +584,7 @@ QString triggerDefinitionSql(const ConnectionProfile &p, const CatalogNode &n) {
 }
 CatalogResult loadTriggerCatalog(Database &db, const ConnectionProfile &p,
                                  const CatalogNode &folder, const Cancellation &c) {
-    if(p.driver==K::Iris)return loadIrisSources(db,p,folder,c);
+    if(isInterSystems(p.driver))return loadIrisSources(db,p,folder,c);
     const auto k = p.driver;
     const auto scope = schema(p, folder);
     const auto table = folder.object;
@@ -711,7 +712,7 @@ CatalogResult loadTriggerCatalog(Database &db, const ConnectionProfile &p,
 }
 SourceDefinition readTriggerDefinition(Database &db, const ConnectionProfile &p,
                                        const CatalogNode &input, const Cancellation &c) {
-    if(p.driver==K::Iris)return readIrisSource(db,p,input,c);
+    if(isInterSystems(p.driver))return readIrisSource(db,p,input,c);
     SourceDefinition d;
     d.node = input;
     d.node.schema = schema(p, input);
@@ -1049,7 +1050,7 @@ QString rewriteTriggerTarget(const QString &sql, const ConnectionProfile &p, con
 SourceDesignResult applyTriggerChanges(const ConnectionProfile &p, const SourceDefinition &before,
                                        const CatalogNode &desired, const QString &text, bool remove,
                                        const Cancellation &c) {
-    if(p.driver==K::Iris)return applyIrisSource(p,before,desired,text,remove,c);
+    if(isInterSystems(p.driver))return applyIrisSource(p,before,desired,text,remove,c);
     SourceDesignResult out;
     out.definition = before;
     std::unique_ptr<Database> db;

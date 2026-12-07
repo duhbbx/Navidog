@@ -36,7 +36,7 @@ DatabaseKind routineSqlKind(DatabaseKind k) {
     }
 }
 bool hasSpecializedRoutineDesign(DatabaseKind k) {
-    return k==DatabaseKind::Databend || usesOlapRoutines(k) || usesStandardRoutines(k) || k==DatabaseKind::Iris || k==DatabaseKind::Redshift || k==DatabaseKind::Vertica || k==DatabaseKind::Teradata || k==DatabaseKind::Exasol || usesVendorRoutines(k) || usesExpressionRoutines(k) || k==DatabaseKind::H2 || k==DatabaseKind::H2Legacy || k==DatabaseKind::Db2 || k==DatabaseKind::Firebird;
+    return k==DatabaseKind::Databend || usesOlapRoutines(k) || usesStandardRoutines(k) || isInterSystems(k) || k==DatabaseKind::Redshift || k==DatabaseKind::Vertica || k==DatabaseKind::Teradata || k==DatabaseKind::Exasol || usesVendorRoutines(k) || usesExpressionRoutines(k) || k==DatabaseKind::H2 || k==DatabaseKind::H2Legacy || k==DatabaseKind::Db2 || k==DatabaseKind::Firebird;
 }
 bool supportsRoutineDesign(DatabaseKind driver, const QString& kind) {
     if (!isRoutineObject(kind)) return false;
@@ -63,6 +63,7 @@ QString routineDesignHint(DatabaseKind k) {
     if(k==DatabaseKind::SunDb)return "SUNDB PSM 源码来自当前 Schema。保存时通过 CREATE OR REPLACE 编译，调用时使用 JDBC 绑定输入和输出参数。";
     if(k==DatabaseKind::Oscar || k==DatabaseKind::Inceptor || k==DatabaseKind::ArgoDb)return "完整源码来自当前数据库的系统目录。保存通过 CREATE OR REPLACE 编译，提交前核对原定义。星环模板使用 Oracle 方言，也可粘贴 Db2 方言的完整定义；重载按完整参数类型签名定位。手工 JDBC 地址和驱动保持原连接配置。";
     if(k==DatabaseKind::YugabyteDb)return "YugabyteDB 默认自动提交 DDL。已有例程保留参数名称、类型和模式，可编辑默认值、例程体和其他选项；修改签名请新建重载。保存前核对原定义，不将 DDL 失败标记为事务回滚。";
+    if(k==DatabaseKind::Cache)return "Caché 使用 SQL 和 ObjectScript 新建例程。已有类成员源码可查看，SQL 调用可在查询页执行。";
     if(k==DatabaseKind::Iris)return "IRIS 新建例程使用 SQL 和 ObjectScript；已有方法编辑原方法体（请保留命令缩进），类查询编辑 SQL 查询体，保留所属类、参数、成员属性和执行授权。保存会编译所属类，失败时恢复原源码并重新编译；部署类只读。";
     if(k==DatabaseKind::Spanner)return "Spanner GoogleSQL 函数放在命名 Schema 中，服务器须支持 SQL UDF 或远程函数。完整定义通过当前连接的官方数据库 DDL 接口读取；保存使用 CREATE OR REPLACE，保留定义中的远程选项。用户存储过程、触发器和 PostgreSQL 方言函数不提供设计入口。";
     if(k==DatabaseKind::Trino)return "Trino 目录函数按 Catalog、Schema 和完整参数类型签名定位。所在连接器必须支持 UDF 存储；保存使用 CREATE OR REPLACE，修改参数类型请新建重载。";

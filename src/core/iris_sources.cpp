@@ -3,6 +3,7 @@
 #include "navidog/database_tools.hpp"
 #include <QRegularExpression>
 #include <QJsonArray>
+#include <algorithm>
 #include <stdexcept>
 
 namespace navidog {
@@ -16,7 +17,10 @@ QueryResult run(Database& db,const QString& sql,const Cancellation& c,int count=
     if(r.cancelled)fail("操作已停止");if(!r.error.isEmpty())fail(r.error);
     if(r.truncated || r.cellTruncated)fail("IRIS 定义或目录超过完整读取上限");return r;
 }
-QString predicate(const CatalogNode& n){return "ROUTINE_SCHEMA="+lit(n.schema)+" AND ROUTINE_NAME="+lit(n.object);}
+QString predicate(const CatalogNode& n) {
+    return "ROUTINE_SCHEMA="+lit(n.schema)+" AND ROUTINE_NAME="+lit(n.object)+
+        " AND ROUTINE_TYPE="+lit(n.kind.toUpper());
+}
 int bodyOpen(const QString& source) {
     const auto bytes=source.toUtf8();const auto lexed=sql::lex(bytes.toStdString(),sql::Dialect::SQLite);
     for(const auto& token:lexed.tokens)if(token.kind==sql::TokenKind::Symbol && bytes.mid(token.begin,token.end-token.begin)=="{")
@@ -67,7 +71,7 @@ CatalogResult loadIrisSources(Database& db,const ConnectionProfile&,const Catalo
     }
     return out;
 }
-SourceDefinition readIrisSource(Database& db,const ConnectionProfile&,const CatalogNode& n,const Cancellation& c) {
+SourceDefinition readIrisSource(Database& db,const ConnectionProfile& profile,const CatalogNode& n,const Cancellation& c) {
     SourceDefinition d;d.node=n;d.exists=true;QString className,memberName;bool trigger=n.kind=="trigger";
     if(trigger) {
         const auto rows=run(db,"SELECT TABLE_SCHEMA,TABLE_NAME,ACTION_TIMING,EVENT_MANIPULATION,ACTION_ORDER,ACTION_ORIENTATION FROM INFORMATION_SCHEMA.TRIGGERS WHERE TABLE_SCHEMA="+
@@ -89,6 +93,36 @@ SourceDefinition readIrisSource(Database& db,const ConnectionProfile&,const Cata
     d.creationContext["className"]=className;d.creationContext["memberName"]=memberName;
     d.node.tableProperties["className"]=className;d.node.tableProperties["memberName"]=memberName;d.node.tableProperties["routineIdentityLabel"]=className+"."+memberName;
     const bool query=d.creationContext["sourceFormat"].toString()=="iris-query";
+    if (profile.driver==DatabaseKind::Cache) {
+        const auto select=trigger?"SELECT Code,_Language FROM %Dictionary.TriggerDefinition":
+            query?"SELECT SqlQuery,'SQL' FROM %Dictionary.QueryDefinition":
+                "SELECT Implementation,_Language FROM %Dictionary.MethodDefinition";
+        const auto source=db.executeBound(QString(select)+" WHERE parent=? AND Name=?",
+            {className,memberName},{2,2*1024*1024,1048576},c);
+        if (source.cancelled || c->load()) fail("操作已停止。");
+        // Use the owning class version as well as the source when revalidating a drop.
+        // Older JDBC drivers can expose a character stream as an identifier.
+        const auto version=db.executeBound("SELECT TimeCreated,TimeChanged FROM %Dictionary.ClassDefinition WHERE Name=?",
+            {className},{2,65536,8192},c);
+        if (version.cancelled || c->load()) fail("操作已停止。");
+        if (version.error.isEmpty() && !version.truncated && !version.cellTruncated && version.rows.size()==1 &&
+            !version.rows.front().value(1).toString().isEmpty()) {
+            d.creationContext["classCreated"]=version.rows.front().value(0).toString();
+            d.creationContext["classChanged"]=version.rows.front().value(1).toString();
+        }
+        d.creationContext["readOnlyDefinition"]=true;
+        d.creationContext["readOnlyReason"]="Caché 已有成员请在所属类的源码工程中修改。";
+        if (source.error.isEmpty() && !source.truncated && !source.cellTruncated && source.rows.size()==1 &&
+            !source.rows.front().value(0).isNull()) {
+            d.sql=source.rows.front().value(0).toString();
+            d.creationContext["language"]=source.rows.front().value(1).toString();
+        }
+        if (d.sql.isEmpty()) {
+            d.creationContext["readOnlyReason"]="Caché 目录未返回完整成员源码。请检查类字典读取权限及 JDBC 版本。";
+        }
+        d.creationContext["sourceFormat"]=query?"iris-query":"iris-body";
+        return d;
+    }
     const auto values=native(db,request(d,query?IrisSourceAction::ReadQuery:trigger?IrisSourceAction::ReadTrigger:IrisSourceAction::ReadMethod),c);
     d.sql=values[0].toString();d.creationContext["language"]=values[1].toString();d.creationContext["readOnlyDefinition"]=values[2].toString()=="1";
     d.creationContext["sourceFormat"]=query?"iris-query":"iris-body";
@@ -165,6 +199,12 @@ SourceDesignResult applyIrisSource(const ConnectionProfile& p,const SourceDefini
         if(p.readOnly || p.http.enabled)fail("IRIS 修改需要可写的直连或 SSH 连接");
         if(n.schema.isEmpty() || isSystemCatalogNode(p.driver,n))fail("请选择用户 Schema 中的对象");
         if(remove && !before.exists)fail("对象尚未创建");
+        if (before.exists && !remove && p.driver==DatabaseKind::Cache)
+            fail("Caché 已有成员请在所属类的源码工程中修改。");
+        if (before.exists && (before.node.kind!=n.kind || before.node.database!=n.database ||
+            before.node.schema!=n.schema || before.node.object!=n.object ||
+            (!n.key.isEmpty() && before.node.key!=n.key)))
+            fail("对象与原定义不一致，请重新选择。");
         const auto create=!before.exists && !remove?irisSourceCreateSql(p,n,input):QString{};
         auto actual=n;
         if(!before.exists && n.kind=="trigger") {
@@ -179,8 +219,10 @@ SourceDesignResult applyIrisSource(const ConnectionProfile& p,const SourceDefini
         scoped.advanced.initialSql.clear();
         db=connectDatabase(scoped);
         if(before.exists) {
+            if (p.driver==DatabaseKind::Cache && before.creationContext.value("classChanged").toString().isEmpty())
+                fail("缺少 Caché 所属类版本，无法核对删除目标。");
             const auto fresh=readIrisSource(*db,p,before.node,c);
-            if(fresh.sql!=before.sql || fresh.creationContext!=before.creationContext)fail("IRIS 对象已被其他会话修改，请重新读取后核对");
+            if(fresh.node.key!=before.node.key || fresh.sql!=before.sql || fresh.creationContext!=before.creationContext)fail("IRIS 对象已被其他会话修改，请重新读取后核对");
             if(!remove) {
                 if(before.creationContext["readOnlyDefinition"].toBool())fail("此定义只读，请在所属类中维护");
                 const bool query=before.creationContext["sourceFormat"].toString()=="iris-query";
@@ -188,7 +230,19 @@ SourceDesignResult applyIrisSource(const ConnectionProfile& p,const SourceDefini
                 if(values[3].toString()!="1") {out.error=values[5].toString();out.warning=values[6].toString();out.restored=values[4].toString()=="1";out.partial=!out.warning.isEmpty();return out;}
             }
         }
-        if(remove || !before.exists){attempted=true;run(*db,remove?irisSourceDropSql(p,n):create,c);}
+        if (remove || !before.exists) {
+            auto ddl=remove?irisSourceDropSql(p,before.node):create;
+            if (remove && isRoutineObject(n.kind)) {
+                const auto className=before.creationContext.value("className").toString();
+                const auto parts=className.split('.');
+                if (parts.isEmpty() || std::any_of(parts.cbegin(),parts.cend(),[](const QString& part) {
+                    return !QRegularExpression(R"(\A[%_\p{L}][\p{L}\p{N}_]*\z)").match(part).hasMatch();
+                })) fail("未能确认有效的例程投影类。");
+                ddl+=" FROM "+className;
+            }
+            attempted=true;
+            run(*db,ddl,c);
+        }
         out.applied=true;out.deleted=remove;out.definition.node=actual;out.definition.exists=!remove;
         if(!remove)try{out.definition=readIrisSource(*db,p,actual,c);}catch(const std::exception& e){out.refreshError=QString::fromUtf8(e.what());out.definition.sql=before.exists?input:create;}
     } catch(const std::exception& e){out.error=QString::fromUtf8(e.what());out.cancelled=c->load();out.partial=attempted && (out.cancelled || (db && !db->healthy()));}

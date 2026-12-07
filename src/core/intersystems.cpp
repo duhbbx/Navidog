@@ -351,16 +351,94 @@ QString interSystemsNativeDdl(Database& db,const QString& schema,const QString& 
         fail("未能完整读取原生 SQL 结构。");
     return rows.front().value(0).toString();
 }
+QString interSystemsCatalogDdl(Database& db,const ConnectionProfile& profile,const CatalogNode& scope,
+                               const Cancellation& cancel) {
+    if (profile.driver!=K::Cache || (scope.kind!="database" && scope.kind!="schema") ||
+        isSystemCatalogNode(profile.driver,scope) || (scope.kind=="schema" && scope.schema.isEmpty()))
+        fail("请选择 Caché 用户命名空间或 Schema。");
+    const auto filter=scope.kind=="schema"?" WHERE TABLE_SCHEMA=?":QString{};
+    const auto args=scope.kind=="schema"?QVector<QVariant>{scope.schema}:QVector<QVariant>{};
+    const auto rows=query(db,"SELECT TABLE_SCHEMA,TABLE_NAME,TABLE_TYPE FROM INFORMATION_SCHEMA.TABLES"+filter+
+        " ORDER BY TABLE_SCHEMA,TABLE_NAME",args,cancel,2048);
+    using Relation=QPair<QString,QString>;
+    const auto key=[](const QString& schema,const QString& name) -> Relation {
+        return {schema.toCaseFolded(),name.toCaseFolded()};
+    };
+    QMap<Relation,CatalogNode> views;
+    QStringList tables, keys, definitions;
+    for (const auto& row:rows.rows) {
+        CatalogNode target;
+        target.database=profile.database;
+        target.schema=row.value(0).toString();
+        target.object=target.name=row.value(1).toString();
+        const auto type=row.value(2).toString().toUpper();
+        target.kind=type.endsWith("VIEW")?"view":"table";
+        if (isSystemCatalogNode(profile.driver,target) || (type!="TABLE" && type!="BASE TABLE" && type!="VIEW")) continue;
+        if (target.kind=="view") {
+            views.insert(key(target.schema,target.object),target);
+            continue;
+        }
+        auto table=readInterSystemsTable(db,profile,target,cancel,true);
+        if (!table.node.tableProperties.value("interSystemsDdlAllowed").toBool())
+            fail("请从类工程导出投影表 "+interSystemsRelationName(target,profile.driver)+" 后再迁移。");
+        for (const auto& field:table.columns) {
+            if ((!interSystemsScalar(field) || !field.protectedReason.isEmpty()) && !field.autoIncrement)
+                fail("请从类工程导出包含专有字段的表 "+interSystemsRelationName(target,profile.driver)+"。");
+        }
+        for (auto it=table.objects.begin();it!=table.objects.end();) {
+            if (it->kind==TableObjectKind::ForeignKey) {
+                keys<<"ALTER TABLE "+interSystemsRelationName(target,profile.driver)+" ADD "+
+                    objectDefinition(target,*it,profile.driver)+";";
+                it=table.objects.erase(it);
+            } else {
+                ++it;
+            }
+        }
+        tables<<interSystemsTableDdl(profile,table,target);
+    }
+    if (!views.isEmpty()) {
+        const auto dependencies=query(db,"SELECT VIEW_SCHEMA,VIEW_NAME,TABLE_SCHEMA,TABLE_NAME "
+            "FROM INFORMATION_SCHEMA.VIEW_TABLE_USAGE"+
+            (args.isEmpty()?QString{}:" WHERE VIEW_SCHEMA=?"),args,cancel,32768);
+        QMap<Relation,QSet<Relation>> pending;
+        for (const auto& row:dependencies.rows) {
+            const auto child=key(row.value(0).toString(),row.value(1).toString());
+            const auto parent=key(row.value(2).toString(),row.value(3).toString());
+            if (views.contains(child) && views.contains(parent)) pending[child].insert(parent);
+        }
+        while (!views.isEmpty()) {
+            const auto next=std::find_if(views.cbegin(),views.cend(),[&](const CatalogNode& view) {
+                return pending.value(key(view.schema,view.object)).isEmpty();
+            });
+            if (next==views.cend()) fail("视图依赖无法排序，未写出不完整结构。");
+            const auto source=readInterSystemsView(db,profile,*next,cancel);
+            if (source.creationContext.value("readOnlyDefinition").toBool())
+                fail("请从类工程导出投影视图 "+interSystemsRelationName(*next,profile.driver)+"。");
+            definitions<<source.sql;
+            const auto emitted=next.key();
+            views.remove(emitted);
+            for (auto& deps:pending) deps.remove(emitted);
+        }
+    }
+    return "-- Caché SQL table, key, index and view definitions\n"
+        "-- Class source, triggers, routines, permissions and data require separate export.\n\n"+
+        (tables+keys+definitions).join("\n\n")+"\n";
+}
 QString exportInterSystemsStructure(const ConnectionProfile& profile,const CatalogNode& node,const QString& path,
                                     const TaskContext& task) {
     try {
-        if (profile.driver!=K::Iris || profile.http.enabled || path.isEmpty() ||
+        if (!isInterSystems(profile.driver) || profile.http.enabled || path.isEmpty() ||
             !QStringList{"database","schema"}.contains(node.kind) || isSystemCatalogNode(profile.driver,node))
-            fail("请选择 IRIS 用户命名空间或 Schema。");
+            fail("请选择 InterSystems 用户命名空间或 Schema。");
         auto scoped=scopeDatabase(profile,node);
         scoped.advanced.initialSql.clear();
         auto db=connectDatabase(scoped);
-        const auto sql=interSystemsNativeDdl(*db,node.kind=="database"?QString("*"):node.schema,"*",task.cancel);
+        QString sql;
+        if (profile.driver==K::Iris) {
+            sql=interSystemsNativeDdl(*db,node.kind=="database"?QString("*"):node.schema,"*",task.cancel);
+        } else {
+            sql=interSystemsCatalogDdl(*db,scoped,node,task.cancel);
+        }
         if (task.cancel->load()) fail("已停止导出。");
         QSaveFile output(path);
         if (!output.open(QIODevice::WriteOnly)) fail(output.errorString());
@@ -417,7 +495,7 @@ MetadataSnapshot collectInterSystemsSearch(Database& db,const ConnectionProfile&
     int nativeReads=0;
     const auto decorate=[&](MetadataObject& object,const QString& body) {
         if (!code) return;
-        if (profile.driver==K::Iris && body.isEmpty() && nativeReads<128) {
+        if (body.isEmpty() && nativeReads<128) {
             ++nativeReads;
             try {
                 CatalogNode node;
@@ -491,8 +569,9 @@ TableDefinition readInterSystemsTable(Database& db,const ConnectionProfile& prof
     node.tableProperties["interSystemsWritable"]=false;
     node.key.clear();
     bool supportedClass=false;
+    QString physicalRowId;
     if (!className.isEmpty() && !isSystemCatalogNode(profile.driver,node)) {
-        const auto classes=db.executeBound("SELECT Name,TimeCreated,TimeChanged,DdlAllowed,Deployed,ClassType,CompileNamespace "
+        const auto classes=db.executeBound("SELECT Name,TimeCreated,TimeChanged,DdlAllowed,Deployed,ClassType,CompileNamespace,SqlRowIdName "
             "FROM %Dictionary.CompiledClass WHERE Name=?", {className},{2,32768,2048},cancel);
         if (classes.cancelled || cancel->load()) fail("操作已停止。");
         if (classes.error.isEmpty() && !classes.truncated && !classes.cellTruncated && classes.rows.size()==1) {
@@ -504,6 +583,7 @@ TableDefinition readInterSystemsTable(Database& db,const ConnectionProfile& prof
                 !created.isEmpty() && !version.isEmpty() && className==item.value(0).toString() &&
                 (classType==(view?"view":"persistent"));
             if (supportedClass) {
+                physicalRowId=item.value(7).toString();
                 node.key=className+"|"+created+"|"+version;
                 node.tableProperties["interSystemsDdlAllowed"]=item.value(3).toBool() && !item.value(4).toBool();
                 const bool transactional=profile.driver!=K::Iris ||
@@ -519,16 +599,49 @@ TableDefinition readInterSystemsTable(Database& db,const ConnectionProfile& prof
     table.comment=row.value(5).toString();
     table.detailsLoaded=view || details;
     if (!view && supportedClass) {
-        const auto props=query(db,"SELECT Name,SqlFieldName,SqlComputed,Calculated,ReadOnly,Identity,"
-            "SqlCollation,Collection,Relationship,Transient,SqlColumnNumber FROM %Dictionary.CompiledProperty WHERE parent=?",
+        const auto props=query(db,"SELECT Name,SqlFieldName,SqlComputed,Calculated,ReadOnly,_Identity,"
+            "SqlCollation,Collection,Relationship,Transient FROM %Dictionary.CompiledProperty WHERE parent=?",
             {className},cancel,2048);
         QMap<QString,QVector<QVariant>> byName;
         for (const auto& prop:props.rows) {
-            if (prop.value(10).toInt()<1) continue;
             auto name=prop.value(1).toString();
             if (name.isEmpty()) name=prop.value(0).toString();
             byName.insert(name.toCaseFolded(),prop);
         }
+        if (physicalRowId.isEmpty()) physicalRowId="ID";
+        table.columns.erase(std::remove_if(table.columns.begin(),table.columns.end(),[&](const auto& field) {
+            return field.name.compare(physicalRowId,Qt::CaseInsensitive)==0 && !byName.contains(field.name.toCaseFolded());
+        }),table.columns.end());
+        if (table.columns.isEmpty()) fail("没有可读取的用户字段。");
+        // JDBC can return RowID as a fallback key. Read the constraint and its
+        // field order from the catalog and omit a key made solely of system RowID.
+        table.primaryKeyName.clear();
+        for (auto& field:table.columns) field.primaryKey=0;
+        const auto primary=query(db,"SELECT CONSTRAINT_NAME,COLUMN_NAME,ORDINAL_POSITION "
+            "FROM INFORMATION_SCHEMA.KEY_COLUMN_USAGE WHERE TABLE_SCHEMA=? AND TABLE_NAME=? "
+            "AND CONSTRAINT_TYPE='PRIMARY KEY' ORDER BY ORDINAL_POSITION",
+            {node.schema,node.object},cancel,2048);
+        bool systemRowId=false;
+        for (const auto& key:primary.rows) {
+            const auto name=key.value(0).toString();
+            const auto column=key.value(1).toString();
+            const auto ordinal=key.value(2).toInt();
+            const auto field=std::find_if(table.columns.begin(),table.columns.end(),[&](const auto& item) {
+                return item.name.compare(column,Qt::CaseInsensitive)==0;
+            });
+            if (field==table.columns.end() && primary.rows.size()==1 && ordinal==1 &&
+                column.compare(physicalRowId,Qt::CaseInsensitive)==0) {
+                systemRowId=true;
+                continue;
+            }
+            if (name.isEmpty() || (!table.primaryKeyName.isEmpty() && name!=table.primaryKeyName) ||
+                field==table.columns.end() || field->primaryKey || ordinal<1 || ordinal>primary.rows.size())
+                fail("未能核对主键字段。");
+            table.primaryKeyName=name;
+            field->primaryKey=ordinal;
+        }
+        if (!systemRowId && primaryKeyColumns(table).size()!=primary.rows.size())
+            fail("未能核对主键字段。");
         for (auto& field:table.columns) {
             const auto prop=byName.value(field.name.toCaseFolded());
             if (prop.isEmpty() || prop.value(2).toBool() || prop.value(3).toBool() || prop.value(4).toBool() ||
@@ -552,7 +665,10 @@ TableDefinition readInterSystemsTable(Database& db,const ConnectionProfile& prof
 QString interSystemsTableDdl(const ConnectionProfile& profile,const TableDefinition& table,const CatalogNode& destination) {
     QStringList statements{createTable(table,destination,profile.driver)};
     for (const auto& object:table.objects) {
-        if (!object.protectedReason.isEmpty()) fail("结构包含需要通过所属类导出的对象："+object.name);
+        if (!object.protectedReason.isEmpty()) {
+            if (object.kind==TableObjectKind::Index && object.name=="%%DDLBEIndex") continue;
+            fail("结构包含需要通过所属类导出的对象："+object.name);
+        }
         if (object.kind==TableObjectKind::Index) statements<<objectDefinition(destination,object,profile.driver);
     }
     return statements.join(";\n")+";";

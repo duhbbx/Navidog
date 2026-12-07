@@ -420,7 +420,8 @@ void MainWindow::dumpDatabaseSql(const QString& id, const navidog::CatalogNode& 
               (withData ? "Oracle Schema 结构和数据" : "Oracle Schema 结构")
             : target->driver == DatabaseKind::DuckDb ? "DuckDB Schema 结构"
             : target->driver == DatabaseKind::Firebird ? (withData?"Firebird 数据库结构和数据":"Firebird 数据库结构")
-            : target->driver == DatabaseKind::Iris ? (node.kind=="database"?"IRIS 命名空间结构":"IRIS Schema 结构")
+            : navidog::isInterSystems(target->driver) ? navidog::databaseKindName(target->driver)+
+                (node.kind=="database"?" 命名空间结构":" Schema 结构")
             : target->driver == DatabaseKind::Db2 ? "Db2 Schema 结构"
             : target->driver == DatabaseKind::HsqlDb ? "HyperSQL Schema 结构"
             : target->driver == DatabaseKind::Derby ? "Derby Schema 结构"

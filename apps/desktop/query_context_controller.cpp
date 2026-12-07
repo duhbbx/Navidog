@@ -155,7 +155,8 @@ void MainWindow::configureQueryContext(QueryPane *pane, bool preserveInput) {
                             p.driver != navidog::DatabaseKind::RabbitMq && p.driver != navidog::DatabaseKind::Kafka && p.driver != navidog::DatabaseKind::RocketMq &&
                             p.driver != navidog::DatabaseKind::ZooKeeper && !navidog::isEtcd(p.driver) &&
                             (spark || !navidog::usesSchemaAtConnection(p.driver));
-  const bool schemaSelectable = query && !p.http.enabled && !navidog::isSpanner(p.driver) &&
+  const bool schemaSelectable = query && !p.http.enabled && p.driver!=navidog::DatabaseKind::Cache &&
+                                !navidog::isSpanner(p.driver) &&
                                 (schemaOnDatabase ||
                                  navidog::usesSchemaAtConnection(p.driver) || (navidog::hasAnalyticalJdbcWorkbench(p.driver) && !navidog::analyticalJdbcDatabaseScope(p.driver)) || navidog::isTrinoFamily(p.driver) || p.driver==navidog::DatabaseKind::DuckDb);
   pane->setContextEditable(dbSelectable, schemaSelectable);
@@ -194,7 +195,8 @@ void MainWindow::configureQueryContext(QueryPane *pane, bool preserveInput) {
           : "数据库；展开列表读取可访问数据库，也可以输入名称。切换会重建本标签"
             "会话。");
   setContextHelp(pane->schemaContext,
-      navidog::isSpanner(p.driver) ? "Spanner 查询按连接的方言执行，访问其他 Schema 时使用限定名称"
+      p.driver==navidog::DatabaseKind::Cache ? "Caché 查询请使用 Schema 限定名称"
+      : navidog::isSpanner(p.driver) ? "Spanner 查询按连接的方言执行，访问其他 Schema 时使用限定名称"
       : p.http.enabled ? "HTTP 不保留会话，请在 SQL 中使用 Schema 限定名称"
       : navidog::isMySqlFamily(p.driver)
           ? "MySQL / MariaDB 的 Schema 与数据库相同，使用左侧数据库列表切换"
