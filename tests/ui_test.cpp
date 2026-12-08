@@ -8,6 +8,7 @@
 #include "quesail/database.hpp"
 #include "agent_mcp_settings.hpp"
 #include "quesail/agent_management.hpp"
+#include "quesail/agent_review.hpp"
 #include "workspace_session_store.hpp"
 #include "quesail/ssh_tunnel.hpp"
 #include <QInputDialog>
@@ -345,7 +346,11 @@ private slots:
         QTRY_VERIFY(received.contains("SELECT missing FROM specimen;"));
         QVERIFY(received.contains("fixture column missing"));
         QVERIFY(!received.contains("SELECT 99;"));
-        QCOMPARE(requestMessages().size(), 2);
+        QCOMPARE(requestMessages().size(), 8);
+        const auto earlier = QJsonDocument::fromJson(requestMessages().at(1).toObject().value("content").toString().toUtf8()).object();
+        QCOMPARE(earlier.value("question").toString(), QString("写一条测试 SQL"));
+        QVERIFY(earlier.value("historicalDatabaseContext").toString().contains(first.name));
+        QCOMPARE(requestMessages().at(2).toObject().value("content").toString(), markdown);
         assistant->findChild<QPushButton *>("aiStop")->click();
         auto *history = assistant->findChild<QPushButton *>("aiHistory");
         QVERIFY(history && history->isEnabled());
@@ -393,6 +398,25 @@ private slots:
         original->editor->undo();
         QCOMPARE(original->editor->toPlainText(), QString("SELECT id FROM customers;"));
         QCOMPARE(execution.size(), 0);
+
+        assistant->findChild<QPushButton *>("aiNewChat")->click();
+        sendFollowingQuestion("记住这个问题的内部代号");
+        QTRY_COMPARE(requestMessages().size(), 2);
+        const auto longReply = QString("编号 replay-fixture-head。\n\n") +
+            QString("这是为了填满历史预算的测试段落。\n\n").repeated(2100) + "replay-fixture-tail";
+        replyJson(longReply);
+        QTRY_COMPARE(assistant->findChildren<QTextBrowser *>("aiResponse").size(), 1);
+        sendFollowingQuestion("刚才给出的代号是什么");
+        QTRY_COMPARE(requestMessages().size(), 4);
+        const auto replayed = requestMessages().at(2).toObject().value("content").toString();
+        QVERIFY(replayed.contains("replay-fixture-head") && replayed.contains("replay-fixture-tail"));
+        QVERIFY(replayed.size() < longReply.size());
+        assistant->findChild<QPushButton *>("aiStop")->click();
+        sendFollowingQuestion("继续回答刚才的问题");
+        QTRY_COMPARE(requestMessages().size(), 6);
+        QCOMPARE(requestMessages().at(3).toObject().value("content").toString(), QString("刚才给出的代号是什么"));
+        QVERIFY(requestMessages().at(4).toObject().value("content").toString().contains("did not finish"));
+        assistant->findChild<QPushButton *>("aiStop")->click();
     }
 
     void aiContextFollowsTabsAndPinsManualDatabase() {
@@ -589,6 +613,152 @@ printf '%s\n' '{"type":"item.completed","item":{"type":"agent_message","text":"C
         QCOMPARE(assistant.findChild<QTextBrowser *>("aiResponse")->toPlainText().trimmed(), QString("CLI review fixture"));
     }
 
+    void aiExecutesSqlFromChatOnTheOriginalDatabase() {
+#ifdef Q_OS_WIN
+        QSKIP("The Codex CLI fixture uses a POSIX script.");
+#endif
+        using namespace quesail;
+        QTemporaryDir directory, otherDirectory;
+        QVERIFY(directory.isValid() && otherDirectory.isValid());
+        const auto workspace = localStorePath(directory.path());
+        ConnectionProfile first, second;
+        first.id = "ai-chat-sql-first";
+        first.name = "审批测试 · SQLite";
+        first.driver = DatabaseKind::SQLite;
+        first.database = ensureDemoDatabase(directory.path());
+        second = first;
+        second.id = "ai-chat-sql-second";
+        second.name = "另一个连接";
+        second.database = ensureDemoDatabase(otherDirectory.path());
+        ProfileStore(workspace).save({first, second});
+        QJsonObject policy;
+        setAgentPermission(policy, first, AgentPermission::FullAccess);
+        setAgentPermission(policy, second, AgentPermission::FullAccess);
+        saveAgentPolicy(workspace, policy);
+
+        const QString reviewSql = "CREATE TABLE chat_reviewed (id INTEGER);";
+        const QString directSql = "CREATE TABLE chat_direct (id INTEGER);\nINSERT INTO chat_direct VALUES (7);";
+        QVERIFY(!canExecuteAgentDirectSql(workspace, directSql, first, second.database, {}));
+        const auto review = submitScopedAgentReview(workspace, {first.id, first.database, {}}, {{"sql", reviewSql}});
+        QVERIFY2(bool(review), qPrintable(review.message));
+        const auto packet = [](const QJsonObject &item) {
+            return QJsonDocument(QJsonObject{{"type", "item.completed"}, {"item", item}}).toJson(QJsonDocument::Compact) + '\n';
+        };
+        QFile fixture(directory.filePath("codex-chat-sql-fixture"));
+        QVERIFY(fixture.open(QIODevice::WriteOnly));
+        QByteArray script = "#!/bin/sh\ncat > \"$(dirname \"$0\")/last-prompt\"\ncase \"$*\" in\n";
+        script += "*--allow-review-request*) cat <<'REVIEW'\n";
+        script += packet({{"type", "mcp_tool_call"}, {"server", "quesail"}, {"tool", "quesail_propose_sql"},
+            {"status", "completed"}, {"result", QJsonObject{{"content", QJsonArray{
+                QJsonObject{{"type", "text"}, {"text", QString::fromUtf8(QJsonDocument(review.json()).toJson(QJsonDocument::Compact))}}
+            }}}}});
+        script += packet({{"type", "agent_message"}, {"text", "请查看这次写入申请。"}});
+        script += "REVIEW\n;;\n*) cat <<'DIRECT'\n";
+        script += packet({{"type", "agent_message"}, {"text", "**已准备脚本**\n\n```sql\n" + directSql + "\n```\n"}});
+        script += "DIRECT\n;;\nesac\n";
+        QVERIFY(fixture.write(script) == script.size());
+        QVERIFY(fixture.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+        fixture.close();
+        AiProfile model;
+        model.id = "chat-sql-cli-fixture";
+        model.name = "Codex CLI fixture";
+        model.provider = AiProviderKind::Codex;
+        model.executable = fixture.fileName();
+        saveAiProfiles(workspace, {{model}, model.id});
+
+        MainWindow window(directory.path(), nullptr, nullptr, false);
+        window.resize(1200, 800);
+        window.show();
+        auto *tabs = window.findChild<QTabWidget *>("queryTabs");
+        auto *original = qobject_cast<QueryPane *>(tabs->currentWidget());
+        QVERIFY(original);
+        original->profileId = first.id;
+        original->database = first.database;
+        window.findChild<QAction *>("menuAiAssistant")->trigger();
+        auto *assistant = window.findChild<AiAssistant *>("aiAssistant");
+        QVERIFY(assistant && assistant->isVisible());
+        auto *mode = assistant->findChild<QComboBox *>("aiMode");
+        auto *question = assistant->findChild<QPlainTextEdit *>("aiQuestion");
+        auto *send = assistant->findChild<QPushButton *>("aiSend");
+        const auto tableExists = [](const ConnectionProfile &profile, const QString &table) {
+            return connectDatabase(profile)->execute(
+                "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = '" + table + "'", {}, cancellation()).rows.size() == 1;
+        };
+
+        QApplication::setActiveWindow(&window);
+        question->setFocus();
+        QTRY_VERIFY(question->hasFocus());
+        QTest::keyClicks(question, "@customers");
+        QListView *objects = nullptr;
+        for (auto *widget : QApplication::allWidgets())
+            if (widget->objectName() == "aiObjectSuggestions" && qobject_cast<QListView *>(widget))
+                objects = qobject_cast<QListView *>(widget);
+        QVERIFY(objects);
+        QTRY_VERIFY(objects->isVisible() && objects->currentIndex().data().toString().endsWith("customers"));
+        QTest::keyClick(question, Qt::Key_Return);
+        QVERIFY(question->toPlainText().contains("customers "));
+        assistant->findChild<QCheckBox *>("aiIncludeSchema")->setChecked(false);
+
+        QVERIFY(mode->findData("agent/review") >= 0);
+        mode->setCurrentIndex(mode->findData("agent/review"));
+        question->setPlainText("提交建表审批");
+        send->click();
+        QTRY_VERIFY(send->isVisible() && assistant->findChild<QFrame *>("aiSqlAction"));
+        auto *reviewCard = assistant->findChild<QFrame *>("aiSqlAction");
+        QVERIFY(!reviewCard->property("direct").toBool());
+        QCOMPARE(reviewCard->findChild<QPlainTextEdit *>("aiSqlText")->toPlainText(), reviewSql);
+        QVERIFY(!tableExists(first, "chat_reviewed"));
+        if (const auto path = qEnvironmentVariable("QUESAIL_AI_INLINE_CAPTURE"); !path.isEmpty())
+            QVERIFY(assistant->grab().save(QDir(path).filePath("ai-inline-review.png")));
+        reviewCard->findChild<QPushButton *>("aiSqlConfirm")->click();
+        QTRY_COMPARE(reviewCard->findChild<QLabel *>("aiSqlState")->text(), QString("已执行"));
+        QCOMPARE(agentReviews(workspace).first().toObject().value("state").toString(), QString("executed"));
+        QVERIFY(tableExists(first, "chat_reviewed"));
+
+        tabs->setCurrentWidget(original);
+        QVERIFY(mode->findData("agent/direct") >= 0);
+        mode->setCurrentIndex(mode->findData("agent/direct"));
+        question->setPlainText("直接执行建表并插入一行");
+        send->click();
+        QTRY_VERIFY(send->isVisible() && assistant->findChildren<QFrame *>("aiSqlAction").size() == 2);
+        auto *directCard = assistant->findChildren<QFrame *>("aiSqlAction").last();
+        QVERIFY(directCard->property("direct").toBool());
+        QCOMPARE(directCard->findChild<QPlainTextEdit *>("aiSqlText")->toPlainText(), directSql);
+        QVERIFY(!tableExists(first, "chat_direct"));
+
+        window.findChild<QToolButton *>("newQuery")->click();
+        auto *otherTab = qobject_cast<QueryPane *>(tabs->currentWidget());
+        QVERIFY(otherTab && otherTab != original);
+        otherTab->profileId = second.id;
+        otherTab->database = second.database;
+        if (const auto path = qEnvironmentVariable("QUESAIL_AI_INLINE_CAPTURE"); !path.isEmpty())
+            QVERIFY(assistant->grab().save(QDir(path).filePath("ai-inline-direct.png")));
+        directCard->findChild<QPushButton *>("aiSqlConfirm")->click();
+        QTRY_COMPARE(directCard->findChild<QLabel *>("aiSqlState")->text(), QString("已执行"));
+        QVERIFY(!directCard->findChild<QPushButton *>("aiSqlConfirm")->isEnabled());
+        QCOMPARE(agentReviews(workspace).size(), 1);
+        const auto verified = connectDatabase(first)->execute("SELECT id FROM chat_direct", {}, cancellation());
+        QCOMPARE(verified.rows.size(), 1);
+        QCOMPARE(verified.rows.first().first().toInt(), 7);
+        QVERIFY(!tableExists(second, "chat_direct"));
+
+        tabs->setCurrentWidget(original);
+        question->setPlainText("再次准备脚本");
+        send->click();
+        QTRY_VERIFY(send->isVisible() && assistant->findChildren<QFrame *>("aiSqlAction").size() == 3);
+        auto *revokedCard = assistant->findChildren<QFrame *>("aiSqlAction").last();
+        QFile prompt(directory.filePath("last-prompt"));
+        QVERIFY(prompt.open(QIODevice::ReadOnly));
+        const auto replay = prompt.readAll();
+        QVERIFY(replay.contains(R"({"action":"write_review","state":"executed"})"));
+        QVERIFY(replay.contains(R"({"action":"direct_execution","state":"executed"})"));
+        setAgentPermission(policy, first, AgentPermission::ReadOnly);
+        saveAgentPolicy(workspace, policy);
+        revokedCard->findChild<QPushButton *>("aiSqlConfirm")->click();
+        QTRY_VERIFY(revokedCard->findChild<QLabel *>("aiSqlState")->text().startsWith("无法执行"));
+        QCOMPARE(agentReviews(workspace).size(), 1);
+    }
+
     void aiComposerUsesScopedMentionsAndSavedPreferences() {
         using namespace quesail;
         QTemporaryDir dir;
@@ -632,7 +802,6 @@ printf '%s\n' '{"type":"item.completed","item":{"type":"agent_message","text":"C
         context.identity = "fixture-identity";
         context.database = "demo";
         context.schema = "public";
-        context.metadata = metadata;
         context.result = {{"rows", QJsonArray{QJsonArray{"fixture-preview"}}}};
         QHash<QString, AiProfileSecrets> sessionSecrets;
         QMainWindow host;
@@ -660,17 +829,21 @@ printf '%s\n' '{"type":"item.completed","item":{"type":"agent_message","text":"C
         QApplication::setActiveWindow(&host);
         question->setFocus();
         QTRY_VERIFY(question->hasFocus());
-        QTest::keyClicks(question, "Inspect @cus");
+        question->insertPlainText("查看");
+        QTest::keyClicks(question, "@cus");
         QListView *suggestions = nullptr;
         for (auto *widget : QApplication::allWidgets())
             if (widget->objectName() == "aiObjectSuggestions")
                 suggestions = qobject_cast<QListView *>(widget);
         QVERIFY(suggestions);
+        QVERIFY(!suggestions->isVisible());
+        metadata->refreshedMs -= MetadataSnapshot::ttlMs;
+        context.metadata = metadata;
         QTRY_VERIFY(suggestions->isVisible());
         QCOMPARE(suggestions->model()->rowCount(), 1);
         QCOMPARE(suggestions->model()->index(0, 0).data().toString(), QString("public.customers"));
         QTest::keyClick(question, Qt::Key_Return);
-        QCOMPARE(question->toPlainText(), QString("Inspect @public.customers "));
+        QCOMPARE(question->toPlainText(), QString("查看@public.customers "));
         QVERIFY(assistant->findChild<QCheckBox *>("aiIncludeSchema")->isChecked());
 
         auto *attachment = assistant->findChild<QPushButton *>("aiAttach");
@@ -687,6 +860,7 @@ printf '%s\n' '{"type":"item.completed","item":{"type":"agent_message","text":"C
         QVERIFY(received.contains("fixture-temporary-model"));
         QVERIFY(received.contains("fixture-preview"));
         QVERIFY(received.contains("customer_id"));
+        QVERIFY(received.contains("cached"));
         QVERIFY(!received.contains("customers_private"));
         assistant->findChild<QPushButton *>("aiStop")->click();
     }

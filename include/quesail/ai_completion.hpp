@@ -20,7 +20,7 @@ enum class AiApi { ChatCompletions, OpenAiResponses, AnthropicMessages };
 QString aiApiKey(AiApi api);
 AiApi aiApiFromKey(const QString &key);
 QUrl aiCompletionEndpoint(const QString &input, AiApi api = AiApi::ChatCompletions);
-QString aiSqlDraft(const QString &answer);
+QString aiSqlDraft(const QString &answer, bool requireSingleBlock = false);
 bool isAiReasoningLevel(const QString &level);
 QJsonArray aiAssistantMessages(const QJsonObject &request, bool agent = false);
 

@@ -74,7 +74,7 @@ QUrl aiCompletionEndpoint(const QString &input, AiApi api) {
     return url;
 }
 
-QString aiSqlDraft(const QString &answer) {
+QString aiSqlDraft(const QString &answer, bool requireSingleBlock) {
     static const QRegularExpression fence(
         QStringLiteral(R"(^[ \t]*```sql[ \t]*\r?\n([\s\S]*?)^[ \t]*```[ \t]*(?:\r?\n|$))"),
         QRegularExpression::MultilineOption | QRegularExpression::CaseInsensitiveOption);
@@ -85,6 +85,8 @@ QString aiSqlDraft(const QString &answer) {
         if (!block.isEmpty())
             blocks.append(block);
     }
+    if (requireSingleBlock && blocks.size() != 1)
+        return {};
     return blocks.join("\n\n");
 }
 

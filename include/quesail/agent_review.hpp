@@ -11,5 +11,7 @@ QJsonArray agentReviews(const QString &workspace);
 QJsonObject authorizeAgentReview(const QString &workspace, const QString &id, const QString &expectedSql, bool approve);
 bool canExecuteAgentReview(const QString &workspace, const QString &id, const QString &sql,
                            const ConnectionProfile &profile, const QString &database, const QString &schema);
+bool canExecuteAgentDirectSql(const QString &workspace, const QString &sql, const ConnectionProfile &profile,
+                              const QString &database, const QString &schema);
 void updateAgentReviewResult(const QString &workspace, const QString &id, const QString &state);
 }

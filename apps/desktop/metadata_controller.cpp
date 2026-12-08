@@ -1,4 +1,5 @@
 #include "metadata_controller.hpp"
+#include <QFileInfo>
 #include "quesail/query_service.hpp"
 #include "query_pane.hpp"
 #include "query_snippet_controller.hpp"
@@ -124,6 +125,37 @@ quesail::MetadataSnapshotPtr MetadataController::snapshot(
     const quesail::ConnectionProfile &profile, const QString &database,
     const QString &schema) const {
   return snapshot(quesail::metadataKey(profile, quesail::metadataDatabase(profile, database), schema));
+}
+
+quesail::MetadataSnapshotPtr MetadataController::assistantSnapshot(
+    const quesail::ConnectionProfile &profile, const QString &database, const QString &schema) const {
+  auto specific = snapshot(profile, database, schema);
+  if (schema.isEmpty() || (specific && specific->usable()))
+    return specific;
+  const auto all = snapshot(profile, database, {});
+  if (all && !all->invalidated && (!specific || specific->invalidated || all->refreshedMs > specific->refreshedMs))
+    return all;
+  return specific;
+}
+
+bool MetadataController::requestAssistantObjects(const quesail::ConnectionProfile &profile,
+                                                  const QString &database, const QString &schema) {
+  Context context;
+  context.profile = &profile;
+  context.database = quesail::metadataDatabase(profile, database);
+  context.schema = schema;
+  context.key = quesail::metadataKey(profile, context.database, schema);
+  if (transactionOpen(profile.id, context.database))
+    return false;
+  if (std::any_of(requests_.cbegin(), requests_.cend(), [&](const auto &pending) { return pending.key == context.key; }))
+    return true;
+  const auto entry = cache_.constFind(context.key);
+  if (entry == cache_.cend())
+    return request(context, false);
+  if (entry->retryAt > QDateTime::currentMSecsSinceEpoch() || (entry->snapshot && entry->snapshot->usable()))
+    return false;
+  const bool localFile = quesail::isFileDatabase(profile.driver) && QFileInfo(context.database).isFile();
+  return (localFile || service_.isConnected(profile.id)) && request(context, true);
 }
 
 quesail::MetadataSnapshotPtr MetadataController::snapshot(const QString &key) const {

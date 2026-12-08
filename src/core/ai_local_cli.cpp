@@ -11,6 +11,24 @@ namespace quesail {
 namespace {
 constexpr int outputLimit = 1024 * 1024;
 
+QString submittedReviewId(const QJsonObject &result) {
+    return result.value("state") == "pending" ? result.value("id").toString() : QString{};
+}
+
+QString submittedReviewFromContent(const QJsonValue &content) {
+    if (content.isString())
+        return submittedReviewId(QJsonDocument::fromJson(content.toString().toUtf8()).object());
+    for (const auto &entry : content.toArray()) {
+        const auto block = entry.toObject();
+        if (block.value("type") == "text") {
+            const auto id = submittedReviewId(QJsonDocument::fromJson(block.value("text").toString().toUtf8()).object());
+            if (!id.isEmpty())
+                return id;
+        }
+    }
+    return {};
+}
+
 QString tomlString(const QString &value) {
     const auto bytes = QJsonDocument(QJsonArray{value}).toJson(QJsonDocument::Compact);
     return QString::fromUtf8(bytes.mid(1, bytes.size() - 2));
@@ -180,6 +198,7 @@ void AiLocalCli::start(const QString &path, const QStringList &arguments, const 
     cancelled_ = false;
     output_.clear();
     answer_.clear();
+    reviewCalls_.clear();
     error_.clear();
     process_->setWorkingDirectory(runDirectory_->path());
     process_->start(path, arguments);
@@ -236,8 +255,20 @@ void AiLocalCli::parseCodexEvent(const QByteArray &line) {
             emit answerDelta(part);
         }
     }
-    if (item.value("type") == "mcp_tool_call" && item.value("server") == "quesail")
-        emit toolObserved(item.value("tool").toString(), item.value("arguments").toObject());
+    if (item.value("type") != "mcp_tool_call" || item.value("server") != "quesail")
+        return;
+    const auto name = item.value("tool").toString();
+    emit toolObserved(name, item.value("arguments").toObject());
+    if (name == "quesail_propose_sql" && item.value("status") == "completed") {
+        const auto result = item.value("result").toObject();
+        if (result.value("is_error").toBool() || result.value("isError").toBool())
+            return;
+        auto id = submittedReviewId(result.value("structured_content").toObject());
+        if (id.isEmpty())
+            id = submittedReviewFromContent(result.value("content"));
+        if (!id.isEmpty())
+            emit reviewSubmitted(id);
+    }
 }
 void AiLocalCli::parseClaudeEvent(const QByteArray &line) {
     const auto event = QJsonDocument::fromJson(line).object();
@@ -258,14 +289,30 @@ void AiLocalCli::parseClaudeEvent(const QByteArray &line) {
             answer_ = event.value("result").toString();
         return;
     }
+    const auto content = event.value("message").toObject().value("content").toArray();
+    if (type == "user") {
+        for (const auto &entry : content) {
+            const auto block = entry.toObject();
+            if (block.value("type") != "tool_result" ||
+                !reviewCalls_.remove(block.value("tool_use_id").toString()) || block.value("is_error").toBool())
+                continue;
+            const auto id = submittedReviewFromContent(block.value("content"));
+            if (!id.isEmpty())
+                emit reviewSubmitted(id);
+        }
+    }
     if (type != "assistant")
         return;
-    for (const auto &entry : event.value("message").toObject().value("content").toArray()) {
+    for (const auto &entry : content) {
         const auto block = entry.toObject();
         const auto name = block.value("name").toString();
         const QString prefix = "mcp__quesail__";
-        if (block.value("type") == "tool_use" && name.startsWith(prefix))
-            emit toolObserved(name.mid(prefix.size()), block.value("input").toObject());
+        if (block.value("type") == "tool_use" && name.startsWith(prefix)) {
+            const auto tool = name.mid(prefix.size());
+            if (tool == "quesail_propose_sql" && !block.value("id").toString().isEmpty())
+                reviewCalls_.insert(block.value("id").toString());
+            emit toolObserved(tool, block.value("input").toObject());
+        }
     }
 }
 

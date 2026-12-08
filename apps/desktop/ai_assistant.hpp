@@ -23,7 +23,7 @@ namespace quesail { class AiAgent; class AiLocalCli; namespace ui { class Contex
 
 struct AiQueryContext {
     QString profileId, profileName, identity, database, schema, selection;
-    QString tabKind, objectName, objectKind, currentSql;
+    QString tabKind, objectName, objectKind, currentSql, executionIdentity;
     bool hasCurrentSql = false;
     quesail::DatabaseKind driver = quesail::DatabaseKind::Unknown;
     quesail::MetadataSnapshotPtr metadata;
@@ -37,18 +37,22 @@ public:
     using Context = std::function<AiQueryContext(bool includeCurrentSql)>;
     using TargetContext = std::function<AiQueryContext(const QString &profile, const QString &database, const QString &schema)>;
     using Namespaces = std::function<QVector<quesail::CatalogNode>(const QString &profile)>;
+    using RequestObjects = std::function<bool(const AiQueryContext &)>;
     using Profiles = std::function<QVector<quesail::ConnectionProfile>()>;
     using OpenDraft = std::function<bool(const AiQueryContext &, const QString &, quesail::AiDraftTarget)>;
     using Credentials = std::function<std::optional<quesail::ConnectionProfile>(const QString &)>;
     using ExecuteReview = std::function<bool(const QJsonObject &)>;
+    using ExecuteDirect = std::function<bool(const AiQueryContext &, const QString &,
+                                             std::function<void(const QString &)>)>;
 
     AiAssistant(const QString &directory, Context context, Profiles profiles, OpenDraft openDraft,
                 ExecuteReview executeReview, Credentials credentials,
                 QHash<QString, quesail::AiProfileSecrets> &sessionSecrets,
                 std::function<void()> modelPreferences, std::function<void()> mcpPreferences, QWidget *parent);
     void refreshContext();
-    void setContextSources(TargetContext target, Namespaces namespaces);
+    void setContextSources(TargetContext target, Namespaces namespaces, RequestObjects requestObjects = {});
     void reloadModelSettings();
+    void setDirectExecutor(ExecuteDirect);
     void includeEditorSelection(bool fixError = false);
     void setExpanded(bool expanded);
 
@@ -78,6 +82,12 @@ private:
     bool agentMode() const;
     void setDefaultMode();
     void showReviews();
+    void attachReview(const QString &id);
+    void refreshReviewCards();
+    void setDirectState(const QString &id, const QString &state);
+    QFrame *createReviewCard(const QJsonObject &record);
+    QFrame *createSqlCard(const QString &title, const QString &target, const QString &sql,
+                          const QString &id, bool direct, const QString &reason = {});
     void showRequestPreview();
     void chooseContext();
     void send();
@@ -122,14 +132,20 @@ private:
     Context context_;
     TargetContext targetContext_;
     Namespaces namespaces_;
+    RequestObjects requestObjects_;
     QHash<QString, AiQueryContext> manualContexts_;
     Profiles profiles_;
     OpenDraft openDraft_;
     ExecuteReview executeReview_;
+    ExecuteDirect executeDirect_;
+    QHash<QString, QStringList> displayedReviews_;
     Credentials credentials_;
     struct Turn {
         AiQueryContext context;
         QString modelId, modelName, modelTarget, session, title, question, answer, timestamp, error, trace;
+        QStringList reviews;
+        QString directId, directState;
+        bool requestReview = false;
         bool pinned = false;
     };
     QWidget *appendTranscriptTurn(const Turn &turn, bool waiting = false);

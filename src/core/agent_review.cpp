@@ -318,6 +318,14 @@ bool canExecuteAgentReview(const QString &workspace, const QString &id, const QS
     return false;
 }
 
+bool canExecuteAgentDirectSql(const QString &workspace, const QString &sql, const ConnectionProfile &profile,
+                              const QString &database, const QString &schema) {
+    const auto policy = loadAgentPolicy(workspace);
+    const auto permission = agentReviewPermission(policy, profile, database);
+    return (permission == AgentPermission::DataWrite || permission == AgentPermission::FullAccess) &&
+        proposedScript(workspace, policy, profile, database, schema, sql) > 0;
+}
+
 void updateAgentReviewResult(const QString &workspace, const QString &id, const QString &state) {
     if (!QStringList{"executed", "transaction_open", "failed", "cancelled", "edited"}.contains(state))
         return;

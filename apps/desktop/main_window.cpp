@@ -877,10 +877,11 @@ void MainWindow::openAiAssistant() {
             result.profileName = profile->name;
             result.identity = quesail::metadataIdentity(*profile) + QChar::Null + profile->database;
             result.driver = profile->driver;
+            result.executionIdentity = quesail::agentProfileIdentity(*profile);
             result.database = quesail::metadataDatabase(*profile, database);
             result.schema = schema;
             if (!quesail::isCommandDatabase(profile->driver))
-                result.metadata = metadata_->snapshot(*profile, result.database, result.schema);
+                result.metadata = metadata_->assistantSnapshot(*profile, result.database, result.schema);
             return result;
         };
         auto context = [this, boundContext](bool includeCurrentSql) {
@@ -1008,7 +1009,17 @@ void MainWindow::openAiAssistant() {
                      context.schema, true, false);
             return true;
         };
-        auto executeReview = [this](const QJsonObject &draft) {
+        auto runChatSql = [this](const QString &id, const QString &database, const QString &schema,
+                                 const QString &sql, QuerySessionController::SqlPermission allowed,
+                                 QuerySessionController::SqlFinished finished) {
+            newQuery(sql, id, database, quesail::WorkspaceTabKind::Query, schema, true, false);
+            auto *pane = currentPane();
+            if (!pane || pane->profileId != id || pane->editor->toPlainText() != sql)
+                return false;
+            querySessions_->runAuthorizedSql(*pane, sql, std::move(allowed), std::move(finished));
+            return true;
+        };
+        auto executeReview = [this, runChatSql](const QJsonObject &draft) {
             const auto id = draft.value("connection").toString();
             const auto selected = std::find_if(profiles_.cbegin(), profiles_.cend(),
                 [&id](const auto &profile) { return profile.id == id; });
@@ -1022,26 +1033,44 @@ void MainWindow::openAiAssistant() {
                 const auto authorized = quesail::authorizeAgentReview(workspace, reviewId, sql, true);
                 if (authorized.isEmpty())
                     return false;
-                const auto database = authorized.value("database").toString();
-                const auto schema = authorized.value("schema").toString();
-                newQuery(sql, id, database, quesail::WorkspaceTabKind::Query, schema, true, false);
-                auto *pane = currentPane();
-                if (!pane || pane->profileId != id || pane->editor->toPlainText() != sql) {
-                    quesail::updateAgentReviewResult(workspace, reviewId, "cancelled");
-                    return false;
-                }
-                pane->setProperty("aiReviewWorkspace", workspace);
-                pane->setProperty("aiReviewId", reviewId);
-                querySessions_->run(*pane, sql, 0);
-                return true;
-            } catch (const std::exception &) {
-                return false;
-            }
+                const auto finished = [workspace, reviewId](const QString &state) {
+                    try {
+                        quesail::updateAgentReviewResult(workspace, reviewId, state == "blocked" ? "cancelled" : state);
+                    } catch (const std::exception &) {}
+                };
+                if (runChatSql(id, authorized.value("database").toString(), authorized.value("schema").toString(), sql,
+                    [workspace, reviewId, sql](const auto &profile, const auto &database, const auto &schema) {
+                        return quesail::canExecuteAgentReview(workspace, reviewId, sql, profile, database, schema);
+                    }, finished))
+                    return true;
+                finished("cancelled");
+            } catch (const std::exception &) {}
+            return false;
         };
         aiAssistant_ = new AiAssistant(dataDirectory_, context, [this] { return profiles_; }, openDraft, executeReview,
             [this](const QString &id) { return connectionController_->authenticatedProfile(id); },
             aiSessionSecrets_, [this] { showSettings(aiSettingsCategory); },
             [this] { showSettings(mcpSettingsCategory); }, this);
+        aiAssistant_->setDirectExecutor([this, runChatSql](const AiQueryContext &context, const QString &sql,
+                                                           QuerySessionController::SqlFinished finished) {
+            const auto workspace = quesail::localStorePath(dataDirectory_);
+            const auto allowed = [workspace, context, sql](const auto &profile, const auto &database, const auto &schema) {
+                return profile.id == context.profileId && database == context.database && schema == context.schema &&
+                    quesail::agentProfileIdentity(profile) == context.executionIdentity &&
+                    quesail::canExecuteAgentDirectSql(workspace, sql, profile, database, schema);
+            };
+            const auto profile = std::find_if(profiles_.cbegin(), profiles_.cend(),
+                [&context](const auto &p) { return p.id == context.profileId; });
+            try {
+                if (profile == profiles_.cend() || profile->readOnly ||
+                    connectionController_->sshEnvironment(*profile) == quesail::SshEnvironment::Production ||
+                    !allowed(*profile, context.database, context.schema))
+                    return false;
+                return runChatSql(context.profileId, context.database, context.schema, sql, allowed, std::move(finished));
+            } catch (const std::exception &) {
+                return false;
+            }
+        });
         aiAssistant_->setContextSources(boundContext, [this](const QString &id) {
             auto scopes = navigation_->namespaces(id);
             for (const auto &database : queryDatabases_.value(id))
@@ -1062,6 +1091,13 @@ void MainWindow::openAiAssistant() {
                 }
             }
             return scopes;
+        }, [this](const AiQueryContext &context) {
+            const auto profile = std::find_if(profiles_.cbegin(), profiles_.cend(), [&context](const auto &p) {
+                return p.id == context.profileId;
+            });
+            return profile != profiles_.cend() && !quesail::isCommandDatabase(profile->driver) &&
+                quesail::metadataIdentity(*profile) + QChar::Null + profile->database == context.identity &&
+                metadata_->requestAssistantObjects(*profile, context.database, context.schema);
         });
         aiWorkspaceSplitter_->addWidget(aiAssistant_);
         aiWorkspaceSplitter_->setStretchFactor(0, 1);

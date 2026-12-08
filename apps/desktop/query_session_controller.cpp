@@ -1,5 +1,5 @@
-#include "quesail/agent_review.hpp"
 #include "quesail/database_sql.hpp"
+#include "quesail/agent_access.hpp"
 #include "quesail/kylin_catalog.hpp"
 #include "quesail/kyuubi_backend.hpp"
 #include "quesail/spark_catalog.hpp"
@@ -72,7 +72,7 @@ void QuerySessionController::bind(QueryPane &pane) {
     });
     connect(&pane, &QueryPane::contextChangeRequested, this, &QuerySessionController::refreshLiveSafety);
     connect(&pane, &QObject::destroyed, this, [this, key = &pane] {
-        if (auto stop = safetyReviews_.take(key)) stop->store(true);
+        cancelSafety(key);
     });
     connect(&pane, &QueryPane::runRequested, this, [this, &pane] { runEditor(pane); });
     connect(&pane, &QueryPane::analyzeRequested, this, [this, &pane] { analyzeEditor(pane); });
@@ -103,6 +103,32 @@ void QuerySessionController::bind(QueryPane &pane) {
 
 void QuerySessionController::run(QueryPane &pane, const QString &sql, int documentStart) {
     submit(pane, sql, Mode::Run, documentStart);
+}
+
+void QuerySessionController::AuthorizedSql::finish(const QString &state) {
+    if (auto notify = std::exchange(finished, {}))
+        notify(state);
+}
+
+bool QuerySessionController::authorized(const Authorization &authorization, const QueryPane &pane,
+                                        const QString &sql) const {
+    const auto *profile = profileFor(pane.profileId);
+    try {
+        return profile && !profile->readOnly && pane.editor->toPlainText() == sql &&
+            connections_.sshEnvironment(*profile) != quesail::SshEnvironment::Production &&
+            authorization->allowed(*profile, quesail::metadataDatabase(*profile, pane.database), pane.schema);
+    } catch (const std::exception &) {
+        return false;
+    }
+}
+
+void QuerySessionController::runAuthorizedSql(QueryPane &pane, const QString &sql, SqlPermission allowed,
+                                             SqlFinished finished) {
+    // Pass the exact displayed SQL. Editor snippets and parameter expansion can change the approved text.
+    auto *document = pane.editor->document();
+    dispatch(pane, sql, Mode::Run, quesail::TransactionAction::None,
+             {document, document->revision(), 0, int(sql.size())}, {},
+             std::make_shared<AuthorizedSql>(AuthorizedSql{std::move(allowed), std::move(finished)}));
 }
 
 void QuerySessionController::runEditor(QueryPane &pane) {
@@ -214,7 +240,11 @@ void QuerySessionController::submit(QueryPane &pane, const QString &sql, Mode mo
 void QuerySessionController::dispatch(QueryPane &pane, const QString &sql, Mode mode,
                                       quesail::TransactionAction action,
                                       const QueryMessageSource& source,
-                                      QVector<quesail::BoundQueryStatement> bindings) {
+                                      QVector<quesail::BoundQueryStatement> bindings, Authorization authorization) {
+    const auto finishIfUnsent = qScopeGuard([&authorization] {
+        if (authorization)
+            authorization->finish("cancelled");
+    });
     if (workspace_.closingTabs() || pane.property("closingWorkspace").toBool()) {
         emit statusChanged("正在处理标签关闭，请稍后执行");
         return;
@@ -233,22 +263,10 @@ void QuerySessionController::dispatch(QueryPane &pane, const QString &sql, Mode 
         emit statusChanged("请先选择或新建数据库连接");
         return;
     }
-    const auto review = pane.property("aiReviewId").toString();
-    if (!review.isEmpty() && mode == Mode::Run && action == quesail::TransactionAction::None) {
-        const auto workspace = pane.property("aiReviewWorkspace").toString();
-        bool allowed = false;
-        try {
-            allowed = connections_.sshEnvironment(*profile) != quesail::SshEnvironment::Production &&
-                quesail::canExecuteAgentReview(workspace, review, sql, *profile,
-                    quesail::metadataDatabase(*profile, pane.database), pane.schema);
-            if (!allowed)
-                quesail::updateAgentReviewResult(workspace, review, "edited");
-        } catch (const std::exception &) {}
-        if (!allowed) {
-            pane.setProperty("aiReviewId", QString());
-            emit statusChanged("审核 SQL 或连接范围已变化。请重新审核，或手动检查再执行。");
-            return;
-        }
+    if (authorization && !authorized(authorization, pane, sql)) {
+        emit statusChanged("SQL 或连接授权已变化，请重新检查执行范围。");
+        authorization->finish("blocked");
+        return;
     }
     const bool analyzeOnly = mode == Mode::Analyze;
     const QPointer<QueryPane> alive(&pane);
@@ -261,6 +279,13 @@ void QuerySessionController::dispatch(QueryPane &pane, const QString &sql, Mode 
         if (!authenticated || !alive || !workspace_.prepareContext(pane) ||
             !alive || pane.profileId != id || pane.property("closingWorkspace").toBool())
             return;
+        if (authorization && (!authorized(authorization, pane, sql) ||
+            quesail::agentProfileIdentity(*authenticated) != quesail::agentProfileIdentity(target) ||
+            authenticated->readOnly)) {
+            emit statusChanged("原连接或数据库已变化。");
+            authorization->finish("blocked");
+            return;
+        }
         target = *authenticated;
         if (!bindings.isEmpty() && (target.driver != originalDriver ||
             pane.database != originalDatabase || pane.schema != originalSchema)) {
@@ -305,10 +330,13 @@ void QuerySessionController::dispatch(QueryPane &pane, const QString &sql, Mode 
         const bool measure = policy.previewBeforeRun && !pane.hasActiveTransaction() &&
             !pane.sessionContextChanged && pane.transactionState != quesail::TransactionState::Unknown;
         safetyReviews_.insert(&pane, stop);
+        if (authorization)
+            safetySql_.insert(&pane, authorization);
         pane.setSafetyReviewPending(true);
         emit statusChanged("正在检查写入风险…");
         safety_.assess(target, options.schema, sql, options.bindings, policy, measure, false, stop,
-            [this, alive, target, sql, limits, options, stop, policy, revision, scopeDatabase, source, review]
+            [this, alive, target, sql, limits, options, stop, policy, revision, scopeDatabase, source,
+             authorization = std::exchange(authorization, {})]
             (QuerySafetyController::Findings findings) {
                 const auto valid = [&] {
                     return alive && safetyReviews_.value(alive.data()) == stop &&
@@ -320,11 +348,14 @@ void QuerySessionController::dispatch(QueryPane &pane, const QString &sql, Mode 
                 const auto finish = [&] {
                     if (alive && safetyReviews_.value(alive.data()) == stop) {
                         safetyReviews_.remove(alive.data());
+                        safetySql_.remove(alive.data());
                         alive->setSafetyReviewPending(false);
                     }
                 };
                 if (!valid()) {
                     finish();
+                    if (authorization)
+                        authorization->finish("cancelled");
                     emit statusChanged("SQL 或连接上下文已改变，请重新运行");
                     return;
                 }
@@ -339,44 +370,36 @@ void QuerySessionController::dispatch(QueryPane &pane, const QString &sql, Mode 
                         alive->messages->appendPlainText("已取消执行，原 SQL 未发送到驱动。");
                         alive->resultTabs->setCurrentWidget(alive->messages);
                     }
+                    if (authorization)
+                        authorization->finish("cancelled");
                     emit statusChanged(confirmed ? "SQL 或连接上下文已改变，请重新运行" : "已取消危险语句执行");
                     return;
                 }
-                if (!review.isEmpty()) {
-                    const auto reviewWorkspace = alive->property("aiReviewWorkspace").toString();
-                    const auto *liveProfile = profileFor(target.id);
-                    bool authorized = false;
-                    try {
-                        authorized = liveProfile && connections_.sshEnvironment(*liveProfile) != quesail::SshEnvironment::Production &&
-                            quesail::canExecuteAgentReview(reviewWorkspace, review, sql, *liveProfile,
-                                quesail::metadataDatabase(*liveProfile, scopeDatabase), options.schema);
-                        if (!authorized)
-                            quesail::updateAgentReviewResult(reviewWorkspace, review, "cancelled");
-                    } catch (const std::exception &) {}
-                    if (!authorized) {
-                        alive->setProperty("aiReviewId", QString());
-                        emit statusChanged("MCP 授权已变化，请重新提交 SQL 审核。");
-                        return;
-                    }
-                }
                 alive->editor->setLiveSafetyMarks({});
-                execute(*alive, target, sql, limits, options, source);
+                execute(*alive, target, sql, limits, options, source, authorization);
             }, previewMessages(alive, false));
         return;
     }
-    execute(pane, target, sql, limits, options, source);
+    execute(pane, target, sql, limits, options, source, std::exchange(authorization, {}));
 }
 
 void QuerySessionController::execute(QueryPane &pane, const quesail::ConnectionProfile& target,
         const QString& sql, quesail::QueryLimits limits, const quesail::QueryExecutionOptions& options,
-        const QueryMessageSource& source) {
+        const QueryMessageSource& source, Authorization authorization) {
+    if (authorization && !authorized(authorization, pane, sql)) {
+        emit statusChanged("SQL 或连接授权已变化，请重新检查执行范围。");
+        authorization->finish("blocked");
+        return;
+    }
     if (!service_.run(target, sql, limits, options)) {
+        if (authorization)
+            authorization->finish("cancelled");
         emit statusChanged("最多同时执行 4 个查询、保留 16 个查询会话；请等待执行完成或关闭不用的查询会话后重试");
         return;
     }
     QElapsedTimer submitted;
     submitted.start();
-    pending_.insert(pane.sessionId, {&pane, target.id, target.database, source, submitted});
+    pending_.insert(pane.sessionId, {&pane, target.id, target.database, source, submitted, std::move(authorization)});
     if (!options.analyzeOnly)
         pane.sessionDatabase = target.database;
     pane.startExecution(options.analyzeOnly, options.transaction);
@@ -468,17 +491,6 @@ void QuerySessionController::complete(const quesail::QueryOutcome &outcome) {
                                   ? profileFor(outcome.profileId) : nullptr;
         const bool hasPreview = request.pane->hasQueryPreview();
         request.pane->applyOutcome(outcome, message, profile, request.source);
-        const auto review = request.pane->property("aiReviewId").toString();
-        if (!review.isEmpty() && !outcome.analyzedOnly && !outcome.explained &&
-            outcome.transactionAction == quesail::TransactionAction::None) {
-            const auto state = outcome.result.cancelled ? "cancelled" :
-                !outcome.result.error.isEmpty() ? "failed" :
-                outcome.transactionState == quesail::TransactionState::Active ? "transaction_open" : "executed";
-            try {
-                quesail::updateAgentReviewResult(request.pane->property("aiReviewWorkspace").toString(), review, state);
-            } catch (const std::exception &) {}
-            request.pane->setProperty("aiReviewId", QString());
-        }
         if (!hasPreview && request.submitted.isValid() && !result.cancelled && result.error.isEmpty()) {
             for (const auto &part : outcome.results)
                 if (!part.rows.isEmpty()) {
@@ -487,6 +499,9 @@ void QuerySessionController::complete(const quesail::QueryOutcome &outcome) {
                 }
         }
     }
+    if (request.authorization)
+        request.authorization->finish(result.cancelled ? "cancelled" : !result.error.isEmpty() ? "failed" :
+            outcome.transactionState == quesail::TransactionState::Active ? "transaction_open" : "executed");
     constexpr qint64 budget = 64 * 1024 * 1024;
     QVector<QueryPane *> inactive;
     qint64 bytes = 0;
@@ -519,14 +534,21 @@ void QuerySessionController::complete(const quesail::QueryOutcome &outcome) {
                                                                    : message);
     }
     emit activityChanged();
-    if (!inlineError && !outcome.analyzedOnly && !result.error.isEmpty() && !result.cancelled)
+    if (!inlineError && !request.authorization && !outcome.analyzedOnly && !result.error.isEmpty() && !result.cancelled)
         emit errorOccurred("SQL 执行失败", result.error);
     emit operationFinished();
 }
 
-void QuerySessionController::cancel(QueryPane &pane) {
-    if (auto stop = safetyReviews_.take(&pane)) {
+void QuerySessionController::cancelSafety(QueryPane *pane) {
+    if (auto stop = safetyReviews_.take(pane))
         stop->store(true);
+    if (auto authorization = safetySql_.take(pane))
+        authorization->finish("cancelled");
+}
+
+void QuerySessionController::cancel(QueryPane &pane) {
+    if (safetyReviews_.contains(&pane)) {
+        cancelSafety(&pane);
         pane.setSafetyReviewPending(false);
         return;
     }
@@ -543,8 +565,8 @@ bool QuerySessionController::release(QueryPane &pane, bool confirm) {
                               QMessageBox::Yes | QMessageBox::Cancel,
                               QMessageBox::Cancel) != QMessageBox::Yes)
         return false;
-    if (auto stop = safetyReviews_.take(&pane)) {
-        stop->store(true);
+    if (safetyReviews_.contains(&pane)) {
+        cancelSafety(&pane);
         pane.setSafetyReviewPending(false);
     }
     if (liveSafetyPane_ == &pane) refreshLiveSafety();
@@ -576,8 +598,8 @@ void QuerySessionController::resetScope(const QString &id, const QString *databa
     for (int i = 0; i < tabs_.count(); ++i)
         if (auto *pane = qobject_cast<QueryPane *>(tabs_.widget(i));
             pane && pane->profileId == id && (!database || pane->sessionDatabase == *database)) {
-            if (auto stop = safetyReviews_.take(pane)) {
-                stop->store(true);
+            if (safetyReviews_.contains(pane)) {
+                cancelSafety(pane);
                 pane->setSafetyReviewPending(false);
             }
             pane->resetSession();

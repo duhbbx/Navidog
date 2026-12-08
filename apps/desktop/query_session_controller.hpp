@@ -12,6 +12,7 @@
 #include <QThreadPool>
 #include <QTimer>
 #include <functional>
+#include <memory>
 
 class ConnectionController;
 class QTabWidget;
@@ -36,6 +37,9 @@ public:
     static QString createLocalResultSessionId();
     void bind(QueryPane &);
     void run(QueryPane &, const QString &sql, int documentStart = -1);
+    using SqlPermission = std::function<bool(const quesail::ConnectionProfile &, const QString &, const QString &)>;
+    using SqlFinished = std::function<void(const QString &state)>;
+    void runAuthorizedSql(QueryPane &, const QString &sql, SqlPermission, SqlFinished);
     bool runWithInlineErrors(const quesail::ConnectionProfile&, const QString&, quesail::QueryLimits,
                              const quesail::QueryExecutionOptions&);
     void runEditor(QueryPane &);
@@ -59,19 +63,28 @@ signals:
 
 private:
     enum class Mode { Run, Analyze, Explain };
+    struct AuthorizedSql {
+        SqlPermission allowed;
+        SqlFinished finished;
+        void finish(const QString &state);
+    };
+    using Authorization = std::shared_ptr<AuthorizedSql>;
     struct Request {
         QPointer<QueryPane> pane;
         QString profileId, database;
         QueryMessageSource source;
         QElapsedTimer submitted;
+        Authorization authorization;
     };
     const quesail::ConnectionProfile *profileFor(const QString &id) const;
     void submit(QueryPane &, const QString &, Mode, int documentStart = -1,
                 quesail::TransactionAction = quesail::TransactionAction::None);
     void dispatch(QueryPane&, const QString&, Mode, quesail::TransactionAction, const QueryMessageSource&,
-                  QVector<quesail::BoundQueryStatement> = {});
+                  QVector<quesail::BoundQueryStatement> = {}, Authorization = {});
     void execute(QueryPane&, const quesail::ConnectionProfile&, const QString&, quesail::QueryLimits,
-                 const quesail::QueryExecutionOptions&, const QueryMessageSource&);
+                 const quesail::QueryExecutionOptions&, const QueryMessageSource&, Authorization = {});
+    bool authorized(const Authorization &, const QueryPane &, const QString &) const;
+    void cancelSafety(QueryPane *);
     void checkLiveSafety();
     void complete(const quesail::QueryOutcome &);
     void resetScope(const QString &id, const QString *database);
@@ -88,6 +101,7 @@ private:
     quesail::Cancellation liveSafetyCancel_;
     QPointer<QueryPane> liveSafetyPane_;
     QHash<QueryPane*, quesail::Cancellation> safetyReviews_;
+    QHash<QueryPane*, Authorization> safetySql_;
     QHash<QString, Request> pending_;
     QSet<QString> inlineErrorSessions_;
     QThreadPool parameterChecks_;

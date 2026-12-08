@@ -445,6 +445,13 @@ private slots:
         QCOMPARE(submit("DELETE FROM agent_values WHERE 1=1").code, QString("INVALID_SQL"));
         QCOMPARE(submit("CREATE TABLE review_first(id INTEGER PRIMARY KEY)").code, QString("INVALID_SQL"));
         QVERIFY(submit("UPDATE agent_values SET note='one' WHERE id=1"));
+        const auto direct = [&](const QString &sql) {
+            return canExecuteAgentDirectSql(f.workspace, sql, f.profile, f.profile.database, "main");
+        };
+        QVERIFY(direct("UPDATE agent_values SET note='one' WHERE id=1"));
+        QVERIFY(!direct("DELETE FROM agent_values WHERE 1=1"));
+        QVERIFY(!direct("CREATE TABLE review_first(id INTEGER PRIMARY KEY)"));
+        QCOMPARE(agentReviews(f.workspace).size(), 1);
 
         setAgentDefaultPermission(policy, AgentPermission::FullAccess);
         setAgentPermission(policy, other, AgentPermission::ReadOnly);
@@ -466,6 +473,7 @@ private slots:
             "CREATE INDEX review_lookup ON review_second(id);\n"
             "CREATE TRIGGER review_copy AFTER INSERT ON review_first BEGIN "
             "INSERT INTO review_third(id) VALUES (NEW.id); END;";
+        QVERIFY(direct(script));
         const auto requested = submit(script);
         QVERIFY2(requested, qPrintable(requested.code + " " + requested.message));
         QCOMPARE(requested.data.value("statements").toInt(), 5);
@@ -477,6 +485,7 @@ private slots:
         setAgentDefaultPermission(policy, AgentPermission::ReadOnly);
         saveAgentPolicy(f.workspace, policy);
         QVERIFY(authorizeAgentReview(f.workspace, id, script, true).isEmpty());
+        QVERIFY(!direct(script));
         setAgentDefaultPermission(policy, AgentPermission::FullAccess);
         saveAgentPolicy(f.workspace, policy);
         QVERIFY(!authorizeAgentReview(f.workspace, id, script, true).isEmpty());

@@ -1,6 +1,7 @@
 #pragma once
 #include "agent_access.hpp"
 #include <QObject>
+#include <QSet>
 #include <memory>
 
 class QProcess;
@@ -28,6 +29,7 @@ signals:
     void completed(const QString &answer);
     void versionReady(const QString &version);
     void failed(const QString &message);
+    void reviewSubmitted(const QString &id);
     void toolObserved(const QString &name, const QJsonObject &arguments);
 
 private:
@@ -39,6 +41,7 @@ private:
     std::unique_ptr<QTemporaryDir> runDirectory_;
     QByteArray output_;
     QString answer_;
+    QSet<QString> reviewCalls_;
     QString error_;
     AiCliKind kind_ = AiCliKind::Codex;
     bool probe_ = false, cancelled_ = false;
