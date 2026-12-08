@@ -37,7 +37,9 @@ QJsonObject sqlExecutionTool(const QString &workspace) {
              "Call this tool alone, with only the SQL text. The desktop validates the batch in "
              "the bound database and schema and applies its normal execution policy. "
              "Wait for the execution receipt before describing the outcome. "
-             "A preflight rejection can be corrected. After dispatch, submit a corrected batch only when "
+             "A preflight rejection means no SQL was sent to the database. Repair the rejected statement "
+             "using equivalent syntax for the bound dialect, preserve the other statements, and resubmit the batch. "
+             "After dispatch, submit a corrected batch only when "
              "the execution receipt has canRetry=true. Use its error detail to fix the batch, then make one corrected attempt."},
             {"inputSchema", QJsonObject{{"type", "object"}, {"properties", QJsonObject{{"sql", sql}}},
                 {"required", QJsonArray{"sql"}}, {"additionalProperties", false}}}};

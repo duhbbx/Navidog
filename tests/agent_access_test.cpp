@@ -930,6 +930,13 @@ private slots:
         QVERIFY(validationError("ALTER SEQUENCE app.agent_id_seq CACHE (1 + 2)").contains("必须使用数字常量"));
         QVERIFY(validationError(ddl + "; CREATE SEQUENCE other.agent_id_seq AS bigint").contains("第 2 条 SQL · 对象超出"));
         QVERIFY(validationError("CREATE SEQUENCE app.agent_id_seq AS text").contains("第 1 条 SQL · 语法校验未通过"));
+        const auto malformedIndex = ddl + ";\nCREATE INDEX agent_index (id)";
+        const auto malformedIndexError = validationError(malformedIndex);
+        QVERIFY(malformedIndexError.contains("第 2 条 SQL"));
+        QVERIFY(malformedIndexError.contains("expected 'ON'"));
+        QVERIFY(malformedIndexError.contains("第 26 列"));
+        QVERIFY(malformedIndexError.contains("CREATE INDEX agent_index (id)"));
+        QVERIFY(validationError(ddl + ";\nCREATE INDEX agent_index ON app.agent_items (id)").isEmpty());
         QString oversizedScript;
         for (int i = 0; i < 13; ++i)
             oversizedScript += ddl + ";\n";

@@ -941,6 +941,8 @@ printf '%s\n' '{"type":"item.completed","item":{"type":"agent_message","text":"C
                                "INSERT INTO main.harness_receipts VALUES (7);";
         const QString failingScript = "INSERT INTO main.harness_receipts VALUES (11);\n"
                                       "INSERT INTO main.harness_missing VALUES (12);";
+        const QString malformedIndex = "CREATE INDEX harness_index (id);";
+        const QString correctedIndex = "CREATE INDEX harness_index ON harness_receipts (id);";
         const QString firstProgress = "我会先准备测试表。";
         const QString secondProgress = "我会按当前模式修正对象名。";
         QTcpServer server;
@@ -983,6 +985,10 @@ printf '%s\n' '{"type":"item.completed","item":{"type":"agent_message","text":"C
                     reply = sqlCall(step, "INSERT INTO main.harness_receipts VALUES (11);");
                 else if (step == 9)
                     reply = sqlCall(step, "DELETE FROM main.harness_receipts;");
+                else if (step == 11)
+                    reply = sqlCall(step, malformedIndex);
+                else if (step == 13)
+                    reply = sqlCall(step, correctedIndex);
                 else
                     reply = {{"content", "已完成。\n\n```sql\nINSERT INTO main.harness_receipts VALUES (10);\n```"}};
                 const QJsonObject usage{{"prompt_tokens", 51}, {"completion_tokens", 9}};
@@ -1123,6 +1129,26 @@ printf '%s\n' '{"type":"item.completed","item":{"type":"agent_message","text":"C
         QCOMPARE(rows.size(), 2);
         QCOMPARE(rows.first().first().toInt(), 7);
         QCOMPARE(rows.last().first().toInt(), 11);
+
+        tabs->setCurrentWidget(original);
+        question->setPlainText("创建测试索引");
+        send->click();
+        QTRY_VERIFY(send->isVisible() && requests.size() == 12);
+        const auto rejectedIndex = receipt(11).value("error").toObject();
+        QCOMPARE(rejectedIndex.value("code").toString(), QString("SQL_PREFLIGHT_REJECTED"));
+        const auto detail = rejectedIndex.value("message").toString();
+        QVERIFY2(detail.contains("expected 'ON'"), qPrintable(detail));
+        QVERIFY(detail.contains("附近 SQL"));
+
+        tabs->setCurrentWidget(original);
+        question->setPlainText("修正上次的错误并继续执行");
+        send->click();
+        QTRY_VERIFY(send->isVisible() && requests.size() == 14);
+        const auto followUp = QJsonDocument(requests.at(12).value("messages").toArray()).toJson(QJsonDocument::Compact);
+        QVERIFY(followUp.contains("expected 'ON'"));
+        QVERIFY(followUp.contains(malformedIndex.toUtf8()));
+        QVERIFY(!followUp.contains("harness_missing"));
+        QCOMPARE(receipt(13).value("state").toString(), QString("executed"));
     }
 
     void aiExecutesSqlFromChatOnTheOriginalDatabase() {

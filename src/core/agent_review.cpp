@@ -44,9 +44,28 @@ QString proposedStatementError(DatabaseKind driver, const QString &database, con
             return QStringLiteral("DO 匿名块可在运行时生成 SQL，AI 无法逐条核对目标范围。请打开 SQL 草稿，在查询页确认后运行。");
     }
     const auto parsed = sql::compiler::compile(dialect->dialect, std::string(source));
-    if (!parsed->syntaxValid || parsed->statements.size() != 1)
-        return parsed->diagnostics.empty() ? QStringLiteral("语法校验未通过。") :
-            QStringLiteral("语法校验未通过 · %1").arg(QString::fromStdString(parsed->diagnostics.front().message));
+    if (!parsed->syntaxValid || parsed->statements.size() != 1) {
+        if (parsed->diagnostics.empty())
+            return QStringLiteral("语法校验未通过。");
+        const auto &diagnostic = parsed->diagnostics.front();
+        const auto offset = std::min(diagnostic.range.begin, source.size());
+        const auto position = parsed->source.position(offset);
+        const auto lineStart = offset - (position.byteColumn - 1);
+        const auto lineEnd = std::min(source.find_first_of("\r\n", offset), source.size());
+        const auto column = QString::fromUtf8(source.data() + lineStart, qsizetype(offset - lineStart)).size();
+        const auto line = QString::fromUtf8(source.data() + lineStart, qsizetype(lineEnd - lineStart));
+        auto start = qMax<qsizetype>(0, column - 80);
+        if (start < line.size() && line.at(start).isLowSurrogate())
+            --start;
+        auto nearby = line.mid(start, 160);
+        if (!nearby.isEmpty() && nearby.back().isHighSurrogate())
+            nearby.chop(1);
+        auto detail = QStringLiteral("语法校验未通过 · %1（语句内第 %2 行，第 %3 列）")
+            .arg(QString::fromStdString(diagnostic.message)).arg(position.line).arg(column + 1);
+        if (!nearby.trimmed().isEmpty())
+            detail += QStringLiteral("\n附近 SQL\n") + nearby;
+        return detail;
+    }
     const auto expected = agentUsesPostgresSql(driver) ? (schema.isEmpty() ? QString("public") : schema) :
                           driver == DatabaseKind::SQLite ? QString("main") : database;
     const auto scopeError = QStringLiteral("对象超出当前授权范围（%1）。").arg(expected);

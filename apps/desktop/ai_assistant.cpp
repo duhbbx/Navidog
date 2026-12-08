@@ -3780,6 +3780,7 @@ QJsonArray AiAssistant::conversationHistory(const AiQueryContext &context, const
         return history;
     const auto target = conversationModelTarget(profile);
     std::optional<QHash<QString, QString>> reviewStates;
+    bool seenScopedSqlAttempt = false;
     for (auto it = turns_.crbegin(); it != turns_.crend() && history.size() < 16; ++it) {
         const auto &prior = *it;
         if (prior.session != sessionId_ || prior.modelId != profile.id || prior.modelTarget != target)
@@ -3797,8 +3798,25 @@ QJsonArray AiAssistant::conversationHistory(const AiQueryContext &context, const
         if (!prior.error.isEmpty())
             reply += "\n[The earlier response did not finish.]";
         QJsonArray sqlActions;
-        if (!prior.directId.isEmpty() && prior.directState != "ready")
-            sqlActions.append(QJsonObject{{"action", "direct_execution"}, {"state", prior.directState}});
+        if (!prior.directId.isEmpty() && prior.directState != "ready") {
+            QJsonObject status{{"action", "direct_execution"}, {"state", prior.directState}};
+            if (!changedScope && !seenScopedSqlAttempt && prior.directState != "not_run") {
+                seenScopedSqlAttempt = true;
+                if (prior.directState == "blocked" || prior.directState == "failed") {
+                    if (!prior.directDetail.isEmpty())
+                        status.insert("error", prior.directDetail.left(1800));
+                    const auto sql = prior.submittedSql;
+                    if (!sql.isEmpty()) {
+                        const auto limit = qMin(12000, byteBudget / 2);
+                        if (sql.toUtf8().size() <= limit)
+                            status.insert("sql", sql);
+                        else
+                            status.insert("sqlExcerpt", excerptForHistory(sql, qMin(limit / 3, 3600)));
+                    }
+                }
+            }
+            sqlActions.append(status);
+        }
         if (!prior.reviews.isEmpty() && !reviewStates) {
             reviewStates.emplace();
             try {
@@ -3943,7 +3961,9 @@ QJsonArray AiAssistant::messages(const AiQueryContext &context, QString *memoryF
             content += "\nUse earlier turns as conversational context. A historicalDatabaseContext field describes an earlier target. "
                        "Quesail desktop SQL status records what happened after an earlier reply. The state not_run "
                        "means no SQL was sent to the database. Describe statuses in the user's language without "
-                       "quoting internal identifiers. Use only the latest request's database and schema for the current operation.";
+                       "quoting internal identifiers. When the user asks to continue a blocked or failed attempt, "
+                       "use the recorded SQL and error to diagnose it. An sqlExcerpt is incomplete and cannot be run as a full batch. "
+                       "Use only the latest request's database and schema for the current operation.";
         if (!task.isEmpty())
             content += "\nSelected operation, subject to the preceding scope and tool rules:\n" + task;
         if (!chatPreferences_.globalPrompt.isEmpty())
