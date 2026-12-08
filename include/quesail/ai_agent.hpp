@@ -27,6 +27,7 @@ public:
 signals:
     void retryScheduled(int attempt, int delayMs);
     void answerDelta(const QString &text);
+    void toolProgress(const QString &text);
     void answerReset();
     void completed(const QString &answer);
     void failed(const QString &message);
@@ -59,6 +60,7 @@ private:
     QHash<QByteArray, int> repeatedCalls_;
     SqlExecution executeSql_;
     QString pendingSqlCall_;
+    QString rolledBackSql_;
     quint64 generation_ = 0;
     qint64 inputTokens_ = 0, outputTokens_ = 0;
     int estimatedInput_ = 0;

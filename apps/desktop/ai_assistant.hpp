@@ -169,7 +169,7 @@ private:
         AiQueryContext context;
         QString modelId, modelName, modelTarget, session, title, question, answer, timestamp, error, trace;
         QStringList reviews;
-        QString directId, directState, directDetail, submittedSql, traceSummary, memoryFingerprint;
+        QString directId, directState, directDetail, submittedSql, traceSummary, memoryFingerprint, agentProgress;
         bool requestReview = false;
         bool structuredDirect = false;
         bool pinned = false;
@@ -192,6 +192,7 @@ private:
     QWidget *pendingCard_ = nullptr;
     bool followTranscript_ = true;
     QTextBrowser *pendingReply_ = nullptr;
+    QTextBrowser *pendingProgress_ = nullptr;
     QLabel *streamStatus_ = nullptr;
     QTimer *renderTimer_;
     qsizetype streamedLength_ = 0;

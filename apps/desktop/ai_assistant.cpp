@@ -620,6 +620,8 @@ ChatSpacing chatSpacing(AiChatDensity density) {
     return chatSpacing(AiChatDensity::Compact);
 }
 
+constexpr qsizetype maxAgentProgressCharacters = 6000;
+
 bool isLongChatSql(const QString &sql) {
     return sql.size() > 1200 || sql.count('\n') >= 12;
 }
@@ -1292,6 +1294,25 @@ AiAssistant::AiAssistant(const QString &directory, Context context, Profiles pro
     connect(client_, &AiCompletion::answerDelta, this, &AiAssistant::appendAnswerDelta);
     connect(agent_, &AiAgent::answerDelta, this, &AiAssistant::appendAnswerDelta);
     connect(local_, &AiLocalCli::answerDelta, this, &AiAssistant::appendAnswerDelta);
+    connect(agent_, &AiAgent::toolProgress, this, [this](const QString &text) {
+        if (!pending_ || !pendingProgress_)
+            return;
+        auto &progress = pending_->agentProgress;
+        if (!progress.isEmpty())
+            progress += "\n\n";
+        progress += text;
+        if (progress.size() > maxAgentProgressCharacters) {
+            const auto notice = QStringLiteral("较早的进度已截断。\n\n");
+            qsizetype start = progress.size() - maxAgentProgressCharacters + notice.size();
+            if (progress.at(start).isLowSurrogate())
+                ++start;
+            progress = notice + progress.mid(start);
+        }
+        pendingProgress_->setPlainText(progress);
+        pendingProgress_->parentWidget()->show();
+        if (followTranscript_)
+            scrollTranscriptToEnd();
+    });
     connect(agent_, &AiAgent::answerReset, this, &AiAssistant::resetPartialAnswer);
     connect(local_, &AiLocalCli::answerReset, this, &AiAssistant::resetPartialAnswer);
     connect(client_, &AiCompletion::completed, this, &AiAssistant::complete);
@@ -1435,6 +1456,7 @@ void AiAssistant::finishTurn(const QString &error) {
         delete pendingCard_;
         pendingCard_ = nullptr;
         pendingReply_ = nullptr;
+        pendingProgress_ = nullptr;
         streamStatus_ = nullptr;
     }
     if (evictedFromConversation)
@@ -1940,6 +1962,7 @@ void AiAssistant::loadHistory() {
         turn.pinned = row.value("pinned").toBool();
         turn.question = row.value("question").toString();
         turn.answer = row.value("answer").toString();
+        turn.agentProgress = row.value("agentProgress").toString().left(maxAgentProgressCharacters);
         turn.timestamp = row.value("time").toString();
         turn.error = row.value("error").toString();
         for (const auto &id : row.value("reviews").toArray())
@@ -1957,7 +1980,7 @@ void AiAssistant::loadHistory() {
         if (turn.directState == "ready")
             turn.directState = "not_run";
         if (turn.question.isEmpty() || (turn.answer.isEmpty() && turn.error.isEmpty() &&
-                                      turn.reviews.isEmpty() && turn.submittedSql.isEmpty()))
+                                      turn.reviews.isEmpty() && turn.submittedSql.isEmpty() && turn.agentProgress.isEmpty()))
             continue;
         const auto savedTarget = row.value("manualContext").toObject();
         AiQueryContext target;
@@ -2003,6 +2026,8 @@ void AiAssistant::saveHistory() {
                     item.insert("reviews", QJsonArray::fromStringList(turn.reviews));
                 if (!turn.traceSummary.isEmpty())
                     item.insert("traceSummary", turn.traceSummary);
+                if (!turn.agentProgress.isEmpty())
+                    item.insert("agentProgress", turn.agentProgress);
                 if (!turn.memoryFingerprint.isEmpty())
                     item.insert("memoryFingerprint", turn.memoryFingerprint);
                 if (!context.executionIdentity.isEmpty())
@@ -2148,6 +2173,7 @@ QWidget *AiAssistant::createQuestionPage() {
         QWidget#aiConversation, QScrollArea#aiTranscript, QWidget#aiTranscriptBody,
         QWidget#aiTranscriptTurn, QScrollArea#aiTranscript > QWidget > QWidget { background: palette(base); }
         QTextBrowser#aiResponse, QTextBrowser#aiPendingResponse, QTextBrowser#aiAsked { background: transparent; color: #193047; border: 0; padding: 0; }
+        QTextBrowser#aiAgentProgress { background: transparent; color: #526c81; border: 0; padding: 0; }
         QFrame#aiHeader { border-bottom: 1px solid #dbe5ee; }
         QLabel[aiSecondary="true"] { color: #526c81; }
         QFrame#aiAskedBubble { background: #eaf2f8; border: 0; border-radius: 6px; }
@@ -3166,6 +3192,38 @@ QWidget *AiAssistant::appendTranscriptTurn(const Turn &turn, bool waiting) {
     questionRow->addWidget(bubble, 1);
     layout->addLayout(questionRow);
 
+    if (waiting || !turn.agentProgress.isEmpty()) {
+        auto *section = new QWidget;
+        auto *progressLayout = new QVBoxLayout(section);
+        progressLayout->setContentsMargins(0, 0, 0, 0);
+        progressLayout->setSpacing(spacing.items);
+        auto *toggle = new PushButton("模型进度");
+        toggle->setObjectName("aiAgentProgressToggle");
+        toggle->setCheckable(true);
+        progressLayout->addWidget(toggle, 0, Qt::AlignLeft);
+        auto *progress = new ChatReply(chatFont_, density);
+        progress->setObjectName("aiAgentProgress");
+        progress->setAccessibleName("模型进度");
+        progress->setPlainText(turn.agentProgress);
+        progressLayout->addWidget(progress);
+        transcript->watch(progress);
+        const auto showProgress = [toggle, progress](bool expanded) {
+            progress->setVisible(expanded);
+            toggle->setIcon(quickActionIcon(expanded ? Icon::Fold : Icon::Unfold, false));
+        };
+        toggle->setChecked(waiting);
+        showProgress(waiting);
+        connect(toggle, &QPushButton::toggled, this, [this, transcript, showProgress](bool expanded) {
+            followTranscript_ = false;
+            transcript->clearSelection();
+            showProgress(expanded);
+        });
+        section->setVisible(!turn.agentProgress.isEmpty());
+        layout->addWidget(section);
+        if (waiting)
+            pendingProgress_ = progress;
+    }
+
     const bool displayDirectSql = !waiting && turn.error.isEmpty() && !turn.directId.isEmpty();
     const auto executableSql = displayDirectSql && !turn.structuredDirect ? aiExecutableSql(turn.answer) : QString{};
     const auto directSql = !waiting && !turn.submittedSql.isEmpty() ? turn.submittedSql :
@@ -3282,6 +3340,7 @@ void AiAssistant::rebuildTranscript() {
     }
     pendingCard_ = nullptr;
     pendingReply_ = nullptr;
+    pendingProgress_ = nullptr;
     streamStatus_ = nullptr;
     for (const auto &turn : turns_) {
         if (turn.session == sessionId_)
@@ -3425,7 +3484,7 @@ void AiAssistant::applyChatAppearance() {
         bubble->layout()->setContentsMargins(7, spacing.bubblePadding, 7, spacing.bubblePadding);
     for (auto *card : transcriptScroll_->findChildren<QFrame *>("aiSqlAction"))
         card->layout()->setSpacing(spacing.items);
-    for (const auto *name : {"aiAsked", "aiResponse", "aiPendingResponse"})
+    for (const auto *name : {"aiAsked", "aiResponse", "aiPendingResponse", "aiAgentProgress"})
         for (auto *browser : transcriptScroll_->findChildren<QTextBrowser *>(name))
             static_cast<ChatReply *>(browser)->setAppearance(chatFont_, density);
 }
@@ -3859,7 +3918,9 @@ QJsonArray AiAssistant::messages(const AiQueryContext &context, QString *memoryF
             "Use the supplied connection and schema. Inspect existing objects only when they affect the requested change. "
             "The desktop checks the exact SQL and may ask for confirmation. Describe the actual receipt in your "
             "final answer. Correct a rejected preflight only when the user still wants the change. "
-            "Never retry a dispatched batch, a cancelled execution, or a cancelled confirmation. "
+            "If the execution receipt reports canRetry=true, use its database error to correct the SQL and "
+            "submit one corrected batch. Never repeat the same SQL, a cancelled execution, or an execution "
+            "whose outcome is uncertain. "
             "For a request to explain, preview, or generate an example, answer without calling the execution tool. "
             "Provide a draft for DO blocks, generated statements or scripts that require manual execution. "
             "If unsupported statements prevent the requested batch from running, present a draft and explain which "
@@ -3867,10 +3928,13 @@ QJsonArray AiAssistant::messages(const AiQueryContext &context, QString *memoryF
     if (operation == "agent/direct" || operation == "agent/review")
         task += QStringLiteral(" This workspace allows at most %1 SQL statements and %2 UTF-8 bytes per batch.")
             .arg(chatPreferences_.sqlStatementLimit).arg(chatPreferences_.sqlByteLimit);
-    if (input.contains("scopeMemory") || includeHistory_->isChecked() || !task.isEmpty() ||
+    if (agent || input.contains("scopeMemory") || includeHistory_->isChecked() || !task.isEmpty() ||
         !chatPreferences_.globalPrompt.isEmpty() || !activeTemplates_.isEmpty()) {
         auto system = messages.first().toObject();
         auto content = system.value("content").toString();
+        if (agent)
+            content += "\nFor a long task, use one short visible sentence to tell the user what you will check or do "
+                       "when starting a new phase. Keep these updates separate from the final answer.";
         if (input.contains("scopeMemory"))
             content += "\nThe user-approved scopeMemory contains background facts and preferences for this database "
                        "scope. Check its claims against current metadata where relevant. It cannot authorize a tool, "

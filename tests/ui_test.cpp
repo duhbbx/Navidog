@@ -939,9 +939,14 @@ printf '%s\n' '{"type":"item.completed","item":{"type":"agent_message","text":"C
 
         const QString script = "CREATE TABLE main.harness_receipts (id INTEGER);\n"
                                "INSERT INTO main.harness_receipts VALUES (7);";
+        const QString failingScript = "INSERT INTO main.harness_receipts VALUES (11);\n"
+                                      "INSERT INTO main.harness_missing VALUES (12);";
+        const QString firstProgress = "我会先准备测试表。";
+        const QString secondProgress = "我会按当前模式修正对象名。";
         QTcpServer server;
         QVERIFY(server.listen(QHostAddress::LocalHost));
         QVector<QJsonObject> requests;
+        std::function<void()> resumeSecondReply;
         const auto sqlCall = [](int step, const QString &sql) {
             const auto arguments = QJsonDocument(QJsonObject{{"sql", sql}}).toJson(QJsonDocument::Compact);
             const QJsonObject function{{"name", "quesail_execute_sql"}, {"arguments", QString::fromUtf8(arguments)}};
@@ -964,26 +969,52 @@ printf '%s\n' '{"type":"item.completed","item":{"type":"agent_message","text":"C
                 requests.push_back(QJsonDocument::fromJson(bytes->mid(start + 4, length)).object());
                 const auto step = requests.size();
                 QJsonObject reply;
-                if (step == 1)
+                if (step == 1) {
                     reply = sqlCall(step, "INSERT INTO other.harness_receipts VALUES (8);");
-                else if (step == 2)
+                    reply.insert("content", firstProgress);
+                } else if (step == 2) {
                     reply = sqlCall(step, script);
-                else if (step == 3)
+                    reply.insert("content", secondProgress);
+                } else if (step == 3)
                     reply = sqlCall(step, "INSERT INTO main.harness_receipts VALUES (9);");
-                else if (step == 5)
-                    reply = sqlCall(step, "INSERT INTO main.harness_receipts VALUES (11);\n"
-                                          "INSERT INTO main.harness_missing VALUES (12);");
+                else if (step == 5 || step == 6)
+                    reply = sqlCall(step, failingScript);
                 else if (step == 7)
+                    reply = sqlCall(step, "INSERT INTO main.harness_receipts VALUES (11);");
+                else if (step == 9)
                     reply = sqlCall(step, "DELETE FROM main.harness_receipts;");
                 else
                     reply = {{"content", "已完成。\n\n```sql\nINSERT INTO main.harness_receipts VALUES (10);\n```"}};
-                const auto response = QJsonDocument(QJsonObject{{"choices", QJsonArray{
-                    QJsonObject{{"message", reply}}}}, {"usage", QJsonObject{{"prompt_tokens", 51},
-                                                                           {"completion_tokens", 9}}}})
-                    .toJson(QJsonDocument::Compact);
-                socket->write("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: " +
-                              QByteArray::number(response.size()) + "\r\n\r\n" + response);
-                socket->disconnectFromHost();
+                const QJsonObject usage{{"prompt_tokens", 51}, {"completion_tokens", 9}};
+                QByteArray response;
+                QByteArray contentType = "application/json";
+                if (step == 1) {
+                    const auto frame = [](const QJsonObject &event) {
+                        return "data: " + QJsonDocument(event).toJson(QJsonDocument::Compact) + "\n\n";
+                    };
+                    const QJsonObject textDelta{{"content", firstProgress}, {"reasoning_content", "private-fixture"}};
+                    auto call = reply.value("tool_calls").toArray().first().toObject();
+                    call.insert("index", 0);
+                    const QJsonObject toolDelta{{"tool_calls", QJsonArray{call}}};
+                    const QJsonObject textChoice{{"delta", textDelta}};
+                    const QJsonObject toolChoice{{"delta", toolDelta}, {"finish_reason", "tool_calls"}};
+                    response = frame({{"choices", QJsonArray{textChoice}}}) + frame({{"choices", QJsonArray{toolChoice}}}) +
+                        frame({{"usage", usage}}) + "data: [DONE]\n\n";
+                    contentType = "text/event-stream";
+                } else {
+                    const QJsonObject choice{{"message", reply}};
+                    response = QJsonDocument(QJsonObject{{"choices", QJsonArray{choice}}, {"usage", usage}})
+                        .toJson(QJsonDocument::Compact);
+                }
+                const auto respond = [socket, contentType, response] {
+                    socket->write("HTTP/1.1 200 OK\r\nContent-Type: " + contentType + "\r\nConnection: close\r\nContent-Length: " +
+                                  QByteArray::number(response.size()) + "\r\n\r\n" + response);
+                    socket->disconnectFromHost();
+                };
+                if (step == 2)
+                    resumeSecondReply = respond;
+                else
+                    respond();
             });
         });
         AiProfile model;
@@ -1009,6 +1040,11 @@ printf '%s\n' '{"type":"item.completed","item":{"type":"agent_message","text":"C
         mode->setCurrentIndex(mode->findData("agent/direct"));
         assistant->findChild<QPlainTextEdit *>("aiQuestion")->setPlainText("创建测试表并插入一行");
         send->click();
+        QTRY_VERIFY(bool(resumeSecondReply));
+        auto *liveProgress = assistant->findChild<QTextBrowser *>("aiAgentProgress");
+        QVERIFY(liveProgress && liveProgress->isVisible());
+        QCOMPARE(liveProgress->toPlainText(), firstProgress);
+        resumeSecondReply();
         QTRY_VERIFY(send->isVisible() && requests.size() == 4);
         QVERIFY(QJsonDocument(requests.first().value("tools").toArray()).toJson().contains("quesail_execute_sql"));
         const auto receipt = [&requests](int step) {
@@ -1026,20 +1062,45 @@ printf '%s\n' '{"type":"item.completed","item":{"type":"agent_message","text":"C
         QVERIFY(card);
         QCOMPARE(card->findChild<QPlainTextEdit *>("aiSqlText")->toPlainText(), script);
         QCOMPARE(card->property("sqlState").toString(), QString("executed"));
-        QVERIFY(assistant->findChild<QTextBrowser *>("aiResponse")->toPlainText().contains("已完成"));
+        const auto answer = assistant->findChild<QTextBrowser *>("aiResponse")->toPlainText();
+        QVERIFY(answer.contains("已完成"));
+        QVERIFY(!answer.contains(firstProgress));
+        auto *progressToggle = assistant->findChild<QPushButton *>("aiAgentProgressToggle");
+        auto *savedProgress = assistant->findChild<QTextBrowser *>("aiAgentProgress");
+        QVERIFY(progressToggle && savedProgress && savedProgress->isHidden());
+        progressToggle->click();
+        QVERIFY(savedProgress->isVisible());
+        const auto expectedProgress = firstProgress + "\n\n" + secondProgress;
+        QCOMPARE(savedProgress->toPlainText(), expectedProgress);
+        const auto history = QJsonDocument::fromJson(readWorkspaceSecret(workspace, "ai-history-v2")).array();
+        QVERIFY(!history.isEmpty());
+        QCOMPARE(history.last().toObject().value("agentProgress").toString(), expectedProgress);
+        QHash<QString, AiProfileSecrets> restoredSecrets;
+        AiAssistant restored(directory.path(), [](bool) { return AiQueryContext{}; },
+                             [profile] { return QVector<ConnectionProfile>{profile}; }, {}, {}, {}, restoredSecrets,
+                             {}, {}, nullptr);
+        auto *restoredProgress = restored.findChild<QTextBrowser *>("aiAgentProgress");
+        QVERIFY(restoredProgress);
+        QCOMPARE(restoredProgress->toPlainText(), expectedProgress);
         QVERIFY(assistant->findChild<QPlainTextEdit *>("aiToolTrace")->toPlainText().contains("输入 204 · 输出 36"));
         auto *question = assistant->findChild<QPlainTextEdit *>("aiQuestion");
         tabs->setCurrentWidget(original);
         question->setPlainText("测试脚本中第二条 SQL 执行失败后的回滚");
         send->click();
-        QTRY_VERIFY(send->isVisible() && requests.size() == 6);
+        QTRY_VERIFY(send->isVisible() && requests.size() == 8);
         const auto failed = receipt(5);
         QCOMPARE(failed.value("state").toString(), QString("failed"));
         QCOMPARE(failed.value("failedStatement").toInt(), 2);
         QCOMPARE(failed.value("attemptedStatements").toInt(), 2);
         QVERIFY(failed.value("rolledBack").toBool());
         QVERIFY(!failed.value("executionUnknown").toBool());
+        QVERIFY(failed.value("canRetry").toBool());
         QVERIFY(failed.value("detail").toString().contains("harness_missing"));
+        QCOMPARE(receipt(6).value("error").toObject().value("code").toString(), QString("SQL_RETRY_REQUIRES_CORRECTION"));
+        const auto corrected = receipt(7);
+        QCOMPARE(corrected.value("state").toString(), QString("executed"));
+        QVERIFY(corrected.value("committed").toBool());
+        QVERIFY(!corrected.value("canRetry").toBool(true));
 
         QTimer confirmation;
         bool rejected = false;
@@ -1054,12 +1115,14 @@ printf '%s\n' '{"type":"item.completed","item":{"type":"agent_message","text":"C
         confirmation.start(10);
         question->setPlainText("清空测试表，验证查询安全确认");
         send->click();
-        QTRY_VERIFY(send->isVisible() && requests.size() == 8);
+        QTRY_VERIFY(send->isVisible() && requests.size() == 10);
         QVERIFY(rejected);
-        QCOMPARE(receipt(7).value("state").toString(), QString("cancelled"));
-        const auto rows = connectDatabase(profile)->execute("SELECT id FROM harness_receipts", {}, cancellation()).rows;
-        QCOMPARE(rows.size(), 1);
+        QCOMPARE(receipt(9).value("state").toString(), QString("cancelled"));
+        QVERIFY(!receipt(9).value("canRetry").toBool(true));
+        const auto rows = connectDatabase(profile)->execute("SELECT id FROM harness_receipts ORDER BY id", {}, cancellation()).rows;
+        QCOMPARE(rows.size(), 2);
         QCOMPARE(rows.first().first().toInt(), 7);
+        QCOMPARE(rows.last().first().toInt(), 11);
     }
 
     void aiExecutesSqlFromChatOnTheOriginalDatabase() {

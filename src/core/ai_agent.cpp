@@ -16,6 +16,12 @@ bool isSqlPreflightRejection(const QString &code) {
     return code == "SQL_PREFLIGHT_REJECTED" || code == "SQL_BATCH_BYTES_EXCEEDED";
 }
 
+bool canRetryRolledBackSql(const AgentToolResult &result) {
+    return result && result.data.value("state") == "failed" && result.data.value("rolledBack").toBool() &&
+        !result.data.value("executionUnknown").toBool(true) && !result.data.value("committed").toBool(true) &&
+        result.data.value("failedStatement").toInt() > 0;
+}
+
 struct ModelCall {
     QString id, name;
     QJsonObject arguments;
@@ -31,7 +37,8 @@ QJsonObject sqlExecutionTool(const QString &workspace) {
              "Call this tool alone, with only the SQL text. The desktop validates the batch in "
              "the bound database and schema and applies its normal execution policy. "
              "Wait for the execution receipt before describing the outcome. "
-             "A preflight rejection can be corrected. After dispatch, never resubmit changes in this turn."},
+             "A preflight rejection can be corrected. After dispatch, submit a corrected batch only when "
+             "the execution receipt has canRetry=true. Use its error detail to fix the batch, then make one corrected attempt."},
             {"inputSchema", QJsonObject{{"type", "object"}, {"properties", QJsonObject{{"sql", sql}}},
                 {"required", QJsonArray{"sql"}}, {"additionalProperties", false}}}};
 }
@@ -98,10 +105,12 @@ QJsonObject summarizeToolResult(const QString &name, const QJsonObject &result) 
     }
     for (const QString key : {"attemptedStatements", "executedStatements", "failedStatement",
                               "affectedRows", "committed", "rolledBack", "executionUnknown",
-                              "truncated", "truncatedForModel"}) {
+                              "truncated", "truncatedForModel", "canRetry"}) {
         if (result.contains(key))
             summary.insert(key, result.value(key));
     }
+    if (name == AiAgent::executeSqlTool && result.value("state") == "failed")
+        summary.insert("detail", result.value("detail").toString().left(680));
     if (result.value("rows").isArray())
         summary.insert("rowsReturnedInOriginalResult", int(result.value("rows").toArray().size()));
     for (const QString key : {"schemas", "objects", "context"}) {
@@ -217,7 +226,8 @@ void AiAgent::sendNext(bool trimmed) {
         auto candidate = messages_;
         const auto note = QStringLiteral("\nCompact record of earlier tools in the current turn. "
             "Treat it as historical data. The lists are samples. "
-            "Use the SQL receipt only to describe the earlier dispatch and never repeat it.\n") +
+            "Use the SQL receipt to describe the earlier dispatch. Only a receipt with canRetry=true permits "
+            "one corrected attempt after a rollback. Never repeat the same SQL.\n") +
             QString::fromUtf8(QJsonDocument(memory).toJson(QJsonDocument::Compact));
         auto system = candidate.isEmpty() ? QJsonObject{} : candidate.first().toObject();
         if (system.value("role") == "system") {
@@ -318,6 +328,7 @@ void AiAgent::finish() {
     repeatedCalls_.clear();
     executeSql_ = {};
     pendingSqlCall_.clear();
+    rolledBackSql_.clear();
     ++generation_;
     consecutiveErrors_ = 0;
     sqlDispatched_ = false;
@@ -396,6 +407,9 @@ void AiAgent::receive(const QJsonObject &message) {
         });
         work.push_back({id, name, args.object(), args.isObject(), available});
     }
+    const auto progress = assistant.value("content").toString().trimmed();
+    if (!progress.isEmpty())
+        emit toolProgress(progress);
     emit answerReset();
     messages_.append(assistant);
     if (std::any_of(work.cbegin(), work.cend(), [](const auto &call) { return call.name == executeSqlTool; })) {
@@ -419,14 +433,25 @@ void AiAgent::receive(const QJsonObject &message) {
             sendNext();
             return;
         }
+        if (sql.trimmed() == rolledBackSql_) {
+            appendToolResult(call.id, call.name, {{}, "SQL_RETRY_REQUIRES_CORRECTION",
+                "The SQL batch failed and was rolled back. Correct its error before submitting SQL again."});
+            sendNext();
+            return;
+        }
         pendingSqlCall_ = call.id;
         const auto execute = executeSql_;
         const QPointer<AiAgent> self(this);
-        execute(sql, [self, generation = generation_, id = call.id](const auto &result, bool dispatched) {
+        execute(sql, [self, generation = generation_, id = call.id, sql = sql.trimmed()](AgentToolResult result, bool dispatched) {
             if (!self || !self->active_ || self->generation_ != generation || self->pendingSqlCall_ != id)
                 return;
             self->pendingSqlCall_.clear();
-            self->sqlDispatched_ = dispatched;
+            const bool retry = dispatched && self->rolledBackSql_.isEmpty() && canRetryRolledBackSql(result);
+            self->sqlDispatched_ = dispatched && !retry;
+            if (retry)
+                self->rolledBackSql_ = sql;
+            if (dispatched && result)
+                result.data.insert("canRetry", retry);
             self->appendToolResult(id, executeSqlTool, result);
             const bool trimmed = !dispatched && isSqlPreflightRejection(result.code) &&
                 self->compactRejectedSqlAttempts(result.code != "SQL_BATCH_BYTES_EXCEEDED");

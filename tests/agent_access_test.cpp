@@ -1609,10 +1609,14 @@ private slots:
         QVector<QJsonObject> requests;
         installModelFixture(model, [&](const QByteArray &, const QJsonObject &body) -> QJsonObject {
             requests.append(body);
-            const QJsonObject function{{"name", AiAgent::executeSqlTool}, {"arguments", R"({"sql":"SELECT 1"})"}};
-            const QJsonObject call{{"id", "one-execution"}, {"type", "function"}, {"function", function}};
-            const auto message = requests.size() == 1 ? QJsonObject{{"tool_calls", QJsonArray{call}}} :
-                QJsonObject{{"content", "The earlier execution was rolled back."}};
+            QJsonObject message{{"content", "The earlier execution outcome was uncertain."}};
+            if (requests.size() <= 2) {
+                const auto args = requests.size() == 1 ? R"({"sql":"SELECT 1"})" : R"({"sql":"SELECT 2"})";
+                const QJsonObject function{{"name", AiAgent::executeSqlTool}, {"arguments", args}};
+                const QJsonObject call{{"id", QString("execution-%1").arg(requests.size())},
+                                       {"type", "function"}, {"function", function}};
+                message = {{"tool_calls", QJsonArray{call}}};
+            }
             return {{"choices", QJsonArray{QJsonObject{{"message", message}}}}};
         });
         auto messages = aiAssistantMessages({{"question", QString(8000, 'q')}}, true);
@@ -1631,21 +1635,26 @@ private slots:
             [&executions](const QString &, AiAgent::SqlCompletion complete) {
                 ++executions;
                 complete({{{"state", "failed"}, {"dispatched", true}, {"rolledBack", true},
+                           {"executionUnknown", true}, {"committed", false},
                            {"failedStatement", 2}, {"rows", QJsonArray{"private-row-fixture"}},
                            {"detail", QString(7000, 'v')}}, {}, {}}, true);
             });
         QTRY_COMPARE(completed.size(), 1);
-        QCOMPARE(requests.size(), 2);
+        QCOMPARE(requests.size(), 3);
         QCOMPARE(executions, 1);
-        QCOMPARE(steps.last().at(2).toBool(), true);
-        const auto nextMessages = requests.last().value("messages").toArray();
+        QCOMPARE(steps.at(1).at(2).toBool(), true);
+        const auto nextMessages = requests.at(1).value("messages").toArray();
         QCOMPARE(nextMessages.size(), 2);
         const auto summary = nextMessages.first().toObject().value("content").toString();
         QVERIFY(summary.contains("sqlExecutionReceipt"));
         QVERIFY(summary.contains("\"rolledBack\":true"));
         QVERIFY(summary.contains("\"failedStatement\":2"));
+        QVERIFY(summary.contains("\"canRetry\":false"));
         QVERIFY(!summary.contains("private-row-fixture"));
         QVERIFY(!summary.contains(QString(100, 'v')));
+        const auto lastTool = requests.last().value("messages").toArray().last().toObject();
+        const auto denied = QJsonDocument::fromJson(lastTool.value("content").toString().toUtf8()).object();
+        QCOMPARE(denied.value("error").toObject().value("code").toString(), QString("SQL_ALREADY_DISPATCHED"));
     }
 
     void scopedAgentCompactsRejectedSqlAttemptsBeforeRetry() {
