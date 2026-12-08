@@ -23,7 +23,7 @@ private:
     AiApi api_;
     QByteArray buffer_, payload_, eventType_;
     QString text_, error_;
-    QJsonObject finalResponse_;
+    QJsonObject finalResponse_, usage_;
     QMap<int, QJsonObject> items_;
     QMap<int, QString> partialInputs_;
     QSet<int> openBlocks_;

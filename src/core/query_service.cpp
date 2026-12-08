@@ -34,6 +34,7 @@
 #include <QSemaphore>
 #include <QTimer>
 #include <QPointer>
+#include <QScopeGuard>
 #include <map>
 #include <functional>
 
@@ -352,6 +353,31 @@ public:
                     publishCatalogChange(options.transaction==TransactionAction::Rollback);
             }
             else {
+                bool rollbackScript = false;
+                const auto rollback = qScopeGuard([&] {
+                    if (!rollbackScript)
+                        return;
+                    try {
+                        const auto state = active.db->transactionState();
+                        if (state == TransactionState::Active || state == TransactionState::Failed) {
+                            const auto result = active.db->transaction(TransactionAction::Rollback, cancellation());
+                            outcome.scriptRolledBack = result.error.isEmpty() && !result.cancelled &&
+                                active.db->transactionState() == TransactionState::Idle;
+                            if (outcome.scriptRolledBack)
+                                publishCatalogChange(true);
+                        }
+                    } catch (const std::exception &) {}
+                    if (!outcome.scriptRolledBack)
+                        outcome.result.executionUnknown = true;
+                });
+                if (options.atomicScript) {
+                    if (active.db->transactionState() != TransactionState::Idle)
+                        throw std::runtime_error("请结束当前事务后再执行 Agent SQL");
+                    const auto began = active.db->transaction(TransactionAction::Begin, cancel);
+                    rollbackScript = active.db->transactionState() == TransactionState::Active;
+                    if (!rollbackScript || !began.error.isEmpty() || began.cancelled)
+                        throw std::runtime_error(began.error.isEmpty() ? "无法建立 Agent SQL 事务" : began.error.toStdString());
+                }
                 qint64 remaining=limits.maxBytes;
                 QString databaseLookup;
                 if (options.trackSessionDatabase) {
@@ -418,6 +444,26 @@ public:
                     }
                     for(auto extra:more){if(outcome.results.size()>=256 || extra.cachedBytes>remaining){outcome.result.truncated=true;break;}remaining-=extra.cachedBytes;outcome.results<<std::move(extra);}
                     ++outcome.executedStatements;if(!result.error.isEmpty() || result.cancelled)break;outcome.failedStatement=-1;
+                    if (options.atomicScript && active.db->transactionState() != TransactionState::Active) {
+                        outcome.result.error = "驱动提前结束了 Agent SQL 事务，已停止后续语句";
+                        outcome.result.executionUnknown = true;
+                        break;
+                    }
+                }
+                if (options.atomicScript && !cancel->load() && !outcome.result.cancelled &&
+                    !outcome.result.executionUnknown && outcome.result.error.isEmpty() &&
+                    outcome.attemptedStatements == int(statements.size())) {
+                    const auto commit = active.db->transaction(TransactionAction::Commit, cancel);
+                    if (commit.error.isEmpty() && !commit.cancelled && !commit.executionUnknown &&
+                        active.db->transactionState() == TransactionState::Idle) {
+                        rollbackScript = false;
+                        outcome.scriptCommitted = true;
+                        publishCatalogChange(false);
+                    } else {
+                        outcome.result.error = commit.error.isEmpty() ? "无法确认 Agent SQL 事务提交" : commit.error;
+                        outcome.result.cancelled |= commit.cancelled;
+                        outcome.result.executionUnknown |= commit.executionUnknown;
+                    }
                 }
                 if (usedDatabase) {
                     const bool readDatabase = !outcome.sessionContextChanged && !cancel->load();
@@ -451,7 +497,7 @@ public:
             }
             if(outcome.result.cancelled && profile.driver!=DatabaseKind::SQLite){sessions.erase(key);outcome.sessionClosed=true;outcome.transactionState=TransactionState::Idle;}
         }catch(const std::exception& e){outcome.result.error=QString::fromUtf8(e.what());auto it=sessions.find(key);if(it!=sessions.end() && !it->second.db){sessions.erase(it);}else if(it!=sessions.end() && it->second.db){outcome.transactionState=it->second.db->transactionState();if(!it->second.db->healthy()){sessions.erase(it);outcome.sessionClosed=true;outcome.transactionState=TransactionState::Unknown;}}}
-        if(cancel->load()){outcome.result.cancelled=true;if(profile.driver!=DatabaseKind::SQLite && sessions.erase(key)){outcome.sessionClosed=true;outcome.transactionState=TransactionState::Idle;}}
+        if(cancel->load() && !outcome.scriptCommitted){outcome.result.cancelled=true;if(profile.driver!=DatabaseKind::SQLite && sessions.erase(key)){outcome.sessionClosed=true;outcome.transactionState=TransactionState::Idle;}}
         if(!outcome.result.error.isEmpty() && outcome.failedStatement>=0)outcome.result.error=QString("第 %1 条语句失败：\n").arg(outcome.failedStatement+1)+outcome.result.error;
         outcome.result.elapsedMs=timer.elapsed();return outcome;
     }

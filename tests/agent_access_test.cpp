@@ -1420,30 +1420,71 @@ private slots:
             "\"function\":{\"name\":\"quesail_query\",\"arguments\":\"{\\\"sql\\\":\"}}]}}]}\n\n"
             "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{"
             "\"arguments\":\"\\\"SELECT 1\\\"}\"}}]},\"finish_reason\":\"tool_calls\"}]}\n\n"
+            "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":41,\"completion_tokens\":12}}\n\n"
             "data: [DONE]\n\n"), QString("查询结果"));
         QVERIFY(chat.error().isEmpty());
         const auto call = chat.message().value("tool_calls").toArray().first().toObject();
         QCOMPARE(call.value("function").toObject().value("arguments").toString(), QString("{\"sql\":\"SELECT 1\"}"));
+        QCOMPARE(chat.message().value("usage").toObject().value("input").toInt(), 41);
 
         AiStreamReply responses(AiApi::OpenAiResponses);
         QCOMPARE(feed(responses, "event: response.output_text.delta\ndata: {\"delta\":\"First \"}\n\n"
             "data: {\"type\":\"response.output_text.delta\",\"delta\":\"second\"}\n\n"
             "data: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\",\"output\":["
-            "{\"type\":\"message\",\"content\":[{\"type\":\"output_text\",\"text\":\"First second\"}]}]}}\n\n"),
+            "{\"type\":\"message\",\"content\":[{\"type\":\"output_text\",\"text\":\"First second\"}]}],"
+            "\"usage\":{\"input_tokens\":61,\"output_tokens\":14}}}\n\n"),
             QString("First second"));
         QCOMPARE(responses.message().value("content").toString(), QString("First second"));
+        QCOMPARE(responses.message().value("usage").toObject().value("output").toInt(), 14);
 
         AiStreamReply anthropic(AiApi::AnthropicMessages);
-        QCOMPARE(feed(anthropic, "data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n"
+        QCOMPARE(feed(anthropic, "data: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":35}}}\n\n"
+            "data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n"
             "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"Done.\"}}\n\n"
             "data: {\"type\":\"content_block_stop\",\"index\":0}\n\n"
+            "data: {\"type\":\"message_delta\",\"usage\":{\"output_tokens\":8}}\n\n"
             "data: {\"type\":\"message_stop\"}\n\n"), QString("Done."));
         QCOMPARE(anthropic.message().value("content").toString(), QString("Done."));
+        QCOMPARE(anthropic.message().value("usage").toObject().value("input").toInt(), 35);
+        QCOMPARE(anthropic.message().value("usage").toObject().value("output").toInt(), 8);
 
         AiStreamReply interrupted(AiApi::ChatCompletions);
         QCOMPARE(feed(interrupted, "data: {\"choices\":[{\"delta\":{\"content\":\"Partial\"}}]}\n\n"), QString("Partial"));
         QVERIFY(!interrupted.error().isEmpty());
         QVERIFY(interrupted.message().isEmpty());
+    }
+
+    void scopedAgentStopsRepeatedToolCalls() {
+        Fixture f;
+        f.create();
+        f.grant(AgentPermission::ReadOnly);
+        QTcpServer model;
+        QVERIFY(model.listen(QHostAddress::LocalHost));
+        int step = 0;
+        installModelFixture(model, [&](const QByteArray &, const QJsonObject &) -> QJsonObject {
+            const QJsonObject call{{"id", QString("repeated-%1").arg(++step)}, {"type", "function"},
+                {"function", QJsonObject{{"name", "quesail_connections"}, {"arguments", "{}"}}}};
+            const QJsonObject message{{"tool_calls", QJsonArray{call}}};
+            return {{"choices", QJsonArray{QJsonObject{{"message", message}}}},
+                    {"usage", QJsonObject{{"prompt_tokens", 40}, {"completion_tokens", 12}}}};
+        });
+        AiAgent agent;
+        QSignalSpy tools(&agent, &AiAgent::toolFinished);
+        QSignalSpy steps(&agent, &AiAgent::stepStarted);
+        QSignalSpy usage(&agent, &AiAgent::tokensUsed);
+        QSignalSpy failures(&agent, &AiAgent::failed);
+        const auto endpoint = aiCompletionEndpoint(QString("http://127.0.0.1:%1/v1").arg(model.serverPort()));
+        agent.start(f.workspace, {f.profile.id, f.profile.database, "main"}, {AiApi::ChatCompletions, endpoint, "fixture"},
+                    aiAssistantMessages({{"question", "Inspect the available connection."}}, true));
+        QTRY_COMPARE(failures.size(), 1);
+        QCOMPARE(step, 3);
+        QCOMPARE(tools.size(), 2);
+        QCOMPARE(steps.size(), 3);
+        QCOMPARE(usage.last().at(0).toLongLong(), 120);
+        QCOMPARE(usage.last().at(1).toLongLong(), 36);
+        QCOMPARE(usage.last().at(2).toBool(), false);
+        QVERIFY(failures.first().first().toString().contains("重复"));
+        QVERIFY(!agent.active());
     }
 
     void scopedAgentSubmitsAnAuthorizedChangeForReview() {

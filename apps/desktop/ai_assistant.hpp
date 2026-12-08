@@ -42,8 +42,10 @@ public:
     using OpenDraft = std::function<bool(const AiQueryContext &, const QString &, quesail::AiDraftTarget)>;
     using Credentials = std::function<std::optional<quesail::ConnectionProfile>(const QString &)>;
     using ExecuteReview = std::function<bool(const QJsonObject &)>;
+    using RegisterSqlCancel = std::function<void(std::function<void()>)>;
+    using SqlFinished = std::function<void(const QString &, const QString &, const QJsonObject &)>;
     using ExecuteDirect = std::function<QString(const AiQueryContext &, const QString &,
-                                             std::function<void(const QString &, const QString &)>)>;
+                                             SqlFinished, RegisterSqlCancel)>;
 
     AiAssistant(const QString &directory, Context context, Profiles profiles, OpenDraft openDraft,
                 ExecuteReview executeReview, Credentials credentials,
@@ -150,6 +152,7 @@ private:
     OpenDraft openDraft_;
     ExecuteReview executeReview_;
     ExecuteDirect executeDirect_;
+    std::function<void()> cancelStructuredSql_;
     std::function<void(const AiQueryContext &)> authorizationPreferences_;
     std::optional<AiQueryContext> authorizationContext_;
     QHash<QString, QStringList> displayedReviews_;
@@ -158,8 +161,9 @@ private:
         AiQueryContext context;
         QString modelId, modelName, modelTarget, session, title, question, answer, timestamp, error, trace;
         QStringList reviews;
-        QString directId, directState, directDetail;
+        QString directId, directState, directDetail, submittedSql, traceSummary;
         bool requestReview = false;
+        bool structuredDirect = false;
         bool pinned = false;
     };
     QWidget *appendTranscriptTurn(const Turn &turn, bool waiting = false);

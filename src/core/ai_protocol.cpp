@@ -17,6 +17,8 @@ QJsonObject normalizedCall(const QString &id, const QString &name, const QString
 
 QJsonObject chatBody(const AiModelRequest &model, const QJsonArray &messages, const QJsonArray &tools) {
     QJsonObject body{{"model", model.model}, {"messages", messages}, {"stream", model.stream}};
+    if (model.stream && model.endpoint.host() == "api.openai.com")
+        body.insert("stream_options", QJsonObject{{"include_usage", true}});
     QJsonArray definitions;
     for (const auto &entry : tools) {
         const auto definition = entry.toObject();
@@ -151,10 +153,17 @@ QJsonObject aiProviderReply(AiApi api, const QJsonObject &reply) {
         const auto choices = reply.value("choices").toArray();
         if (choices.isEmpty())
             return {};
-        const auto message = choices.first().toObject().value("message").toObject();
+        const auto choice = choices.first().toObject();
+        const auto reason = choice.value("finish_reason").toString();
+        if (reason == "length" || reason == "content_filter")
+            return {};
+        const auto message = choice.value("message").toObject();
         answer = message.value("content").toString() + textPieces(message.value("content").toArray(), "text");
         calls = message.value("tool_calls").toArray();
     } else if (api == AiApi::OpenAiResponses) {
+        const auto status = reply.value("status").toString();
+        if (!status.isEmpty() && status != "completed")
+            return {};
         providerItems = reply.value("output").toArray();
         for (const auto &value : std::as_const(providerItems)) {
             const auto item = value.toObject();
@@ -166,6 +175,8 @@ QJsonObject aiProviderReply(AiApi api, const QJsonObject &reply) {
                     item.value("name").toString(), item.value("arguments").toString()));
         }
     } else {
+        if (reply.value("stop_reason") == "max_tokens")
+            return {};
         providerItems = reply.value("content").toArray();
         answer = textPieces(providerItems, "text");
         for (const auto &value : std::as_const(providerItems)) {
@@ -182,6 +193,11 @@ QJsonObject aiProviderReply(AiApi api, const QJsonObject &reply) {
         message.insert("tool_calls", calls);
     if (!providerItems.isEmpty())
         message.insert("providerItems", providerItems);
+    const auto usage = reply.value("usage").toObject();
+    const auto input = usage.value(api == AiApi::ChatCompletions ? "prompt_tokens" : "input_tokens");
+    const auto output = usage.value(api == AiApi::ChatCompletions ? "completion_tokens" : "output_tokens");
+    if (input.isDouble() || output.isDouble())
+        message.insert("usage", QJsonObject{{"input", input}, {"output", output}});
     return message;
 }
 QString AiStreamReply::append(const QByteArray &chunk) {
@@ -220,7 +236,7 @@ QString AiStreamReply::finish() {
 }
 
 QString AiStreamReply::event(const QByteArray &payload, const QByteArray &eventType) {
-    if (done_ || !error_.isEmpty())
+    if (!error_.isEmpty() || (done_ && api_ != AiApi::ChatCompletions))
         return {};
     if (payload.trimmed() == "[DONE]") {
         if (api_ == AiApi::ChatCompletions && items_.isEmpty())
@@ -229,10 +245,16 @@ QString AiStreamReply::event(const QByteArray &payload, const QByteArray &eventT
     }
     const auto json = QJsonDocument::fromJson(payload);
     if (!json.isObject()) {
-        error_ = QStringLiteral("模型返回了无法读取的流式数据。");
+        if (!done_)
+            error_ = QStringLiteral("模型返回了无法读取的流式数据。");
         return {};
     }
     const auto value = json.object();
+    // Chat Completions can send usage after the choice's finish_reason.
+    if (api_ == AiApi::ChatCompletions && value.value("usage").isObject())
+        usage_ = value.value("usage").toObject();
+    if (done_)
+        return {};
     const auto type = value.value("type").toString(QString::fromUtf8(eventType));
     if (type == "error" || value.contains("error")) {
         error_ = QStringLiteral("模型服务报告流式请求失败。");
@@ -295,6 +317,10 @@ QString AiStreamReply::responsesEvent(const QString &type, const QJsonObject &va
 }
 
 QString AiStreamReply::anthropicEvent(const QString &type, const QJsonObject &value) {
+    const auto reported = (type == "message_start" ? value.value("message").toObject() : value)
+        .value("usage").toObject();
+    for (auto it = reported.constBegin(); it != reported.constEnd(); ++it)
+        usage_.insert(it.key(), it.value());
     if (type == "message_stop") {
         done_ = openBlocks_.isEmpty();
         return {};
@@ -356,8 +382,8 @@ QJsonObject AiStreamReply::message() const {
     for (const auto &item : items_)
         items.append(item);
     if (api_ == AiApi::AnthropicMessages)
-        return aiProviderReply(api_, {{"content", items}});
-    return aiProviderReply(api_, {{"choices", QJsonArray{QJsonObject{
+        return aiProviderReply(api_, {{"content", items}, {"usage", usage_}});
+    return aiProviderReply(api_, {{"usage", usage_}, {"choices", QJsonArray{QJsonObject{
         {"message", QJsonObject{{"content", text_}, {"tool_calls", items}}}}}}});
 }
 

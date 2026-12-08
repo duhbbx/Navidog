@@ -115,6 +115,7 @@ struct QueryExecutionOptions {
     bool confirmedRedisFlush = false;
     bool trackResultSource = false;
     int statementLimit = sql::defaultQueryStatements;
+    bool atomicScript = false;
 };
 struct QueryLimits {
     int maxRows = 1000;
@@ -179,6 +180,7 @@ struct QueryOutcome {
     SqlExecutionAnalysis analysis;
     EstimatedPlan estimatedPlan;
     int attemptedStatements=0; // Original statements actually handed to a driver.
+    bool scriptCommitted = false, scriptRolledBack = false;
 };
 using Cancellation = std::shared_ptr<std::atomic_bool>;
 inline Cancellation cancellation() { return std::make_shared<std::atomic_bool>(false); }

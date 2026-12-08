@@ -107,9 +107,10 @@ void QuerySessionController::run(QueryPane &pane, const QString &sql, int docume
     submit(pane, sql, Mode::Run, documentStart);
 }
 
-void QuerySessionController::AuthorizedSql::finish(const QString &state, const QString &detail) {
+void QuerySessionController::AuthorizedSql::finish(const QString &state, const QString &detail,
+                                                   const QJsonObject &receipt) {
     if (auto notify = std::exchange(finished, {}))
-        notify(state, detail);
+        notify(state, detail, receipt);
 }
 
 bool QuerySessionController::authorized(const Authorization &authorization, const QueryPane &pane,
@@ -125,12 +126,12 @@ bool QuerySessionController::authorized(const Authorization &authorization, cons
 }
 
 void QuerySessionController::runAuthorizedSql(QueryPane &pane, const QString &sql, SqlPermission allowed,
-                                             SqlFinished finished) {
+                                             SqlFinished finished, bool atomicScript) {
     // Pass the exact displayed SQL. Editor snippets and parameter expansion can change the approved text.
     auto *document = pane.editor->document();
     dispatch(pane, sql, Mode::Run, quesail::TransactionAction::None,
              {document, document->revision(), 0, int(sql.size())}, {},
-             std::make_shared<AuthorizedSql>(AuthorizedSql{std::move(allowed), std::move(finished)}));
+             std::make_shared<AuthorizedSql>(AuthorizedSql{std::move(allowed), std::move(finished), atomicScript}));
 }
 
 void QuerySessionController::runEditor(QueryPane &pane) {
@@ -320,6 +321,9 @@ void QuerySessionController::dispatch(QueryPane &pane, const QString &sql, Mode 
     quesail::QueryExecutionOptions options;
     options.sessionId = pane.sessionId;
     options.autoCommit = pane.autoCommit->isChecked();
+    options.atomicScript = authorization && authorization->atomicScript && options.autoCommit &&
+        (target.driver == quesail::DatabaseKind::SQLite || target.driver == quesail::DatabaseKind::PostgreSQL ||
+         target.driver == quesail::DatabaseKind::HighGo);
     options.transaction = action;
     options.explain = mode == Mode::Explain;
     options.analyzeOnly = analyzeOnly;
@@ -516,8 +520,21 @@ void QuerySessionController::complete(const quesail::QueryOutcome &outcome) {
         if (failed)
             detail = outcome.failedStatement >= 0 ?
                 QStringLiteral("第 %1 条 SQL · %2").arg(outcome.failedStatement + 1).arg(result.error) : result.error;
+        QJsonObject receipt{{"attemptedStatements", outcome.attemptedStatements},
+                            {"executedStatements", outcome.executedStatements},
+                            {"executionUnknown", result.executionUnknown},
+                            {"committed", outcome.scriptCommitted},
+                            {"rolledBack", outcome.scriptRolledBack}};
+        if (outcome.failedStatement >= 0)
+            receipt.insert("failedStatement", outcome.failedStatement + 1);
+        if (!failed && !result.cancelled && !result.executionUnknown) {
+            qint64 affectedRows = 0;
+            for (const auto &part : outcome.results)
+                affectedRows += qMax<qint64>(part.affectedRows, 0);
+            receipt.insert("affectedRows", double(affectedRows));
+        }
         request.authorization->finish(result.cancelled ? "cancelled" : failed ? "failed" :
-            outcome.transactionState == quesail::TransactionState::Active ? "transaction_open" : "executed", detail);
+            outcome.transactionState == quesail::TransactionState::Active ? "transaction_open" : "executed", detail, receipt);
     }
     constexpr qint64 budget = 64 * 1024 * 1024;
     QVector<QueryPane *> inactive;

@@ -11,11 +11,17 @@ namespace quesail {
 class AiAgent final : public QObject {
     Q_OBJECT
 public:
+    using SqlCompletion = std::function<void(const AgentToolResult &, bool dispatched)>;
+    using SqlExecution = std::function<void(const QString &, SqlCompletion)>;
+    static constexpr auto executeSqlTool = "quesail_execute_sql";
+
     explicit AiAgent(QObject *parent = nullptr);
     ~AiAgent() override;
     bool active() const;
     void start(const QString &workspace, const AgentScope &scope, const AiModelRequest &model,
-               const QJsonArray &messages, int rounds = 8, const QVector<AiSkill> &skills = {}, std::optional<ConnectionProfile> runtime = {}, bool requestWriteReview = false);
+               const QJsonArray &messages, int rounds = 8, const QVector<AiSkill> &skills = {},
+               std::optional<ConnectionProfile> runtime = {}, bool requestWriteReview = false,
+               SqlExecution executeSql = {});
     void cancel();
 
 signals:
@@ -25,9 +31,14 @@ signals:
     void completed(const QString &answer);
     void failed(const QString &message);
     void toolFinished(const QString &name, const QJsonObject &result);
+    void stepStarted(int step, int maximum, bool contextTrimmed);
+    void tokensUsed(qint64 input, qint64 output, bool estimated);
 
 private:
     void receive(const QJsonObject &message);
+    void sendNext();
+    void appendToolResult(const QString &id, const QString &name, const AgentToolResult &result);
+    void fail(const QString &message);
     void finish();
     AiCompletion *client_;
     QThread *worker_ = nullptr;
@@ -40,7 +51,18 @@ private:
     QSet<QString> loadedSkills_;
     Cancellation cancellation_;
     QSet<QString> seenCalls_;
+    QHash<QByteArray, int> repeatedCalls_;
+    SqlExecution executeSql_;
+    QString pendingSqlCall_;
+    quint64 generation_ = 0;
+    qint64 inputTokens_ = 0, outputTokens_ = 0;
+    int estimatedInput_ = 0;
+    bool estimatedUsage_ = false;
+    int originalMessages_ = 0;
+    int maxRounds_ = 0;
     int roundsLeft_ = 0;
+    int consecutiveErrors_ = 0;
+    bool sqlDispatched_ = false;
     bool active_ = false;
     bool requestWriteReview_ = false;
     bool reviewSubmitted_ = false;

@@ -1101,12 +1101,27 @@ void MainWindow::openAiAssistant() {
         };
         auto runChatSql = [this](const QString &id, const QString &database, const QString &schema,
                                  const QString &sql, QuerySessionController::SqlPermission allowed,
-                                 QuerySessionController::SqlFinished finished) {
+                                 QuerySessionController::SqlFinished finished,
+                                 const AiAssistant::RegisterSqlCancel &registerCancel = {}) {
             newQuery(sql, id, database, quesail::WorkspaceTabKind::Query, schema, true, false);
             auto *pane = currentPane();
             if (!pane || pane->profileId != id || pane->editor->toPlainText() != sql)
                 return false;
-            querySessions_->runAuthorizedSql(*pane, sql, std::move(allowed), std::move(finished));
+            if (registerCancel) {
+                const auto cancelled = quesail::cancellation();
+                const QPointer<MainWindow> self(this);
+                const QPointer<QueryPane> query(pane);
+                registerCancel([self, query, cancelled] {
+                    cancelled->store(true);
+                    if (self && query)
+                        self->querySessions_->cancel(*query);
+                });
+                allowed = [cancelled, guard = std::move(allowed)](const auto &profile, const auto &database,
+                                                                 const auto &schema) {
+                    return !cancelled->load() && guard(profile, database, schema);
+                };
+            }
+            querySessions_->runAuthorizedSql(*pane, sql, std::move(allowed), std::move(finished), bool(registerCancel));
             return true;
         };
         auto executeReview = [this, runChatSql](const QJsonObject &draft) {
@@ -1123,7 +1138,7 @@ void MainWindow::openAiAssistant() {
                 const auto authorized = quesail::authorizeAgentReview(workspace, reviewId, sql, true);
                 if (authorized.isEmpty())
                     return false;
-                const auto finished = [workspace, reviewId](const QString &state, const QString &) {
+                const auto finished = [workspace, reviewId](const QString &state, const QString &, const QJsonObject &) {
                     try {
                         quesail::updateAgentReviewResult(workspace, reviewId, state == "blocked" ? "cancelled" : state);
                     } catch (const std::exception &) {}
@@ -1133,7 +1148,7 @@ void MainWindow::openAiAssistant() {
                         return quesail::canExecuteAgentReview(workspace, reviewId, sql, profile, database, schema);
                     }, finished))
                     return true;
-                finished("cancelled", {});
+                finished("cancelled", {}, {});
             } catch (const std::exception &) {}
             return false;
         };
@@ -1185,7 +1200,8 @@ void MainWindow::openAiAssistant() {
             showSettings(mcpSettingsCategory, context.profileId, context.database);
         });
         aiAssistant_->setDirectExecutor([this, runChatSql](const AiQueryContext &context, const QString &sql,
-                                                           QuerySessionController::SqlFinished finished) -> QString {
+                                                           QuerySessionController::SqlFinished finished,
+                                                           AiAssistant::RegisterSqlCancel registerCancel) -> QString {
             const auto workspace = quesail::localStorePath(dataDirectory_);
             const auto sameTarget = [context](const auto &profile, const auto &database, const auto &schema) {
                 return profile.id == context.profileId && database == context.database &&
@@ -1209,7 +1225,8 @@ void MainWindow::openAiAssistant() {
                     return sameTarget(live, database, schema) &&
                         quesail::canExecuteAgentDirectSql(workspace, sql, live, database, schema);
                 };
-                if (runChatSql(context.profileId, context.database, context.schema, sql, allowed, std::move(finished)))
+                if (runChatSql(context.profileId, context.database, context.schema, sql, allowed, std::move(finished),
+                               registerCancel))
                     return {};
                 return "查询页未能接收完整的 SQL。";
             } catch (const std::exception &) {

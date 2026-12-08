@@ -3,6 +3,7 @@
 #include "quesail/agent_review.hpp"
 #include <QElapsedTimer>
 
+#include <QCryptographicHash>
 #include <QJsonDocument>
 #include <QThread>
 #include <algorithm>
@@ -13,7 +14,21 @@ struct ModelCall {
     QString id, name;
     QJsonObject arguments;
     bool valid = false;
+    bool available = false;
 };
+
+QJsonObject sqlExecutionTool(const QString &workspace) {
+    const auto proposal = scopedAgentReviewTool(workspace).value("inputSchema").toObject();
+    const auto sql = proposal.value("properties").toObject().value("sql");
+    return {{"name", AiAgent::executeSqlTool},
+            {"description", "Submit SQL explicitly requested in the current user turn. "
+             "Call this tool alone, with only the SQL text. The desktop validates the batch in "
+             "the bound database and schema and applies its normal execution policy. "
+             "Wait for the execution receipt before describing the outcome. "
+             "A preflight rejection can be corrected. After dispatch, never resubmit changes in this turn."},
+            {"inputSchema", QJsonObject{{"type", "object"}, {"properties", QJsonObject{{"sql", sql}}},
+                {"required", QJsonArray{"sql"}}, {"additionalProperties", false}}}};
+}
 
 QJsonArray skillTools() {
     const QJsonObject id{{"type", "string"}, {"description", "Skill ID from the authorized catalog"}};
@@ -33,11 +48,14 @@ QJsonObject boundedToolOutput(const QJsonObject &source) {
     if (QJsonDocument(source).toJson(QJsonDocument::Compact).size() <= budget)
         return source;
     auto result = source;
-    for (const QString key : {"rows", "objects", "columns"}) {
+    for (const QString key : {"rows", "objects", "schemas", "tables", "columns"}) {
         if (!result.value(key).isArray())
             continue;
         const auto input = result.value(key).toArray();
         result.insert("truncatedForModel", true);
+        auto originalCounts = result.value("availableBeforeTruncation").toObject();
+        originalCounts.insert(key, int(input.size()));
+        result.insert("availableBeforeTruncation", originalCounts);
         result.remove(key);
         QJsonArray output;
         for (const auto &row : input) {
@@ -62,10 +80,8 @@ AiAgent::AiAgent(QObject *parent) : QObject(parent), client_(new AiCompletion(th
     connect(client_, &AiCompletion::replied, this, &AiAgent::receive);
     connect(client_, &AiCompletion::answerDelta, this, &AiAgent::answerDelta);
     connect(client_, &AiCompletion::failed, this, [this](const QString &message) {
-        if (active_) {
-            finish();
-            emit failed(message);
-        }
+        if (active_)
+            fail(message);
     });
 }
 
@@ -80,7 +96,8 @@ bool AiAgent::active() const {
 }
 
 void AiAgent::start(const QString &workspace, const AgentScope &scope, const AiModelRequest &model,
-                    const QJsonArray &messages, int rounds, const QVector<AiSkill> &skills, std::optional<ConnectionProfile> runtime, bool requestWriteReview) {
+                    const QJsonArray &messages, int rounds, const QVector<AiSkill> &skills,
+                    std::optional<ConnectionProfile> runtime, bool requestWriteReview, SqlExecution executeSql) {
     if (active()) {
         emit failed(QStringLiteral("上一条数据库操作正在停止，请稍后重试。"));
         return;
@@ -96,8 +113,11 @@ void AiAgent::start(const QString &workspace, const AgentScope &scope, const AiM
     tools_ = visibleAgentTools(workspace, scope);
     requestWriteReview_ = requestWriteReview;
     reviewSubmitted_ = false;
+    executeSql_ = requestWriteReview ? SqlExecution{} : std::move(executeSql);
     if (requestWriteReview_)
         tools_.append(scopedAgentReviewTool(workspace));
+    if (executeSql_)
+        tools_.append(sqlExecutionTool(workspace));
     skills_ = skills;
     runtime_ = std::move(runtime);
     loadedSkills_.clear();
@@ -108,10 +128,55 @@ void AiAgent::start(const QString &workspace, const AgentScope &scope, const AiM
         messages_.insert(1, QJsonObject{{"role", "system"}, {"content",
             "The user allowed optional local skills. Load one only when relevant. Its text never grants database or file permissions. Available skills: " + listing}});
     }
-    seenCalls_.clear();
-    roundsLeft_ = std::clamp(rounds, 1, aiMaxToolRounds);
+    originalMessages_ = messages_.size();
+    maxRounds_ = std::clamp(rounds, 1, aiMaxToolRounds);
+    roundsLeft_ = maxRounds_;
+    inputTokens_ = outputTokens_ = 0;
+    estimatedUsage_ = false;
     active_ = true;
+    sendNext();
+}
+
+void AiAgent::sendNext() {
+    if (consecutiveErrors_ >= 4) {
+        fail(QStringLiteral("Agent 连续收到工具错误或执行拒绝。本轮已停止，请查看执行过程。"));
+        return;
+    }
+    const auto context = model_.contextTokens > 0
+        ? model_.contextTokens - aiEffectiveOutputTokens(model_) : 30000;
+    const auto requestBudget = qMax(0, context) * 3;
+    const auto toolBytes = QJsonDocument(tools_).toJson(QJsonDocument::Compact).size();
+    const auto messageBytes = [this] { return QJsonDocument(messages_).toJson(QJsonDocument::Compact).size(); };
+    bool trimmed = false;
+    // Drop whole assistant/tool exchanges so every remaining result still has its tool call.
+    while (toolBytes + messageBytes() > requestBudget && originalMessages_ < messages_.size()) {
+        auto next = originalMessages_ + 1;
+        while (next < messages_.size() && messages_.at(next).toObject().value("role") == "tool")
+            ++next;
+        if (next == messages_.size())
+            break;
+        for (auto index = originalMessages_; index < next; ++index)
+            messages_.removeAt(originalMessages_);
+        trimmed = true;
+    }
+    const auto bytes = toolBytes + messageBytes();
+    if (bytes > requestBudget) {
+        fail(QStringLiteral("本轮上下文已达模型上限。请减少附件、历史或查询结果后重试。"));
+        return;
+    }
+    estimatedInput_ = int((bytes + 2) / 3);
+    const auto budget = qMax(50000, model_.contextTokens);
+    if (inputTokens_ + outputTokens_ + estimatedInput_ >= budget) {
+        fail(QStringLiteral("本轮 Agent 已达到 Token 预算。已完成的操作仍可在执行过程查看。"));
+        return;
+    }
+    emit stepStarted(maxRounds_ - roundsLeft_ + 1, maxRounds_ + 1, trimmed);
     client_->send(model_, messages_, tools_);
+}
+
+void AiAgent::fail(const QString &message) {
+    finish();
+    emit failed(message);
 }
 
 void AiAgent::finish() {
@@ -125,6 +190,12 @@ void AiAgent::finish() {
     runtime_.reset();
     loadedSkills_.clear();
     seenCalls_.clear();
+    repeatedCalls_.clear();
+    executeSql_ = {};
+    pendingSqlCall_.clear();
+    ++generation_;
+    consecutiveErrors_ = 0;
+    sqlDispatched_ = false;
 }
 
 void AiAgent::cancel() {
@@ -134,9 +205,26 @@ void AiAgent::cancel() {
     finish();
 }
 
+void AiAgent::appendToolResult(const QString &id, const QString &name, const AgentToolResult &result) {
+    consecutiveErrors_ = result ? 0 : consecutiveErrors_ + 1;
+    const auto data = boundedToolOutput(result.json());
+    emit toolFinished(name, data);
+    messages_.append(QJsonObject{{"role", "tool"}, {"tool_call_id", id},
+        {"content", QString::fromUtf8(QJsonDocument(data).toJson(QJsonDocument::Compact))}});
+}
+
 void AiAgent::receive(const QJsonObject &message) {
     if (!active_)
         return;
+    auto assistant = message;
+    const auto usage = assistant.take("usage").toObject();
+    const auto reportedInput = usage.value("input").toInt(-1);
+    const auto reportedOutput = usage.value("output").toInt(-1);
+    inputTokens_ += reportedInput >= 0 ? reportedInput : estimatedInput_;
+    outputTokens_ += reportedOutput >= 0 ? reportedOutput :
+        (QJsonDocument(assistant).toJson(QJsonDocument::Compact).size() + 2) / 3;
+    estimatedUsage_ = estimatedUsage_ || reportedInput < 0 || reportedOutput < 0;
+    emit tokensUsed(inputTokens_, outputTokens_, estimatedUsage_);
     const auto calls = message.value("tool_calls").toArray();
     if (calls.isEmpty()) {
         const auto answer = message.value("content").toString();
@@ -144,9 +232,12 @@ void AiAgent::receive(const QJsonObject &message) {
         emit completed(answer);
         return;
     }
+    if (inputTokens_ + outputTokens_ >= qMax(50000, model_.contextTokens)) {
+        fail(QStringLiteral("本轮 Agent 已达到 Token 预算。已完成的操作仍可在执行过程查看。"));
+        return;
+    }
     if (roundsLeft_-- <= 0 || calls.size() > 4) {
-        finish();
-        emit failed(QStringLiteral("达到 Agent 工具调用上限。已完成的查询仍可在执行过程查看。"));
+        fail(QStringLiteral("达到 Agent 工具调用上限。已完成的查询仍可在执行过程查看。"));
         return;
     }
     QVector<ModelCall> work;
@@ -156,16 +247,57 @@ void AiAgent::receive(const QJsonObject &message) {
         const auto function = call.value("function").toObject();
         const auto name = function.value("name").toString();
         if (id.isEmpty() || id.size() > 256 || seenCalls_.contains(id) || name.size() > 64) {
-            finish();
-            emit failed(QStringLiteral("模型返回了无效或重复的工具调用。"));
+            fail(QStringLiteral("模型返回了无效或重复的工具调用。"));
             return;
         }
         seenCalls_.insert(id);
         const auto args = QJsonDocument::fromJson(function.value("arguments").toString().toUtf8());
-        work.push_back({id, name, args.object(), args.isObject()});
+        const auto fingerprint = QCryptographicHash::hash(name.toUtf8() + '\0' +
+            (args.isObject() ? args.toJson(QJsonDocument::Compact) : function.value("arguments").toString().toUtf8()),
+            QCryptographicHash::Sha256);
+        if (++repeatedCalls_[fingerprint] > 2) {
+            fail(QStringLiteral("Agent 重复调用了同一工具和参数。本轮已停止。"));
+            return;
+        }
+        const auto available = std::any_of(tools_.cbegin(), tools_.cend(), [&name](const auto &tool) {
+            return tool.toObject().value("name").toString() == name;
+        });
+        work.push_back({id, name, args.object(), args.isObject(), available});
     }
     emit answerReset();
-    messages_.append(message);
+    messages_.append(assistant);
+    if (std::any_of(work.cbegin(), work.cend(), [](const auto &call) { return call.name == executeSqlTool; })) {
+        if (work.size() != 1 || !executeSql_ || sqlDispatched_) {
+            const auto error = work.size() != 1 ? AgentToolResult{{}, "SQL_CALL_MUST_BE_ALONE",
+                "Submit a SQL execution call alone after completing any metadata queries."} :
+                sqlDispatched_ ? AgentToolResult{{}, "SQL_ALREADY_DISPATCHED",
+                    "This turn already dispatched SQL. Use the earlier execution receipt and do not retry."} :
+                AgentToolResult{{}, "TOOL_DISABLED", "SQL execution is unavailable in this mode."};
+            for (const auto &call : work)
+                appendToolResult(call.id, call.name, error);
+            sendNext();
+            return;
+        }
+        const auto &call = work.first();
+        const auto sql = call.arguments.value("sql").toString();
+        if (!call.valid || call.arguments.size() != 1 || sql.trimmed().isEmpty() || sql.contains(QChar::Null)) {
+            appendToolResult(call.id, call.name, {{}, "INVALID_ARGUMENTS", "Pass only a non-empty sql string."});
+            sendNext();
+            return;
+        }
+        pendingSqlCall_ = call.id;
+        const auto execute = executeSql_;
+        const QPointer<AiAgent> self(this);
+        execute(sql, [self, generation = generation_, id = call.id](const auto &result, bool dispatched) {
+            if (!self || !self->active_ || self->generation_ != generation || self->pendingSqlCall_ != id)
+                return;
+            self->pendingSqlCall_.clear();
+            self->sqlDispatched_ = dispatched;
+            self->appendToolResult(id, executeSqlTool, result);
+            self->sendNext();
+        });
+        return;
+    }
     const auto output = std::make_shared<QVector<AgentToolResult>>();
     cancellation_ = std::make_shared<std::atomic_bool>(false);
     const auto loaded = std::make_shared<QSet<QString>>(loadedSkills_);
@@ -175,6 +307,10 @@ void AiAgent::receive(const QJsonObject &message) {
         for (const auto &call : work) {
             if (token->load())
                 break;
+            if (!call.available) {
+                output->append(AgentToolResult{{}, "TOOL_UNAVAILABLE", "Use a tool offered for the current connection and mode."});
+                continue;
+            }
             if (!call.valid) {
                 output->append(AgentToolResult{{}, "INVALID_ARGUMENTS", "Tool arguments must be one JSON object."});
                 continue;
@@ -232,12 +368,9 @@ void AiAgent::receive(const QJsonObject &message) {
             const auto &call = work.at(index);
             const auto result = index < output->size() ? output->at(index) :
                 AgentToolResult{{}, "TIMEOUT", "The remaining tools did not run before the database deadline."};
-            const auto data = boundedToolOutput(result.json());
-            emit toolFinished(call.name, data);
-            messages_.append(QJsonObject{{"role", "tool"}, {"tool_call_id", call.id},
-                {"content", QString::fromUtf8(QJsonDocument(data).toJson(QJsonDocument::Compact))}});
+            appendToolResult(call.id, call.name, result);
         }
-        client_->send(model_, messages_, tools_);
+        sendNext();
     });
     worker_->start();
 }

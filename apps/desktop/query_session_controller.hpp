@@ -6,6 +6,7 @@
 #include "query_safety_controller.hpp"
 #include "query_messages.hpp"
 #include <QHash>
+#include <QJsonObject>
 #include <QObject>
 #include <QPointer>
 #include <QSet>
@@ -39,8 +40,8 @@ public:
     void bind(QueryPane &);
     void run(QueryPane &, const QString &sql, int documentStart = -1);
     using SqlPermission = std::function<bool(const quesail::ConnectionProfile &, const QString &, const QString &)>;
-    using SqlFinished = std::function<void(const QString &state, const QString &detail)>;
-    void runAuthorizedSql(QueryPane &, const QString &sql, SqlPermission, SqlFinished);
+    using SqlFinished = std::function<void(const QString &state, const QString &detail, const QJsonObject &receipt)>;
+    void runAuthorizedSql(QueryPane &, const QString &sql, SqlPermission, SqlFinished, bool atomicScript = false);
     bool runWithInlineErrors(const quesail::ConnectionProfile&, const QString&, quesail::QueryLimits,
                              const quesail::QueryExecutionOptions&);
     void runEditor(QueryPane &);
@@ -67,7 +68,8 @@ private:
     struct AuthorizedSql {
         SqlPermission allowed;
         SqlFinished finished;
-        void finish(const QString &state, const QString &detail = {});
+        bool atomicScript = false;
+        void finish(const QString &state, const QString &detail = {}, const QJsonObject &receipt = {});
     };
     using Authorization = std::shared_ptr<AuthorizedSql>;
     struct Request {

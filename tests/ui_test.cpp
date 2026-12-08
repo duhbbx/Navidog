@@ -785,6 +785,146 @@ printf '%s\n' '{"type":"item.completed","item":{"type":"agent_message","text":"C
         QCOMPARE(assistant.findChild<QTextBrowser *>("aiResponse")->toPlainText().trimmed(), QString("CLI review fixture"));
     }
 
+    void apiAgentExecutesOnlyTheStructuredSqlCall() {
+        using namespace quesail;
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        const auto workspace = localStorePath(directory.path());
+        ConnectionProfile profile;
+        profile.id = "api-harness-sqlite";
+        profile.name = "Harness fixture";
+        profile.driver = DatabaseKind::SQLite;
+        profile.database = ensureDemoDatabase(directory.path());
+        ProfileStore(workspace).save({profile});
+        QJsonObject policy;
+        setAgentPermission(policy, profile, AgentPermission::FullAccess);
+        saveAgentPolicy(workspace, policy);
+
+        const QString script = "CREATE TABLE main.harness_receipts (id INTEGER);\n"
+                               "INSERT INTO main.harness_receipts VALUES (7);";
+        QTcpServer server;
+        QVERIFY(server.listen(QHostAddress::LocalHost));
+        QVector<QJsonObject> requests;
+        const auto sqlCall = [](int step, const QString &sql) {
+            const auto arguments = QJsonDocument(QJsonObject{{"sql", sql}}).toJson(QJsonDocument::Compact);
+            const QJsonObject function{{"name", "quesail_execute_sql"}, {"arguments", QString::fromUtf8(arguments)}};
+            const QJsonObject call{{"id", QString("write-%1").arg(step)}, {"type", "function"}, {"function", function}};
+            return QJsonObject{{"tool_calls", QJsonArray{call}}};
+        };
+        connect(&server, &QTcpServer::newConnection, &server, [&] {
+            auto *socket = server.nextPendingConnection();
+            auto bytes = std::make_shared<QByteArray>();
+            connect(socket, &QTcpSocket::readyRead, socket, [&, socket, bytes] {
+                *bytes += socket->readAll();
+                const auto start = bytes->indexOf("\r\n\r\n");
+                if (start < 0)
+                    return;
+                static const QRegularExpression contentLength("Content-Length: (\\d+)",
+                    QRegularExpression::CaseInsensitiveOption);
+                const auto length = contentLength.match(QString::fromLatin1(bytes->left(start))).captured(1).toInt();
+                if (length <= 0 || bytes->size() < start + 4 + length)
+                    return;
+                requests.push_back(QJsonDocument::fromJson(bytes->mid(start + 4, length)).object());
+                const auto step = requests.size();
+                QJsonObject reply;
+                if (step == 1)
+                    reply = sqlCall(step, "INSERT INTO other.harness_receipts VALUES (8);");
+                else if (step == 2)
+                    reply = sqlCall(step, script);
+                else if (step == 3)
+                    reply = sqlCall(step, "INSERT INTO main.harness_receipts VALUES (9);");
+                else if (step == 5)
+                    reply = sqlCall(step, "INSERT INTO main.harness_receipts VALUES (11);\n"
+                                          "INSERT INTO main.harness_missing VALUES (12);");
+                else if (step == 7)
+                    reply = sqlCall(step, "DELETE FROM main.harness_receipts;");
+                else
+                    reply = {{"content", "已完成。\n\n```sql\nINSERT INTO main.harness_receipts VALUES (10);\n```"}};
+                const auto response = QJsonDocument(QJsonObject{{"choices", QJsonArray{
+                    QJsonObject{{"message", reply}}}}, {"usage", QJsonObject{{"prompt_tokens", 51},
+                                                                           {"completion_tokens", 9}}}})
+                    .toJson(QJsonDocument::Compact);
+                socket->write("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: " +
+                              QByteArray::number(response.size()) + "\r\n\r\n" + response);
+                socket->disconnectFromHost();
+            });
+        });
+        AiProfile model;
+        model.id = "api-harness-fixture";
+        model.name = "Harness fixture";
+        model.model = "fixture";
+        model.sendApiKey = false;
+        model.endpoint = QString("http://127.0.0.1:%1/v1/chat/completions").arg(server.serverPort());
+        saveAiProfiles(workspace, {{model}, model.id});
+
+        MainWindow window(directory.path(), nullptr, nullptr, false);
+        window.resize(1200, 800);
+        window.show();
+        auto *tabs = window.findChild<QTabWidget *>("queryTabs");
+        auto *original = qobject_cast<QueryPane *>(tabs->currentWidget());
+        QVERIFY(original);
+        original->profileId = profile.id;
+        original->database = profile.database;
+        window.findChild<QAction *>("menuAiAssistant")->trigger();
+        auto *assistant = window.findChild<AiAssistant *>("aiAssistant");
+        auto *mode = assistant->findChild<QComboBox *>("aiMode");
+        auto *send = assistant->findChild<QPushButton *>("aiSend");
+        mode->setCurrentIndex(mode->findData("agent/direct"));
+        assistant->findChild<QPlainTextEdit *>("aiQuestion")->setPlainText("创建测试表并插入一行");
+        send->click();
+        QTRY_VERIFY(send->isVisible() && requests.size() == 4);
+        QVERIFY(QJsonDocument(requests.first().value("tools").toArray()).toJson().contains("quesail_execute_sql"));
+        const auto receipt = [&requests](int step) {
+            const auto message = requests.at(step).value("messages").toArray().last().toObject();
+            return QJsonDocument::fromJson(message.value("content").toString().toUtf8()).object();
+        };
+        QCOMPARE(receipt(1).value("error").toObject().value("code").toString(), QString("SQL_PREFLIGHT_REJECTED"));
+        QCOMPARE(receipt(2).value("state").toString(), QString("executed"));
+        QCOMPARE(receipt(2).value("attemptedStatements").toInt(), 2);
+        QCOMPARE(receipt(2).value("executedStatements").toInt(), 2);
+        QVERIFY(receipt(2).value("committed").toBool());
+        QCOMPARE(receipt(2).value("affectedRows").toInt(), 1);
+        QCOMPARE(receipt(3).value("error").toObject().value("code").toString(), QString("SQL_ALREADY_DISPATCHED"));
+        auto *card = assistant->findChild<QFrame *>("aiSqlAction");
+        QVERIFY(card);
+        QCOMPARE(card->findChild<QPlainTextEdit *>("aiSqlText")->toPlainText(), script);
+        QCOMPARE(card->property("sqlState").toString(), QString("executed"));
+        QVERIFY(assistant->findChild<QTextBrowser *>("aiResponse")->toPlainText().contains("已完成"));
+        QVERIFY(assistant->findChild<QPlainTextEdit *>("aiToolTrace")->toPlainText().contains("输入 204 · 输出 36"));
+        auto *question = assistant->findChild<QPlainTextEdit *>("aiQuestion");
+        tabs->setCurrentWidget(original);
+        question->setPlainText("测试脚本中第二条 SQL 执行失败后的回滚");
+        send->click();
+        QTRY_VERIFY(send->isVisible() && requests.size() == 6);
+        const auto failed = receipt(5);
+        QCOMPARE(failed.value("state").toString(), QString("failed"));
+        QCOMPARE(failed.value("failedStatement").toInt(), 2);
+        QCOMPARE(failed.value("attemptedStatements").toInt(), 2);
+        QVERIFY(failed.value("rolledBack").toBool());
+        QVERIFY(!failed.value("executionUnknown").toBool());
+        QVERIFY(failed.value("detail").toString().contains("harness_missing"));
+
+        QTimer confirmation;
+        bool rejected = false;
+        connect(&confirmation, &QTimer::timeout, &window, [&] {
+            auto *dialog = window.findChild<quesail::ui::MessageDialog *>("confirmQuerySafety");
+            if (dialog && dialog->isVisible()) {
+                rejected = true;
+                dialog->reject();
+            }
+        });
+        tabs->setCurrentWidget(original);
+        confirmation.start(10);
+        question->setPlainText("清空测试表，验证查询安全确认");
+        send->click();
+        QTRY_VERIFY(send->isVisible() && requests.size() == 8);
+        QVERIFY(rejected);
+        QCOMPARE(receipt(7).value("state").toString(), QString("cancelled"));
+        const auto rows = connectDatabase(profile)->execute("SELECT id FROM harness_receipts", {}, cancellation()).rows;
+        QCOMPARE(rows.size(), 1);
+        QCOMPARE(rows.first().first().toInt(), 7);
+    }
+
     void aiExecutesSqlFromChatOnTheOriginalDatabase() {
 #ifdef Q_OS_WIN
         QSKIP("The Codex CLI fixture uses a POSIX script.");
