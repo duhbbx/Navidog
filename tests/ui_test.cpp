@@ -62,6 +62,7 @@
 #include "message_dialog.hpp"
 #include <QLabel>
 #include <QPainter>
+#include <QPixmap>
 #include <QStyleOptionViewItem>
 #include <QClipboard>
 #include <QTextLayout>
@@ -680,6 +681,10 @@ printf '%s\n' '{"type":"item.completed","item":{"type":"agent_message","text":"C
         auto *mode = assistant->findChild<QComboBox *>("aiMode");
         auto *question = assistant->findChild<QPlainTextEdit *>("aiQuestion");
         auto *send = assistant->findChild<QPushButton *>("aiSend");
+        const auto statusImage = [](const QFrame *card) {
+            const auto *icon = card->findChild<QLabel *>("aiSqlStateIcon");
+            return icon ? icon->property("pixmap").value<QPixmap>().toImage() : QImage{};
+        };
         const auto tableExists = [](const ConnectionProfile &profile, const QString &table) {
             return connectDatabase(profile)->execute(
                 "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = '" + table + "'", {}, cancellation()).rows.size() == 1;
@@ -706,12 +711,25 @@ printf '%s\n' '{"type":"item.completed","item":{"type":"agent_message","text":"C
         QTRY_VERIFY(send->isVisible() && assistant->findChild<QFrame *>("aiSqlAction"));
         auto *reviewCard = assistant->findChild<QFrame *>("aiSqlAction");
         QVERIFY(!reviewCard->property("direct").toBool());
-        QCOMPARE(reviewCard->findChild<QPlainTextEdit *>("aiSqlText")->toPlainText(), reviewSql);
+        const auto *reviewScript = reviewCard->findChild<QPlainTextEdit *>("aiSqlText");
+        QCOMPARE(reviewScript->toPlainText(), reviewSql);
+        QTRY_VERIFY(!reviewScript->document()->firstBlock().layout()->formats().isEmpty());
+        QCOMPARE(reviewCard->findChild<QLabel *>("aiSqlState")->text(), QString("待审核"));
+        const auto pendingIcon = statusImage(reviewCard);
+        QVERIFY(!pendingIcon.isNull());
+        auto *copyReview = reviewCard->findChild<QPushButton *>("aiSqlCopy");
+        QVERIFY(copyReview);
+        copyReview->click();
+        QCOMPARE(QApplication::clipboard()->text(), reviewSql);
+        QCOMPARE(copyReview->text(), QString("已复制"));
         QVERIFY(!tableExists(first, "chat_reviewed"));
         if (const auto path = qEnvironmentVariable("QUESAIL_AI_INLINE_CAPTURE"); !path.isEmpty())
             QVERIFY(assistant->grab().save(QDir(path).filePath("ai-inline-review.png")));
         reviewCard->findChild<QPushButton *>("aiSqlConfirm")->click();
         QTRY_COMPARE(reviewCard->findChild<QLabel *>("aiSqlState")->text(), QString("已执行"));
+        const auto executedIcon = statusImage(reviewCard);
+        QVERIFY(!executedIcon.isNull() && executedIcon != pendingIcon);
+        QVERIFY(copyReview->isEnabled());
         QCOMPARE(agentReviews(workspace).first().toObject().value("state").toString(), QString("executed"));
         QVERIFY(tableExists(first, "chat_reviewed"));
 
@@ -723,7 +741,19 @@ printf '%s\n' '{"type":"item.completed","item":{"type":"agent_message","text":"C
         QTRY_VERIFY(send->isVisible() && assistant->findChildren<QFrame *>("aiSqlAction").size() == 2);
         auto *directCard = assistant->findChildren<QFrame *>("aiSqlAction").last();
         QVERIFY(directCard->property("direct").toBool());
-        QCOMPARE(directCard->findChild<QPlainTextEdit *>("aiSqlText")->toPlainText(), directSql);
+        auto *directScript = directCard->findChild<QPlainTextEdit *>("aiSqlText");
+        QCOMPARE(directScript->toPlainText(), directSql);
+        QVERIFY(directScript->isReadOnly());
+        QTRY_VERIFY(!directScript->document()->lastBlock().layout()->formats().isEmpty());
+        QCOMPARE(directCard->findChild<QLabel *>("aiSqlState")->text(), QString("待执行"));
+        const auto readyIcon = statusImage(directCard);
+        QVERIFY(!readyIcon.isNull() && readyIcon != pendingIcon && readyIcon != executedIcon);
+        auto selection = directScript->textCursor();
+        selection.select(QTextCursor::WordUnderCursor);
+        directScript->setTextCursor(selection);
+        QVERIFY(selection.hasSelection());
+        directCard->findChild<QPushButton *>("aiSqlCopy")->click();
+        QCOMPARE(QApplication::clipboard()->text(), directSql);
         QVERIFY(!tableExists(first, "chat_direct"));
 
         window.findChild<QToolButton *>("newQuery")->click();
@@ -757,6 +787,29 @@ printf '%s\n' '{"type":"item.completed","item":{"type":"agent_message","text":"C
         revokedCard->findChild<QPushButton *>("aiSqlConfirm")->click();
         QTRY_VERIFY(revokedCard->findChild<QLabel *>("aiSqlState")->text().startsWith("无法执行"));
         QCOMPARE(agentReviews(workspace).size(), 1);
+
+        const auto rejected = submitScopedAgentReview(workspace, {second.id, second.database, {}},
+                                                       {{"sql", "CREATE TABLE chat_rejected (id INTEGER);"}});
+        QVERIFY2(bool(rejected), qPrintable(rejected.message));
+        auto *tools = assistant->findChild<QPushButton *>("aiSessionTools");
+        QVERIFY(tools);
+        auto *toolMenu = tools->findChild<QMenu *>();
+        QVERIFY(toolMenu);
+        const auto actions = toolMenu->actions();
+        const auto showPending = std::find_if(actions.cbegin(), actions.cend(), [](const auto *action) {
+            return action->text() == "在对话中查看待审核 SQL";
+        });
+        QVERIFY(showPending != actions.cend());
+        (*showPending)->trigger();
+        const auto cards = assistant->findChildren<QFrame *>("aiSqlAction");
+        QCOMPARE(cards.size(), 4);
+        auto *rejectedCard = cards.last();
+        QCOMPARE(statusImage(rejectedCard), pendingIcon);
+        rejectedCard->findChild<QPushButton *>("aiSqlReject")->click();
+        QTRY_COMPARE(rejectedCard->findChild<QLabel *>("aiSqlState")->text(), QString("已拒绝"));
+        const auto rejectedIcon = statusImage(rejectedCard);
+        QVERIFY(!rejectedIcon.isNull() && rejectedIcon != pendingIcon && rejectedIcon != executedIcon);
+        QVERIFY(!tableExists(second, "chat_rejected"));
     }
 
     void aiComposerUsesScopedMentionsAndSavedPreferences() {

@@ -87,7 +87,7 @@ private:
     void setDirectState(const QString &id, const QString &state);
     QFrame *createReviewCard(const QJsonObject &record);
     QFrame *createSqlCard(const QString &title, const QString &target, const QString &sql,
-                          const QString &id, bool direct, const QString &reason = {});
+                          quesail::DatabaseKind driver, const QString &id, bool direct, const QString &reason = {});
     void showRequestPreview();
     void chooseContext();
     void send();

@@ -66,20 +66,30 @@ QString contextTitle(const AiQueryContext &context) {
     return parts.join(" / ");
 }
 
-QString sqlCardStatus(const QString &state) {
-    if (state == "pending") return "待审核";
-    if (state == "ready") return "等待执行";
-    if (state == "approved" || state == "running") return "执行处理中";
-    if (state == "rejected") return "已拒绝";
-    if (state == "executed") return "已执行";
-    if (state == "transaction_open") return "已执行 · 事务待提交";
-    if (state == "expired") return "已过期";
-    if (state == "failed") return "执行失败 · 详情见查询页";
-    if (state == "cancelled") return "已取消";
-    if (state == "blocked") return "无法执行 · 请检查 SQL 和连接授权";
-    if (state == "edited") return "SQL 或连接范围已变化";
-    if (state == "unknown") return "执行结果未保存";
-    return "申请已不可用";
+using Icon = QuickActionIcon;
+
+struct SqlCardStatus {
+    QString label;
+    Icon icon;
+    QColor color;
+};
+
+SqlCardStatus sqlCardStatus(const QString &state) {
+    const QColor success("#107f78"), waiting("#935819"), progress("#236bb4");
+    const QColor neutral("#456079"), problem("#a64652");
+    if (state == "pending") return {"待审核", Icon::Events, waiting};
+    if (state == "ready") return {"待执行", Icon::Run, neutral};
+    if (state == "approved" || state == "running") return {"执行处理中", Icon::Refresh, progress};
+    if (state == "rejected") return {"已拒绝", Icon::Close, problem};
+    if (state == "executed") return {"已执行", Icon::Check, success};
+    if (state == "transaction_open") return {"已执行 · 事务待提交", Icon::Check, success};
+    if (state == "expired") return {"已过期", Icon::Events, neutral};
+    if (state == "failed") return {"执行失败 · 详情见查询页", Icon::Info, problem};
+    if (state == "cancelled") return {"已取消", Icon::Stop, neutral};
+    if (state == "blocked") return {"无法执行 · 请检查 SQL 和连接授权", Icon::Info, problem};
+    if (state == "edited") return {"SQL 或连接范围已变化", Icon::Info, waiting};
+    if (state == "unknown") return {"执行结果未保存", Icon::Info, neutral};
+    return {"申请已不可用", Icon::Info, neutral};
 }
 
 QJsonObject reviewRecord(const QString &directory, const QString &id) {
@@ -94,7 +104,15 @@ QJsonObject reviewRecord(const QString &directory, const QString &id) {
 }
 
 void updateSqlCard(QFrame *card, const QString &state) {
-    card->findChild<QLabel *>("aiSqlState")->setText(sqlCardStatus(state));
+    if (card->property("sqlState").isValid() && card->property("sqlState").toString() == state)
+        return;
+    card->setProperty("sqlState", state);
+    const auto status = sqlCardStatus(state);
+    auto *label = card->findChild<QLabel *>("aiSqlState");
+    label->setText(status.label);
+    label->setStyleSheet(QString("color: %1;").arg(status.color.name()));
+    auto *glyph = card->findChild<QLabel *>("aiSqlStateIcon");
+    glyph->setPixmap(quickActionIcon(status.icon, false, status.color).pixmap(glyph->size()));
     card->findChild<QPushButton *>("aiSqlConfirm")->setEnabled(state == "pending" || state == "ready");
     if (auto *reject = card->findChild<QPushButton *>("aiSqlReject"))
         reject->setEnabled(state == "pending");
@@ -130,8 +148,6 @@ QJsonObject schemaContext(const MetadataSnapshotPtr &metadata, const QString &sc
     return {{"objects", objects}, {"cached", !metadata->usable()},
             {"truncated", truncated || !metadata->tablesComplete || !metadata->columnsComplete}};
 }
-
-using Icon = QuickActionIcon;
 
 PushButton *iconButton(Icon icon, const QString &label) {
     auto *button = new PushButton(quickActionIcon(icon, false), {});
@@ -1122,6 +1138,10 @@ QWidget *AiAssistant::createQuestionPage() {
         QLabel#aiAsked { background: #eaf2f8; color: #18324b; padding: 8px 10px; border-radius: 7px; }
         QFrame#aiSqlAction { background: #f4f8fb; border: 1px solid #cbdbe8; border-radius: 8px; }
         QLabel#aiSqlTitle { color: #18324b; font-weight: 600; }
+        QPushButton#aiSqlCopy { color: #456079; border: 1px solid transparent; border-radius: 5px;
+                               background: transparent; padding: 3px 5px; }
+        QPushButton#aiSqlCopy:hover { background: #e1ecf5; }
+        QPushButton#aiSqlCopy:focus { border-color: #4787b6; }
         QPushButton#aiSqlConfirm { color: white; background: #196ca4; border: 1px solid #196ca4;
                                   border-radius: 5px; padding: 4px 10px; }
         QPushButton#aiSqlConfirm:hover { background: #125984; }
@@ -1978,7 +1998,7 @@ QWidget *AiAssistant::appendTranscriptTurn(const Turn &turn, bool waiting) {
             layout->addWidget(createReviewCard(record));
     }
     if (!directSql.isEmpty()) {
-        auto *card = createSqlCard("执行 SQL", contextTitle(turn.context), directSql, turn.directId, true);
+        auto *card = createSqlCard("执行 SQL", contextTitle(turn.context), directSql, turn.context.driver, turn.directId, true);
         card->setToolTip(turn.context.database.toHtmlEscaped());
         updateSqlCard(card, turn.directState);
         connect(card->findChild<QPushButton *>("aiSqlConfirm"), &QPushButton::clicked, this,
@@ -2121,7 +2141,7 @@ void AiAssistant::applyChatFont() {
 }
 
 QFrame *AiAssistant::createSqlCard(const QString &title, const QString &target, const QString &sql,
-                                  const QString &id, bool direct, const QString &reason) {
+                                  DatabaseKind driver, const QString &id, bool direct, const QString &reason) {
     auto *card = new QFrame;
     card->setObjectName("aiSqlAction");
     card->setProperty("sqlId", id);
@@ -2129,9 +2149,26 @@ QFrame *AiAssistant::createSqlCard(const QString &title, const QString &target, 
     auto *layout = new QVBoxLayout(card);
     layout->setContentsMargins(10, 9, 10, 9);
     layout->setSpacing(6);
+    auto *header = new QHBoxLayout;
     auto *heading = plainLabel(title);
     heading->setObjectName("aiSqlTitle");
-    layout->addWidget(heading);
+    header->addWidget(heading, 1);
+    auto *copy = new PushButton(quickActionIcon(Icon::Copy, false), "复制 SQL");
+    copy->setObjectName("aiSqlCopy");
+    copy->setAccessibleName("复制完整 SQL");
+    copy->setToolTip("复制完整 SQL");
+    copy->setIconSize(QSize(14, 14));
+    auto *restoreCopyLabel = new QTimer(copy);
+    restoreCopyLabel->setSingleShot(true);
+    restoreCopyLabel->setInterval(1600);
+    connect(restoreCopyLabel, &QTimer::timeout, copy, [copy] { copy->setText("复制 SQL"); });
+    connect(copy, &QPushButton::clicked, copy, [copy, restoreCopyLabel, sql] {
+        QApplication::clipboard()->setText(sql);
+        copy->setText("已复制");
+        restoreCopyLabel->start();
+    });
+    header->addWidget(copy);
+    layout->addLayout(header);
     for (const auto &text : {target, reason}) {
         if (text.isEmpty())
             continue;
@@ -2143,18 +2180,25 @@ QFrame *AiAssistant::createSqlCard(const QString &title, const QString &target, 
 
     auto *script = new MultiLineInput;
     script->setObjectName("aiSqlText");
-    script->setAccessibleName("将执行的 SQL");
+    script->setAccessibleName("SQL 脚本");
     script->setReadOnly(true);
-    script->setFont(QFontDatabase::systemFont(QFontDatabase::FixedFont));
-    script->setLineWrapMode(QPlainTextEdit::NoWrap);
-    script->setPlainText(sql);
+    installSqlTextAppearance(*script);
+    script->setLineWrapMode(QPlainTextEdit::WidgetWidth);
+    appendSqlToLog(*script, sql, driver);
+    script->moveCursor(QTextCursor::Start);
     script->setFixedHeight(qBound(55, script->fontMetrics().lineSpacing() * script->blockCount() + 20, 156));
     layout->addWidget(script);
 
+    auto *status = new QHBoxLayout;
+    status->setSpacing(5);
+    auto *glyph = new QLabel;
+    glyph->setObjectName("aiSqlStateIcon");
+    glyph->setFixedSize(15, 15);
+    status->addWidget(glyph, 0, Qt::AlignTop);
     auto *state = plainLabel();
     state->setObjectName("aiSqlState");
-    state->setProperty("aiSecondary", true);
-    layout->addWidget(state);
+    status->addWidget(state, 1);
+    layout->addLayout(status);
     auto *actions = new QHBoxLayout;
     actions->addStretch();
     if (!direct) {
@@ -2177,7 +2221,12 @@ QFrame *AiAssistant::createReviewCard(const QJsonObject &record) {
     const auto target = QStringList{record.value("name").toString(),
         QDir::isAbsolutePath(database) ? QFileInfo(database).fileName() : database, schema}
         .filter(QRegularExpression(".+")).join(" / ");
-    auto *card = createSqlCard("SQL 写入申请", target, sql, id, false, record.value("reason").toString());
+    const auto profiles = profiles_();
+    const auto profile = std::find_if(profiles.cbegin(), profiles.cend(), [&record](const auto &item) {
+        return record.value("connection") == item.id;
+    });
+    const auto driver = profile == profiles.cend() ? DatabaseKind::Unknown : profile->driver;
+    auto *card = createSqlCard("SQL 写入申请", target, sql, driver, id, false, record.value("reason").toString());
     card->setToolTip(database.toHtmlEscaped());
     updateSqlCard(card, record.value("state").toString());
     connect(card->findChild<QPushButton *>("aiSqlReject"), &QPushButton::clicked, card, [this, id, sql] {
