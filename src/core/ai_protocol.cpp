@@ -3,6 +3,9 @@
 
 namespace quesail {
 namespace {
+constexpr qsizetype maxStreamContentBytes = 1024 * 1024;
+constexpr qsizetype maxStreamEventBytes = 8 * 1024 * 1024;
+
 QString role(const QJsonObject &message) { return message.value("role").toString(); }
 QString content(const QJsonObject &message) { return message.value("content").toString(); }
 
@@ -201,6 +204,8 @@ QJsonObject aiProviderReply(AiApi api, const QJsonObject &reply) {
     return message;
 }
 QString AiStreamReply::append(const QByteArray &chunk) {
+    if (!error_.isEmpty())
+        return {};
     buffer_.append(chunk);
     QString deltas;
     qsizetype offset = 0;
@@ -214,9 +219,15 @@ QString AiStreamReply::append(const QByteArray &chunk) {
                 deltas += event(payload_, eventType_);
             payload_.clear();
             eventType_.clear();
+            if (!error_.isEmpty())
+                break;
             continue;
         }
         if (line.startsWith("data:")) {
+            if (payload_.size() + line.size() + 1 > maxStreamEventBytes) {
+                error_ = QStringLiteral("模型返回的单个流式事件超过大小限制。");
+                break;
+            }
             if (!payload_.isEmpty())
                 payload_.append('\n');
             payload_.append(line.mid(line.startsWith("data: ") ? 6 : 5));
@@ -225,7 +236,18 @@ QString AiStreamReply::append(const QByteArray &chunk) {
         }
     }
     buffer_.remove(0, offset);
+    if (error_.isEmpty() && buffer_.size() + payload_.size() > maxStreamEventBytes)
+        error_ = QStringLiteral("模型返回的单个流式事件超过大小限制。");
     return deltas;
+}
+
+bool AiStreamReply::accountContent(qsizetype bytes) {
+    if (bytes > maxStreamContentBytes - contentBytes_) {
+        error_ = QStringLiteral("模型正文或工具参数超过 1 MiB 的内容上限。请分段生成。");
+        return false;
+    }
+    contentBytes_ += bytes;
+    return true;
 }
 
 QString AiStreamReply::finish() {
@@ -251,8 +273,12 @@ QString AiStreamReply::event(const QByteArray &payload, const QByteArray &eventT
     }
     const auto value = json.object();
     // Chat Completions can send usage after the choice's finish_reason.
-    if (api_ == AiApi::ChatCompletions && value.value("usage").isObject())
-        usage_ = value.value("usage").toObject();
+    if (api_ == AiApi::ChatCompletions) {
+        const auto reported = value.value("usage").toObject();
+        for (const QString key : {"prompt_tokens", "completion_tokens"})
+            if (reported.value(key).isDouble())
+                usage_.insert(key, reported.value(key));
+    }
     if (done_)
         return {};
     const auto type = value.value("type").toString(QString::fromUtf8(eventType));
@@ -275,6 +301,8 @@ QString AiStreamReply::chatEvent(const QJsonObject &value) {
     const auto choice = choices.first().toObject();
     const auto delta = choice.value("delta").toObject();
     const auto part = content(delta) + textPieces(delta.value("content").toArray(), "text");
+    if (!accountContent(part.toUtf8().size()))
+        return {};
     text_ += part;
     for (const auto &entry : delta.value("tool_calls").toArray()) {
         const auto call = entry.toObject();
@@ -286,10 +314,15 @@ QString AiStreamReply::chatEvent(const QJsonObject &value) {
         const auto prior = items_.value(index);
         const auto priorFunction = prior.value("function").toObject();
         const auto function = call.value("function").toObject();
+        const auto id = call.value("id").toString();
+        const auto name = function.value("name").toString();
+        const auto arguments = function.value("arguments").toString();
+        if (!accountContent(id.toUtf8().size() + name.toUtf8().size() + arguments.toUtf8().size()))
+            return part;
         items_.insert(index, normalizedCall(
-            prior.value("id").toString() + call.value("id").toString(),
-            priorFunction.value("name").toString() + function.value("name").toString(),
-            priorFunction.value("arguments").toString() + function.value("arguments").toString()));
+            prior.value("id").toString() + id,
+            priorFunction.value("name").toString() + name,
+            priorFunction.value("arguments").toString() + arguments));
     }
     const auto reason = choice.value("finish_reason").toString();
     if (reason == "length" || reason == "content_filter") {
@@ -304,12 +337,22 @@ QString AiStreamReply::chatEvent(const QJsonObject &value) {
 }
 
 QString AiStreamReply::responsesEvent(const QString &type, const QJsonObject &value) {
-    if (type == "response.output_text.delta")
-        return value.value("delta").toString();
+    if (type == "response.output_text.delta") {
+        const auto part = value.value("delta").toString();
+        return accountContent(part.toUtf8().size()) ? part : QString{};
+    }
     if (type == "response.completed") {
-        finalResponse_ = value.value("response").toObject();
-        const auto status = finalResponse_.value("status").toString();
-        done_ = status.isEmpty() || status == "completed";
+        const auto response = value.value("response").toObject();
+        const auto status = response.value("status").toString();
+        if (status.isEmpty() || status == "completed") {
+            // The completed event includes the earlier text deltas again.
+            contentBytes_ = 0;
+            const auto output = QJsonDocument(response.value("output").toArray()).toJson(QJsonDocument::Compact);
+            if (accountContent(output.size())) {
+                finalMessage_ = aiProviderReply(api_, response);
+                done_ = true;
+            }
+        }
     } else if (type == "response.incomplete" || type == "response.failed") {
         error_ = QStringLiteral("模型在回复完成前停止了输出。");
     }
@@ -319,8 +362,9 @@ QString AiStreamReply::responsesEvent(const QString &type, const QJsonObject &va
 QString AiStreamReply::anthropicEvent(const QString &type, const QJsonObject &value) {
     const auto reported = (type == "message_start" ? value.value("message").toObject() : value)
         .value("usage").toObject();
-    for (auto it = reported.constBegin(); it != reported.constEnd(); ++it)
-        usage_.insert(it.key(), it.value());
+    for (const QString key : {"input_tokens", "output_tokens"})
+        if (reported.value(key).isDouble())
+            usage_.insert(key, reported.value(key));
     if (type == "message_stop") {
         done_ = openBlocks_.isEmpty();
         return {};
@@ -338,6 +382,8 @@ QString AiStreamReply::anthropicEvent(const QString &type, const QJsonObject &va
     }
     if (type == "content_block_start") {
         const auto block = value.value("content_block").toObject();
+        if (!accountContent(QJsonDocument(block).toJson(QJsonDocument::Compact).size()))
+            return {};
         items_.insert(index, block);
         openBlocks_.insert(index);
         return block.value("type") == "text" ? block.value("text").toString() : QString{};
@@ -358,7 +404,7 @@ QString AiStreamReply::anthropicEvent(const QString &type, const QJsonObject &va
     const auto kind = delta.value("type").toString();
     if (kind == "input_json_delta") {
         const auto part = delta.value("partial_json").toString();
-        if (!part.isEmpty())
+        if (!part.isEmpty() && accountContent(part.toUtf8().size()))
             partialInputs_[index] += part;
         return {};
     }
@@ -368,6 +414,8 @@ QString AiStreamReply::anthropicEvent(const QString &type, const QJsonObject &va
     if (key.isEmpty())
         return {};
     const auto part = delta.value(key).toString();
+    if (!accountContent(part.toUtf8().size()))
+        return {};
     auto &block = items_[index];
     block.insert(key, block.value(key).toString() + part);
     return kind == "text_delta" ? part : QString{};
@@ -377,7 +425,7 @@ QJsonObject AiStreamReply::message() const {
     if (!done_ || !error_.isEmpty() || !partialInputs_.isEmpty())
         return {};
     if (api_ == AiApi::OpenAiResponses)
-        return aiProviderReply(api_, finalResponse_);
+        return finalMessage_;
     QJsonArray items;
     for (const auto &item : items_)
         items.append(item);
