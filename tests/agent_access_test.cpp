@@ -1631,11 +1631,13 @@ private slots:
         request.endpoint = aiCompletionEndpoint(QString("http://127.0.0.1:%1/v1").arg(model.serverPort()));
         request.model = "fixture";
         request.outputTokens = 256;
+        // Leave room for the execution tool, a compact receipt and a denied retry, but not the full error.
         const auto budget = QJsonDocument(messages).toJson(QJsonDocument::Compact).size() +
-            QJsonDocument(visibleAgentTools(f.workspace, scope)).toJson(QJsonDocument::Compact).size() + 2400;
+            QJsonDocument(visibleAgentTools(f.workspace, scope)).toJson(QJsonDocument::Compact).size() + 3600;
         request.contextTokens = int((budget + 2) / 3) + request.outputTokens;
         AiAgent agent;
         QSignalSpy completed(&agent, &AiAgent::completed);
+        QSignalSpy failures(&agent, &AiAgent::failed);
         QSignalSpy steps(&agent, &AiAgent::stepStarted);
         int executions = 0;
         agent.start(f.workspace, scope, request, messages, 8, {}, {}, false,
@@ -1646,7 +1648,10 @@ private slots:
                            {"failedStatement", 2}, {"rows", QJsonArray{"private-row-fixture"}},
                            {"detail", QStringLiteral("Original database error. ") + QString(7000, 'v')}}, {}, {}}, true);
             });
-        QTRY_COMPARE(completed.size(), 1);
+        QTRY_VERIFY(completed.size() + failures.size() > 0);
+        if (!failures.isEmpty())
+            QFAIL(qPrintable(failures.first().first().toString()));
+        QCOMPARE(completed.size(), 1);
         QCOMPARE(requests.size(), 3);
         QCOMPARE(executions, 1);
         QCOMPARE(steps.at(1).at(2).toBool(), true);
