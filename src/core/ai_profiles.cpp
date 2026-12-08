@@ -35,9 +35,9 @@ QString secretId(const AiProfile &profile) {
 }
 
 bool AiAssistantPreferences::operator==(const AiAssistantPreferences &other) const {
-    return std::tie(fontFamily, fontSize, startInAgent, restoreLastTurn, sendResultPreview, draftTarget,
+    return std::tie(fontFamily, fontSize, startInAgent, restoreLastTurn, sendResultPreview, sendCurrentSql, draftTarget,
                     useCustomSkillDirectory, skillDirectory, autoSkills, maxRetries, globalPrompt, templates) ==
-           std::tie(other.fontFamily, other.fontSize, other.startInAgent, other.restoreLastTurn, other.sendResultPreview,
+           std::tie(other.fontFamily, other.fontSize, other.startInAgent, other.restoreLastTurn, other.sendResultPreview, other.sendCurrentSql,
                     other.draftTarget, other.useCustomSkillDirectory, other.skillDirectory, other.autoSkills,
                     other.maxRetries, other.globalPrompt, other.templates);
 }
@@ -54,6 +54,7 @@ AiAssistantPreferences loadAiAssistantPreferences(const QString &workspace) {
     result.startInAgent = data.value("startInAgent").toBool();
     result.restoreLastTurn = data.value("restoreLastTurn").toBool(true);
     result.sendResultPreview = data.value("sendResultPreview").toBool();
+    result.sendCurrentSql = data.value("sendCurrentSql").toBool();
     result.draftTarget = data.value("draftTarget").toString() == "matching-editor" ?
         AiDraftTarget::MatchingEditor : AiDraftTarget::NewQuery;
     result.skillDirectory = data.contains("skillDirectory") ? data.value("skillDirectory").toString() :
@@ -79,6 +80,7 @@ void saveAiAssistantPreferences(const QString &workspace, const AiAssistantPrefe
         {"fontFamily", preferences.fontFamily}, {"fontSize", preferences.fontSize},
         {"startInAgent", preferences.startInAgent}, {"restoreLastTurn", preferences.restoreLastTurn},
         {"sendResultPreview", preferences.sendResultPreview},
+        {"sendCurrentSql", preferences.sendCurrentSql},
         {"draftTarget", preferences.draftTarget == AiDraftTarget::MatchingEditor ? "matching-editor" : "new-query"},
         {"useCustomSkillDirectory", preferences.useCustomSkillDirectory}, {"skillDirectory", preferences.skillDirectory},
         {"autoSkills", preferences.autoSkills},

@@ -29,6 +29,7 @@
 #include <QDir>
 #include <QDateTime>
 #include <QFileDialog>
+#include <QFormLayout>
 #include <QRegularExpression>
 #include <QUuid>
 #include <QJsonDocument>
@@ -510,8 +511,12 @@ void AiAssistant::finishTurn(const QString &answer, const QString &error) {
     if (turns_.size() > 50) {
         const auto unpinned = std::find_if(turns_.begin(), turns_.end(), [](const Turn &turn) { return !turn.pinned; });
         const auto remove = unpinned == turns_.end() || unpinned == turns_.end() - 1 ? turns_.begin() : unpinned;
-        evictedFromConversation = remove->session == sessionId_;
+        const auto evictedSession = remove->session;
+        evictedFromConversation = evictedSession == sessionId_;
         turns_.erase(remove);
+        if (!evictedFromConversation && std::none_of(turns_.cbegin(), turns_.cend(),
+                [&evictedSession](const auto &turn) { return turn.session == evictedSession; }))
+            manualContexts_.remove(evictedSession);
     }
     selectedTurn_ = turns_.size() - 1;
     if (pendingCard_) {
@@ -616,7 +621,7 @@ void AiAssistant::includeEditorSelection(bool fixError) {
         setStatus("请等待当前请求结束，或先停止请求。");
         return;
     }
-    auto source = context_();
+    auto source = context_(false);
     if (fixError ? source.error.isEmpty() || source.failedSql.isEmpty() : source.selection.isEmpty()) {
         setStatus(fixError ? "当前没有可附加的执行错误。" : "请先在 SQL 编辑器中选择文本。");
         return;
@@ -642,8 +647,163 @@ void AiAssistant::includeEditorSelection(bool fixError) {
     question_->setFocus();
 }
 
-AiQueryContext AiAssistant::requestContext() const {
-    return editorAttachment_ ? *editorAttachment_ : context_();
+void AiAssistant::setContextSources(TargetContext target, Namespaces namespaces) {
+    targetContext_ = std::move(target);
+    namespaces_ = std::move(namespaces);
+    refreshContext();
+}
+
+AiQueryContext AiAssistant::requestContext(bool includeCurrentSql) const {
+    if (editorAttachment_)
+        return *editorAttachment_;
+    const auto pinned = manualContexts_.constFind(sessionId_);
+    if (pinned == manualContexts_.cend())
+        return context_(includeCurrentSql);
+    if (!targetContext_)
+        return {};
+    const auto scoped = targetContext_(pinned->profileId, pinned->database, pinned->schema);
+    return scoped.identity == pinned->identity ? scoped : AiQueryContext{};
+}
+
+void AiAssistant::chooseContext() {
+    if (isBusy() || !targetContext_ || !namespaces_)
+        return;
+    Dialog dialog(this);
+    dialog.setObjectName("aiContextDialog");
+    dialog.setWindowTitle("AI 对话上下文");
+    auto *layout = new QVBoxLayout(&dialog);
+    layout->setContentsMargins(18, 16, 18, 14);
+    layout->setSpacing(12);
+    auto *form = new QFormLayout;
+    form->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
+    form->setFormAlignment(Qt::AlignLeft | Qt::AlignTop);
+    form->setLabelAlignment(Qt::AlignLeft);
+    form->setHorizontalSpacing(18);
+    form->setVerticalSpacing(9);
+    layout->addLayout(form);
+    auto *connections = new ContextSelect;
+    connections->setObjectName("aiContextConnection");
+    connections->setSearchPlaceholder("搜索连接");
+    connections->addItem(quickActionIcon(Icon::Views, false), "跟随当前标签页", QString{});
+    auto *databases = new Select;
+    databases->setObjectName("aiContextDatabase");
+    auto *schemas = new Select;
+    schemas->setObjectName("aiContextSchema");
+    for (auto *select : {static_cast<Select *>(connections), databases, schemas}) {
+        select->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+        select->setMinimumContentsLength(22);
+        select->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+    }
+    form->addRow("连接", connections);
+    form->addRow("数据库", databases);
+    form->addRow("模式", schemas);
+    auto *note = plainLabel();
+    note->setProperty("aiSecondary", true);
+    layout->addWidget(note);
+    auto *buttons = new FormButtons(&dialog);
+    buttons->button(QDialogButtonBox::Save)->setText("应用到对话");
+    layout->addWidget(buttons);
+
+    const auto profiles = profiles_();
+    for (const auto &profile : profiles)
+        if (profile.driver != DatabaseKind::Ssh &&
+            (!isCommandDatabase(profile.driver) || isRedisFamily(profile.driver) || isMongoFamily(profile.driver)))
+            connections->addItem(databaseIcon(profile.driver), profile.name, profile.id);
+    const auto selectedProfile = [&]() -> const ConnectionProfile * {
+        const auto id = connections->currentData().toString();
+        const auto match = std::find_if(profiles.cbegin(), profiles.cend(), [&id](const auto &p) { return p.id == id; });
+        return match != profiles.cend() && !id.isEmpty() ? &*match : nullptr;
+    };
+    const auto value = [](const Select *select) {
+        return select->currentIndex() >= 0 && select->currentText() == select->itemText(select->currentIndex()) ?
+            select->currentData().toString() : select->currentText().trimmed();
+    };
+    const auto fill = [](Select *select, QStringList choices, const QString &initial, const QString &defaultText, bool file) {
+        const QSignalBlocker blocker(select);
+        select->clear();
+        choices << initial;
+        choices.removeAll(QString{});
+        choices.removeDuplicates();
+        choices.sort(Qt::CaseInsensitive);
+        if (!file)
+            select->addItem(defaultText, QString{});
+        for (const auto &choice : choices)
+            select->addItem(file ? QFileInfo(choice).fileName() : choice, choice);
+        select->setCurrentIndex(qMax(0, select->findData(initial)));
+        if (auto *edit = select->lineEdit())
+            edit->setCursorPosition(0);
+    };
+    const auto active = context_(false);
+    const auto pinned = manualContexts_.value(sessionId_);
+    const auto seed = pinned.profileId.isEmpty() ? active : pinned;
+    QVector<CatalogNode> scopes;
+    auto scopesPolicy = QJsonObject{};
+    try { scopesPolicy = loadAgentPolicy(localStorePath(directory_)); } catch (const std::exception &) {}
+    const auto fillSchemas = [&] {
+        const auto *profile = selectedProfile();
+        auto database = value(databases);
+        if (database.isEmpty() && profile)
+            database = profile->database;
+        const bool editable = profile && !profile->http.enabled &&
+            (usesUpstreamPostgres(profile->driver) || isDistributedPostgres(profile->driver) ||
+             usesSchemaAtConnection(profile->driver) || profile->driver == DatabaseKind::DuckDb ||
+             profile->driver == DatabaseKind::SQLServer);
+        schemas->setEnabled(editable);
+        schemas->setEditable(editable);
+        QStringList choices;
+        if (editable)
+            for (const auto &scope : scopes)
+                if (!scope.schema.isEmpty() && (scope.database.isEmpty() || scope.database == database))
+                    choices << scope.schema;
+        const auto initial = editable && profile->id == seed.profileId && database == seed.database ? seed.schema : QString{};
+        fill(schemas, choices, initial, "默认模式", false);
+    };
+    const auto fillDatabases = [&] {
+        const auto *profile = selectedProfile();
+        scopes = profile ? namespaces_(profile->id) : QVector<CatalogNode>{};
+        const bool file = profile && isFileDatabase(profile->driver);
+        const bool editable = profile && !file && !profile->http.enabled && !usesSchemaAtConnection(profile->driver);
+        databases->setEnabled(editable);
+        databases->setEditable(editable);
+        const auto initial = profile ? (profile->id == seed.profileId ? seed.database : profile->database) : QString{};
+        QStringList choices;
+        if (profile && !file) {
+            choices << profile->database;
+            if (editable) {
+                choices << agentDatabaseScopes(scopesPolicy, *profile).keys();
+                for (const auto &scope : scopes)
+                    choices << scope.database;
+            }
+        }
+        fill(databases, choices, initial, "连接默认数据库", file);
+        fillSchemas();
+        note->setText(profile ? "此对话使用选定目标。切换工作区标签页时会保留它。" :
+                      "发送时读取活动标签页的连接、数据库和对象。没有活动连接时，可手动选择。");
+    };
+    connect(databases, &QComboBox::currentTextChanged, &dialog, fillSchemas);
+    connect(connections, qOverload<int>(&QComboBox::currentIndexChanged), &dialog, fillDatabases);
+    connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
+    connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+    connections->setCurrentIndex(qMax(0, connections->findData(pinned.profileId)));
+    fillDatabases();
+    if (dialog.exec() != QDialog::Accepted)
+        return;
+    if (const auto *profile = selectedProfile()) {
+        auto target = targetContext_(profile->id, value(databases), value(schemas));
+        if (target.profileId.isEmpty()) {
+            setStatus("所选连接已变化，请重新选择。");
+            return;
+        }
+        target.metadata.reset();
+        manualContexts_.insert(sessionId_, std::move(target));
+    } else {
+        manualContexts_.remove(sessionId_);
+    }
+    removeEditorAttachment();
+    setStatus({});
+    if (keepHistory_->isChecked())
+        saveHistory();
+    question_->setFocus();
 }
 
 bool AiAssistant::hasEditorAttachment() const { return editorAttachment_.has_value(); }
@@ -693,6 +853,15 @@ void AiAssistant::loadHistory() {
         turn.error = row.value("error").toString();
         if (turn.question.isEmpty() || (turn.answer.isEmpty() && turn.error.isEmpty()))
             continue;
+        const auto savedTarget = row.value("manualContext").toObject();
+        AiQueryContext target;
+        target.profileId = savedTarget.value("connection").toString();
+        target.identity = savedTarget.value("identity").toString();
+        if (!target.profileId.isEmpty() && !target.identity.isEmpty()) {
+            target.database = savedTarget.value("database").toString();
+            target.schema = savedTarget.value("schema").toString();
+            manualContexts_.insert(turn.session, std::move(target));
+        }
         turns_.append(std::move(turn));
     }
     if (chatPreferences_.restoreLastTurn && !turns_.isEmpty())
@@ -718,12 +887,15 @@ void AiAssistant::saveHistory() {
             for (const auto index : priority) {
                 const auto &turn = turns_.at(index);
                 const auto &context = turn.context;
-                const QJsonObject item{{"connection", context.profileId}, {"connectionName", context.profileName},
+                QJsonObject item{{"connection", context.profileId}, {"connectionName", context.profileName},
                     {"identity", context.identity}, {"database", context.database}, {"schema", context.schema},
                     {"model", turn.modelId}, {"modelName", turn.modelName}, {"modelTarget", turn.modelTarget},
                     {"driver", databaseKindKey(context.driver)}, {"session", turn.session},
                     {"title", turn.title}, {"pinned", turn.pinned}, {"question", turn.question},
                     {"answer", turn.answer.left(18000)}, {"time", turn.timestamp}, {"error", turn.error}};
+                if (const auto pinned = manualContexts_.constFind(turn.session); pinned != manualContexts_.cend())
+                    item.insert("manualContext", QJsonObject{{"connection", pinned->profileId}, {"identity", pinned->identity},
+                        {"database", pinned->database}, {"schema", pinned->schema}});
                 const auto size = QJsonDocument(item).toJson(QJsonDocument::Compact).size() + 1;
                 if (size <= budget) {
                     budget -= size;
@@ -1009,13 +1181,18 @@ QWidget *AiAssistant::createQuestionPage() {
     auto *scopeRow = new QHBoxLayout;
     scopeRow->setContentsMargins(3, 0, 2, 0);
     scopeRow->setSpacing(5);
-    contextIcon_ = new QLabel;
-    contextIcon_->setPixmap(quickActionIcon(Icon::Database, false).pixmap(14, 14));
+    contextPicker_ = new PushButton;
+    contextPicker_->setObjectName("aiContextPicker");
+    contextPicker_->setFixedHeight(25);
+    contextPicker_->setCursor(Qt::PointingHandCursor);
+    contextPicker_->setAccessibleName("切换 AI 对话上下文");
+    contextPicker_->setToolTip("切换连接、数据库和模式");
+    connect(contextPicker_, &QPushButton::clicked, this, &AiAssistant::chooseContext);
     contextLabel_ = plainLabel();
     contextLabel_->setObjectName("aiQueryContext");
     contextLabel_->setProperty("aiSecondary", true);
     contextLabel_->setTextInteractionFlags(Qt::TextSelectableByMouse);
-    scopeRow->addWidget(contextIcon_);
+    scopeRow->addWidget(contextPicker_);
     scopeRow->addWidget(contextLabel_, 1);
     composerLayout->addLayout(scopeRow);
 
@@ -1077,6 +1254,8 @@ QWidget *AiAssistant::createQuestionPage() {
     };
     includeSelection_ = stateCheck("附带编辑器选区");
     includeSelection_->setObjectName("aiIncludeSelection");
+    includeCurrentSql_ = stateCheck("附带当前 SQL");
+    includeCurrentSql_->setObjectName("aiIncludeCurrentSql");
     includeSchema_ = stateCheck("附带表结构");
     includeSchema_->setObjectName("aiIncludeSchema");
     includeHistory_ = stateCheck("附带本会话的近期问答");
@@ -1105,10 +1284,12 @@ QWidget *AiAssistant::createQuestionPage() {
         connect(action, &QAction::triggered, state, [this, state](bool checked) {
             if (state == includeResult_)
                 includeResultOverride_ = checked;
+            if (state == includeCurrentSql_)
+                includeCurrentSqlOverride_ = checked;
             state->setChecked(checked);
         });
     };
-    for (auto *state : {includeSelection_, includeSchema_, includeHistory_, includeError_, includeResult_}) {
+    for (auto *state : {includeSelection_, includeCurrentSql_, includeSchema_, includeHistory_, includeError_, includeResult_}) {
         addToggle(state);
         connect(state, &QCheckBox::toggled, this, &AiAssistant::updateAttachmentSummary);
     }
@@ -1278,6 +1459,8 @@ QWidget *AiAssistant::createQuestionPage() {
 void AiAssistant::beginConversation() {
     if (isBusy())
         return;
+    if (std::none_of(turns_.cbegin(), turns_.cend(), [this](const auto &turn) { return turn.session == sessionId_; }))
+        manualContexts_.remove(sessionId_);
     sessionId_ = QUuid::createUuid().toString(QUuid::Id128);
     selectedTurn_ = -1;
     setDefaultMode();
@@ -1288,6 +1471,7 @@ void AiAssistant::beginConversation() {
     includeSelection_->setChecked(false);
     includeError_->setChecked(false);
     includeResultOverride_.reset();
+    includeCurrentSqlOverride_.reset();
     includeSchema_->setChecked(false);
     activeTemplates_.clear();
     removeEditorAttachment();
@@ -1501,6 +1685,7 @@ void AiAssistant::deleteConversation(const QString &session) {
         QStringLiteral("删除「%1」中的问答记录？").arg(conversationTitle(session)),
         QMessageBox::Yes | QMessageBox::Cancel, QMessageBox::Cancel) != QMessageBox::Yes)
         return;
+    manualContexts_.remove(session);
     for (int i = turns_.size() - 1; i >= 0; --i) {
         if (turns_.at(i).session != session)
             continue;
@@ -1528,26 +1713,35 @@ void AiAssistant::reopenQuestion(const QString &session) {
 }
 
 void AiAssistant::refreshContext() {
-    const auto context = requestContext();
-    const auto text = contextTitle(context);
+    const auto context = pending_ ? pending_->context : requestContext();
+    auto text = contextTitle(context);
+    if (!context.objectName.isEmpty())
+        text += QStringLiteral(" / ") + context.objectName;
+    const bool manual = manualContexts_.contains(sessionId_);
     const auto scope = context.identity + QChar::Null + context.database + QChar::Null + context.schema;
     if (scope != visibleContext_) {
         includeSelection_->setChecked(false);
         includeSchema_->setChecked(false);
         includeError_->setChecked(false);
         includeResultOverride_.reset();
+        includeCurrentSqlOverride_.reset();
         visibleContext_ = scope;
     }
-    contextLabel_->setText(text.isEmpty() ? "无查询上下文" : text);
-    contextLabel_->setToolTip(context.database.toHtmlEscaped());
-    contextLabel_->setVisible(!text.isEmpty() || agentMode());
-    contextIcon_->setVisible(!contextLabel_->isHidden());
+    contextPicker_->setText(hasEditorAttachment() ? "附加来源" : manual ? "指定目标" : "跟随标签页");
+    contextPicker_->setIcon(context.driver == DatabaseKind::Unknown ? quickActionIcon(Icon::Database, false) : databaseIcon(context.driver));
+    contextPicker_->setIconSize({14, 14});
+    contextPicker_->setEnabled(!isBusy() && bool(targetContext_));
+    contextLabel_->setText(text.isEmpty() ? (manual ? "目标连接已变化" : "当前标签页无连接") : text);
+    contextLabel_->setToolTip(text.toHtmlEscaped());
     editorAttachmentRow_->setVisible(hasEditorAttachment());
     editorAttachmentRow_->setEnabled(!isBusy());
     if (hasEditorAttachment())
         editorAttachmentLabel_->setText((fixingError_ ? QStringLiteral("失败语句与错误") : QStringLiteral("已附加 SQL 选区")) +
             (context.selection.size() > 12000 ? QStringLiteral(" · 已截断至 12,000 字符") : QString{}));
     includeSelection_->setEnabled(!isBusy() && !hasEditorAttachment() && (includeSelection_->isChecked() || !context.selection.isEmpty()));
+    includeCurrentSql_->setChecked(!hasEditorAttachment() && context.hasCurrentSql &&
+        includeCurrentSqlOverride_.value_or(chatPreferences_.sendCurrentSql));
+    includeCurrentSql_->setEnabled(!isBusy() && !hasEditorAttachment() && context.hasCurrentSql);
     includeSchema_->setEnabled(!isBusy() && (includeSchema_->isChecked() || (context.metadata && context.metadata->usable())));
     includeHistory_->setEnabled(!isBusy());
     includeError_->setEnabled(!isBusy() && !fixingError_ && (includeError_->isChecked() || !context.error.isEmpty()));
@@ -1561,6 +1755,9 @@ void AiAssistant::displayConversation(int index) {
     const auto &turn = turns_.at(index);
     selectedTurn_ = index;
     sessionId_ = turn.session;
+    editorAttachment_.reset();
+    fixingError_ = false;
+    includeCurrentSqlOverride_.reset();
     trace_->setPlainText(turn.trace);
     setStatus({});
     rebuildTranscript();
@@ -1906,10 +2103,22 @@ QJsonArray AiAssistant::messages(const AiQueryContext &context) const {
     QJsonObject input{{"question", question_->toPlainText().trimmed()}};
     if (context.driver != DatabaseKind::Unknown)
         input.insert("dialect", databaseKindName(context.driver));
-    if (!context.database.isEmpty() && !isFileDatabase(context.driver))
-        input.insert("database", context.database);
+    if (!context.database.isEmpty())
+        input.insert("database", isFileDatabase(context.driver) ? QFileInfo(context.database).fileName() : context.database);
     if (!context.schema.isEmpty())
         input.insert("currentSchema", context.schema);
+    if (!context.tabKind.isEmpty())
+        input.insert("currentTab", context.tabKind);
+    if (!context.objectName.isEmpty())
+        input.insert("currentObject", QJsonObject{{"name", context.objectName}, {"kind", context.objectKind}});
+    if (includeCurrentSql_->isChecked() && !context.currentSql.trimmed().isEmpty()) {
+        auto sql = context.currentSql.left(12000);
+        if (!sql.isEmpty() && sql.at(sql.size() - 1).isHighSurrogate())
+            sql.chop(1);
+        input.insert("currentSql", sql);
+        if (sql.size() < context.currentSql.size())
+            input.insert("currentSqlTruncated", true);
+    }
     if ((hasEditorAttachment() || includeSelection_->isChecked()) && !context.selection.isEmpty()) {
         auto sql = context.selection.left(hasEditorAttachment() ? 12000 : 16000);
         if (!sql.isEmpty() && sql.at(sql.size() - 1).isHighSurrogate())
@@ -1988,7 +2197,7 @@ void AiAssistant::showRequestPreview() {
     auto *content = new MultiLineInput;
     content->setAccessibleName("请求内容");
     content->setReadOnly(true);
-    for (const auto &part : messages(requestContext()))
+    for (const auto &part : messages(requestContext(includeCurrentSql_->isChecked())))
         content->appendPlainText(part.toObject().value("content").toString());
     content->moveCursor(QTextCursor::Start);
     layout->addWidget(content);
@@ -2016,7 +2225,11 @@ void AiAssistant::send() {
         question_->setFocus();
         return;
     }
-    auto context = requestContext();
+    auto context = requestContext(includeCurrentSql_->isChecked());
+    if (manualContexts_.contains(sessionId_) && context.profileId.isEmpty()) {
+        setStatus("指定的连接已变化。请重新选择上下文。");
+        return;
+    }
     if (hasEditorAttachment() && !context.profileId.isEmpty()) {
         const auto connections = profiles_();
         const auto anchor = std::find_if(connections.cbegin(), connections.cend(), [&context](const auto &profile) {
@@ -2040,7 +2253,7 @@ void AiAssistant::send() {
     const bool withTools = agentMode();
     const bool requestWriteReview = mode_->currentData().toString() == "agent/review";
     if (withTools && context.profileId.isEmpty()) {
-        setStatus("只读 Agent 需要当前查询标签页绑定数据库连接。");
+        setStatus("请切到有连接的标签页，或在输入框上方选择 Agent 的目标连接。");
         return;
     }
     const auto workspace = localStorePath(directory_);
@@ -2114,6 +2327,7 @@ void AiAssistant::send() {
     pending_->timestamp = QDateTime::currentDateTime().toString(Qt::ISODate);
     pending_->context.metadata.reset();
     pending_->context.selection.clear();
+    pending_->context.currentSql.clear();
     pending_->context.error.clear();
     pending_->context.failedSql.clear();
     pending_->context.result = {};
@@ -2183,7 +2397,7 @@ void AiAssistant::updateAttachmentSummary() {
         if (!file.isEmpty())
             attached.append(file);
     }
-    const QVector<QPair<QCheckBox *, QString>> options{{includeSelection_, "SQL 选区"}, {includeSchema_, "表结构"},
+    const QVector<QPair<QCheckBox *, QString>> options{{includeSelection_, "SQL 选区"}, {includeCurrentSql_, "当前 SQL"}, {includeSchema_, "表结构"},
         {includeError_, "查询错误"}, {includeResult_, "结果预览"}};
     for (const auto &option : options) {
         if (option.first->isChecked())

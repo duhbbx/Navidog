@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(Quesail VERSION 0.58.93 LANGUAGES C CXX)
+project(Quesail VERSION 0.58.94 LANGUAGES C CXX)
 if(PROJECT_VERSION_PATCH GREATER_EQUAL 100)
     math(EXPR quesail_next_minor "${PROJECT_VERSION_MINOR} + ${PROJECT_VERSION_PATCH} / 100")
     math(EXPR quesail_next_patch "${PROJECT_VERSION_PATCH} % 100")

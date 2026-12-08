@@ -180,6 +180,7 @@ public:
         defaultMode.setCurrentIndex(assistantPrefs.startInAgent ? 1 : 0);
         restoreLast.setChecked(assistantPrefs.restoreLastTurn);
         sendResultPreview.setChecked(assistantPrefs.sendResultPreview);
+        sendCurrentSql.setChecked(assistantPrefs.sendCurrentSql);
         targetEditor.setCurrentIndex(targetEditor.findData(int(assistantPrefs.draftTarget)));
         customSkillDirectory.setChecked(assistantPrefs.useCustomSkillDirectory);
         skillDirectory.setText(assistantPrefs.skillDirectory);
@@ -339,6 +340,7 @@ public:
         updated.startInAgent = defaultMode.currentIndex() == 1;
         updated.restoreLastTurn = restoreLast.isChecked();
         updated.sendResultPreview = sendResultPreview.isChecked();
+        updated.sendCurrentSql = sendCurrentSql.isChecked();
         updated.draftTarget = AiDraftTarget(targetEditor.currentData().toInt());
         updated.useCustomSkillDirectory = customSkillDirectory.isChecked();
         updated.skillDirectory = skillDirectory.text().trimmed();
@@ -415,7 +417,7 @@ private:
     TextInput name, endpoint, key, executable, proxy;
     MultiLineInput headers;
     CheckBox remember{"加密保存密钥和自定义请求头"};
-    PreferenceSwitch restoreLast, sendResultPreview, customSkillDirectory, autoSkills;
+    PreferenceSwitch restoreLast, sendCurrentSql, sendResultPreview, customSkillDirectory, autoSkills;
     Select targetEditor;
     TextInput skillDirectory;
     PushButton browseSkillDirectory{quickActionIcon(Icon::Folder, false), "选择目录"};
@@ -540,10 +542,13 @@ private:
 
     void buildAssistantOptions(PreferenceForm &settings) {
         settings.section("查询上下文与草稿");
+        sendCurrentSql.setObjectName("aiSendCurrentSql");
         sendResultPreview.setObjectName("aiSendResultPreview");
         targetEditor.setObjectName("aiDraftTarget");
         targetEditor.addItem("新建查询标签页", int(AiDraftTarget::NewQuery));
         targetEditor.addItem("匹配的查询编辑器", int(AiDraftTarget::MatchingEditor));
+        settings.addRow("默认附带当前 SQL", &sendCurrentSql,
+            "使用跟随标签页时，可随请求发送光标所在语句。每次发送前可从附件菜单取消。");
         settings.addRow("默认附带查询结果预览", &sendResultPreview,
             "开启后，发送时附带当前查询结果的前 5 行。每次发送前可从附件菜单取消。");
         settings.addRow("SQL 草稿的目标编辑器", &targetEditor,

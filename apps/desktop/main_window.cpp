@@ -867,27 +867,76 @@ bool MainWindow::openAgentTarget(const QJsonObject &request) {
 
 void MainWindow::openAiAssistant() {
     if (!aiAssistant_) {
-        auto context = [this] {
+        auto boundContext = [this](const QString &id, const QString &database, const QString &schema) {
             AiQueryContext result;
+            const auto profile = std::find_if(profiles_.cbegin(), profiles_.cend(),
+                [&id](const auto &p) { return p.id == id; });
+            if (profile == profiles_.cend() || profile->driver == quesail::DatabaseKind::Ssh)
+                return result;
+            result.profileId = profile->id;
+            result.profileName = profile->name;
+            result.identity = quesail::metadataIdentity(*profile) + QChar::Null + profile->database;
+            result.driver = profile->driver;
+            result.database = quesail::metadataDatabase(*profile, database);
+            result.schema = schema;
+            if (!quesail::isCommandDatabase(profile->driver))
+                result.metadata = metadata_->snapshot(*profile, result.database, result.schema);
+            return result;
+        };
+        auto context = [this, boundContext](bool includeCurrentSql) {
             const auto *pane = currentPane();
             const auto *tab = dynamic_cast<WorkspacePane *>(tabs_->currentWidget());
             if (!tab)
+                return AiQueryContext{};
+            const auto *source = activeSourceEditor(tabs_->currentWidget());
+            const quesail::CatalogNode *object = nullptr;
+            QString tabKind;
+            if (auto *data = dynamic_cast<const DataPane *>(tab)) {
+                object = &data->tableNode();
+                tabKind = "表数据";
+            } else if (auto *table = dynamic_cast<const TablePane *>(tab)) {
+                object = &table->tableNode();
+                tabKind = "表设计";
+            } else if (source) {
+                object = &source->node;
+                tabKind = "对象定义";
+            } else if (auto *objects = dynamic_cast<const ObjectsPane *>(tab)) {
+                object = &objects->folder;
+                tabKind = "对象浏览";
+            } else if (pane) {
+                tabKind = pane->kind == quesail::WorkspaceTabKind::Query ? "SQL 编辑器" : "查询预览";
+            }
+            const auto db = pane && !pane->sessionDatabase.isEmpty() ? pane->sessionDatabase : tab->database;
+            const auto schema = pane ? pane->schema : object ? object->schema : tab->metadataEditor().schema;
+            auto result = boundContext(tab->profileId, db, schema);
+            if (result.profileId.isEmpty())
                 return result;
-            const auto profile = std::find_if(profiles_.cbegin(), profiles_.cend(),
-                [tab](const auto &p) { return p.id == tab->profileId; });
-            if (profile != profiles_.cend()) {
-                const bool document = quesail::isRedisFamily(profile->driver) || quesail::isMongoFamily(profile->driver);
-                if (!document && (!pane || pane->kind != quesail::WorkspaceTabKind::Query ||
-                                  quesail::isCommandDatabase(profile->driver) || profile->driver == quesail::DatabaseKind::Ssh))
-                    return result;
-                result.profileId = profile->id;
-                result.profileName = profile->name;
-                result.identity = quesail::metadataIdentity(*profile) + QChar::Null + profile->database;
-                result.driver = profile->driver;
-                result.database = quesail::metadataDatabase(*profile, tab->database);
-                if (!document && pane) {
-                    result.schema = pane->schema;
-                    result.metadata = metadata_->snapshot(*profile, result.database, result.schema);
+            result.tabKind = tabKind;
+            if (object && (!object->object.isEmpty() || tabKind != QStringLiteral("对象浏览"))) {
+                result.objectName = object->object.isEmpty() ? object->name : object->object;
+                result.objectKind = object->kind;
+            }
+            const auto *editor = pane ? pane->editor : source ? source->editor : nullptr;
+            if (editor && !quesail::isCommandDatabase(result.driver)) {
+                result.hasCurrentSql = !editor->largeDocument() && !editor->document()->isEmpty() &&
+                    editor->document()->characterCount() <= 256000;
+                if (includeCurrentSql && result.hasCurrentSql) {
+                    try {
+                        if (pane)
+                            result.currentSql = pane->statementAtCursor().left(12001);
+                        else {
+                            QTextCursor range(editor->document());
+                            range.setPosition(qMin(12001, editor->document()->characterCount() - 1), QTextCursor::KeepAnchor);
+                            result.currentSql = range.selectedText().replace(QChar::ParagraphSeparator, '\n');
+                        }
+                    } catch (const std::exception &) {}
+                }
+                const auto cursor = editor->textCursor();
+                if (cursor.hasSelection()) {
+                    QTextCursor slice(editor->document());
+                    slice.setPosition(cursor.selectionStart());
+                    slice.setPosition(cursor.selectionStart() + qMin(16001, cursor.selectionEnd() - cursor.selectionStart()), QTextCursor::KeepAnchor);
+                    result.selection = slice.selectedText().replace(QChar::ParagraphSeparator, '\n');
                 }
             }
             if (!pane)
@@ -916,13 +965,6 @@ void MainWindow::openAiAssistant() {
                     result.result = {{"columns", columns}, {"rows", rows}, {"truncated",
                         cached.truncated || cached.cellTruncated || cached.rows.size() > 5 || cached.columns.size() > width}};
                 }
-            }
-            const auto cursor = pane->editor->textCursor();
-            if (cursor.hasSelection()) {
-                QTextCursor slice(pane->editor->document());
-                slice.setPosition(cursor.selectionStart());
-                slice.setPosition(cursor.selectionStart() + qMin(16001, cursor.selectionEnd() - cursor.selectionStart()), QTextCursor::KeepAnchor);
-                result.selection = slice.selectedText().replace(QChar::ParagraphSeparator, '\n');
             }
             return result;
         };
@@ -1000,6 +1042,27 @@ void MainWindow::openAiAssistant() {
             [this](const QString &id) { return connectionController_->authenticatedProfile(id); },
             aiSessionSecrets_, [this] { showSettings(aiSettingsCategory); },
             [this] { showSettings(mcpSettingsCategory); }, this);
+        aiAssistant_->setContextSources(boundContext, [this](const QString &id) {
+            auto scopes = navigation_->namespaces(id);
+            for (const auto &database : queryDatabases_.value(id))
+                scopes.append({"database", database, database});
+            const auto prefix = id + QChar(0x1f);
+            for (auto it = querySchemas_.cbegin(); it != querySchemas_.cend(); ++it)
+                if (it.key().startsWith(prefix))
+                    for (const auto &schema : it.value())
+                        scopes.append({"schema", schema, it.key().mid(prefix.size()), schema});
+            for (int i = 0; i < tabs_->count(); ++i) {
+                const auto *pane = dynamic_cast<QueryPane *>(tabs_->widget(i));
+                if (pane && pane->profileId == id) {
+                    const auto database = pane->sessionDatabase.isEmpty() ? pane->database : pane->sessionDatabase;
+                    if (!database.isEmpty())
+                        scopes.append({"database", database, database});
+                    if (!pane->schema.isEmpty())
+                        scopes.append({"schema", pane->schema, database, pane->schema});
+                }
+            }
+            return scopes;
+        });
         aiWorkspaceSplitter_->addWidget(aiAssistant_);
         aiWorkspaceSplitter_->setStretchFactor(0, 1);
         aiWorkspaceSplitter_->setStretchFactor(1, 0);

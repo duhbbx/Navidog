@@ -2,6 +2,7 @@
 
 #include "quesail/metadata_cache.hpp"
 #include "quesail/ai_profiles.hpp"
+#include "quesail/catalog.hpp"
 #include <QWidget>
 #include <QSet>
 #include <functional>
@@ -22,6 +23,8 @@ namespace quesail { class AiAgent; class AiLocalCli; namespace ui { class Contex
 
 struct AiQueryContext {
     QString profileId, profileName, identity, database, schema, selection;
+    QString tabKind, objectName, objectKind, currentSql;
+    bool hasCurrentSql = false;
     quesail::DatabaseKind driver = quesail::DatabaseKind::Unknown;
     quesail::MetadataSnapshotPtr metadata;
     QString error, failedSql;
@@ -31,7 +34,9 @@ struct AiQueryContext {
 class AiAssistant final : public QWidget {
     Q_OBJECT
 public:
-    using Context = std::function<AiQueryContext()>;
+    using Context = std::function<AiQueryContext(bool includeCurrentSql)>;
+    using TargetContext = std::function<AiQueryContext(const QString &profile, const QString &database, const QString &schema)>;
+    using Namespaces = std::function<QVector<quesail::CatalogNode>(const QString &profile)>;
     using Profiles = std::function<QVector<quesail::ConnectionProfile>()>;
     using OpenDraft = std::function<bool(const AiQueryContext &, const QString &, quesail::AiDraftTarget)>;
     using Credentials = std::function<std::optional<quesail::ConnectionProfile>(const QString &)>;
@@ -42,6 +47,7 @@ public:
                 QHash<QString, quesail::AiProfileSecrets> &sessionSecrets,
                 std::function<void()> modelPreferences, std::function<void()> mcpPreferences, QWidget *parent);
     void refreshContext();
+    void setContextSources(TargetContext target, Namespaces namespaces);
     void reloadModelSettings();
     void includeEditorSelection(bool fixError = false);
     void setExpanded(bool expanded);
@@ -73,6 +79,7 @@ private:
     void setDefaultMode();
     void showReviews();
     void showRequestPreview();
+    void chooseContext();
     void send();
     void setBusy(bool);
     void updateAttachmentSummary();
@@ -99,7 +106,7 @@ private:
     void exportTurn();
     QJsonArray conversationHistory(const AiQueryContext &context, const quesail::AiProfile &profile,
                                    int byteBudget) const;
-    AiQueryContext requestContext() const;
+    AiQueryContext requestContext(bool includeCurrentSql = false) const;
     bool hasEditorAttachment() const;
     QJsonArray messages(const AiQueryContext &context) const;
 
@@ -107,11 +114,15 @@ private:
     QString skillName_, skillBody_;
     QSet<QString> activeTemplates_;
     std::optional<bool> includeResultOverride_;
+    std::optional<bool> includeCurrentSqlOverride_;
     quesail::AiProfileCatalog models_;
     quesail::AiAssistantPreferences chatPreferences_;
     QHash<QString, quesail::AiProfileSecrets> &sessionSecrets_;
     std::function<void()> modelPreferences_, mcpPreferences_;
     Context context_;
+    TargetContext targetContext_;
+    Namespaces namespaces_;
+    QHash<QString, AiQueryContext> manualContexts_;
     Profiles profiles_;
     OpenDraft openDraft_;
     ExecuteReview executeReview_;
@@ -129,7 +140,7 @@ private:
     quesail::AiCompletion *client_;
     quesail::AiAgent *agent_;
     quesail::AiLocalCli *local_;
-    QLabel *contextIcon_, *contextLabel_, *status_, *conversationTitle_;
+    QLabel *contextLabel_, *status_, *conversationTitle_;
     QPlainTextEdit *question_, *trace_;
     QFont chatFont_;
     QStackedWidget *results_;
@@ -141,7 +152,7 @@ private:
     QTextBrowser *pendingReply_ = nullptr;
     QLabel *streamStatus_ = nullptr;
     QTimer *renderTimer_;
-    QCheckBox *includeSelection_, *includeSchema_, *includeHistory_, *includeError_, *includeResult_, *keepHistory_;
+    QCheckBox *includeSelection_, *includeCurrentSql_, *includeSchema_, *includeHistory_, *includeError_, *includeResult_, *keepHistory_;
     quesail::ui::ContextSelect *mode_, *modelPicker_;
     QLabel *attachmentsLabel_;
     QWidget *editorAttachmentRow_;
@@ -153,6 +164,6 @@ private:
     QListWidget *historyList_;
     QPushButton *historyButton_, *expandButton_;
     QHash<QString, QString> requestModels_, requestReasoning_;
-    QPushButton *preview_, *send_, *stop_, *clear_, *newChat_, *attach_, *export_;
+    QPushButton *contextPicker_, *preview_, *send_, *stop_, *clear_, *newChat_, *attach_, *export_;
     QAction *sendShortcut_ = nullptr;
 };

@@ -25,6 +25,7 @@ struct AiAssistantPreferences {
     bool startInAgent = false;
     bool restoreLastTurn = true;
     bool sendResultPreview = false;
+    bool sendCurrentSql = false;
     AiDraftTarget draftTarget = AiDraftTarget::NewQuery;
     bool useCustomSkillDirectory = false;
     QString skillDirectory;

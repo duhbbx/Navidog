@@ -237,6 +237,7 @@ private slots:
         question->setPlainText("写一条测试 SQL");
         assistant->findChild<QPushButton *>("aiSend")->click();
         QTRY_VERIFY(received.contains("SELECT id FROM customers;"));
+        QVERIFY(received.contains("currentTab"));
         QVERIFY(!received.contains("SELECT 99;"));
         QVERIFY(!assistant->findChild<QPushButton *>("aiClearHistory")->isEnabled());
         QVERIFY(!assistant->findChild<QPushButton *>("aiNewChat")->isEnabled());
@@ -394,6 +395,140 @@ private slots:
         QCOMPARE(execution.size(), 0);
     }
 
+    void aiContextFollowsTabsAndPinsManualDatabase() {
+        using namespace quesail;
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const auto workspace = localStorePath(dir.path());
+        LocalStore(workspace).putDocument("ai-save-history-v2", "1");
+        QTcpServer server;
+        QVERIFY(server.listen(QHostAddress::LocalHost));
+        QPointer<QTcpSocket> socket;
+        QByteArray request;
+        connect(&server, &QTcpServer::newConnection, this, [&] {
+            socket = server.nextPendingConnection();
+            connect(socket, &QTcpSocket::readyRead, &server, [&] { request += socket->readAll(); });
+        });
+        AiProfile model;
+        model.id = "scope-model";
+        model.name = "Context fixture";
+        model.endpoint = QString("http://127.0.0.1:%1/v1/chat/completions").arg(server.serverPort());
+        model.model = "fixture";
+        model.sendApiKey = false;
+        saveAiProfiles(workspace, {{model}, model.id});
+        auto preferences = loadAiAssistantPreferences(workspace);
+        preferences.sendCurrentSql = true;
+        saveAiAssistantPreferences(workspace, preferences);
+
+        ConnectionProfile connection;
+        connection.id = "scope-connection";
+        connection.name = "测试 PostgreSQL";
+        connection.driver = DatabaseKind::PostgreSQL;
+        connection.database = "default_catalog";
+        auto activeDatabase = QString("default_catalog");
+        auto makeContext = [&](const QString &id, const QString &database, const QString &schema) {
+            AiQueryContext context;
+            if (id == connection.id) {
+                context.profileId = id;
+                context.profileName = connection.name;
+                context.identity = "test-scope";
+                context.driver = connection.driver;
+                context.database = database;
+                context.schema = schema;
+            }
+            return context;
+        };
+        auto active = [&](bool includeSql) {
+            auto context = makeContext(connection.id, activeDatabase, "active_schema");
+            context.tabKind = "表数据";
+            context.objectName = "fixture_current_table";
+            context.objectKind = "table";
+            context.hasCurrentSql = true;
+            if (includeSql)
+                context.currentSql = "SELECT 'current-editor-fixture'";
+            return context;
+        };
+        QHash<QString, AiProfileSecrets> sessionSecrets;
+        AiAssistant assistant(dir.path(), active, [&] { return QVector<ConnectionProfile>{connection}; },
+            [](const auto &, const auto &, auto) { return false; }, [](const auto &) { return false; },
+            [](const auto &) { return std::optional<ConnectionProfile>{}; }, sessionSecrets, [] {}, [] {}, nullptr);
+        assistant.resize(480, 700);
+        assistant.setContextSources(makeContext, [](const auto &) {
+            return QVector<CatalogNode>{{"database", "manual_catalog", "manual_catalog"},
+                {"schema", "manual_schema", "manual_catalog", "manual_schema"}};
+        });
+        assistant.show();
+        auto *contextPicker = assistant.findChild<QPushButton *>("aiContextPicker");
+        auto *contextLabel = assistant.findChild<QLabel *>("aiQueryContext");
+        auto *question = assistant.findChild<QPlainTextEdit *>("aiQuestion");
+        auto *send = assistant.findChild<QPushButton *>("aiSend");
+        QVERIFY(contextPicker && contextLabel && question && send);
+        QCOMPARE(contextPicker->text(), QString("跟随标签页"));
+        QVERIFY(contextLabel->text().contains("fixture_current_table"));
+        question->setPlainText("Inspect the active tab.");
+        send->click();
+        QTRY_VERIFY(request.contains("current-editor-fixture"));
+        QVERIFY(request.contains("fixture_current_table"));
+        QVERIFY(request.contains("default_catalog"));
+        const QByteArray body = R"({"choices":[{"message":{"content":"Fixture reply."}}]})";
+        socket->write("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: " +
+                      QByteArray::number(body.size()) + "\r\nConnection: close\r\n\r\n" + body);
+        socket->disconnectFromHost();
+        QTRY_VERIFY(contextPicker->isEnabled());
+
+        QTimer::singleShot(0, &assistant, [&] {
+            auto *dialog = assistant.findChild<QDialog *>("aiContextDialog");
+            QVERIFY(dialog);
+            const auto reject = qScopeGuard([&] { if (dialog->isVisible()) dialog->reject(); });
+            auto *connections = dialog->findChild<QComboBox *>("aiContextConnection");
+            auto *databases = dialog->findChild<QComboBox *>("aiContextDatabase");
+            auto *schemas = dialog->findChild<QComboBox *>("aiContextSchema");
+            QVERIFY(connections && databases && schemas);
+            connections->setCurrentIndex(connections->findData(connection.id));
+            QVERIFY(databases->findData("manual_catalog") >= 0);
+            databases->setCurrentIndex(databases->findData("manual_catalog"));
+            QVERIFY(schemas->findData("manual_schema") >= 0);
+            schemas->setCurrentIndex(schemas->findData("manual_schema"));
+            if (const auto path = qEnvironmentVariable("QUESAIL_AI_CONTEXT_CAPTURE"); !path.isEmpty())
+                QVERIFY(dialog->grab().save(QDir(path).filePath("ai-context-picker.png")));
+            dialog->findChild<QDialogButtonBox *>()->button(QDialogButtonBox::Save)->click();
+        });
+        contextPicker->click();
+        QCOMPARE(contextPicker->text(), QString("指定目标"));
+        activeDatabase = "another_active_catalog";
+        assistant.refreshContext();
+        QVERIFY(contextLabel->text().contains("manual_catalog / manual_schema"));
+        request.clear();
+        question->setPlainText("Use the chosen database.");
+        send->click();
+        QTRY_VERIFY(request.contains("manual_schema"));
+        QVERIFY(request.contains("manual_catalog"));
+        QVERIFY(!request.contains("another_active_catalog"));
+        QVERIFY(!request.contains("current-editor-fixture"));
+        QVERIFY(!request.contains("fixture_current_table"));
+        socket->write("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: " +
+                      QByteArray::number(body.size()) + "\r\nConnection: close\r\n\r\n" + body);
+        socket->disconnectFromHost();
+        QTRY_VERIFY(contextPicker->isEnabled());
+        QHash<QString, AiProfileSecrets> restoredSecrets;
+        AiAssistant restored(dir.path(), active, [&] { return QVector<ConnectionProfile>{connection}; },
+            [](const auto &, const auto &, auto) { return false; }, [](const auto &) { return false; },
+            [](const auto &) { return std::optional<ConnectionProfile>{}; }, restoredSecrets, [] {}, [] {}, nullptr);
+        restored.setContextSources(makeContext, [](const auto &) { return QVector<CatalogNode>{}; });
+        QVERIFY(restored.findChild<QLabel *>("aiQueryContext")->text().contains("manual_catalog / manual_schema"));
+
+        QTimer::singleShot(0, &assistant, [&] {
+            auto *dialog = assistant.findChild<QDialog *>("aiContextDialog");
+            QVERIFY(dialog);
+            const auto reject = qScopeGuard([&] { if (dialog->isVisible()) dialog->reject(); });
+            dialog->findChild<QComboBox *>("aiContextConnection")->setCurrentIndex(0);
+            dialog->findChild<QDialogButtonBox *>()->button(QDialogButtonBox::Save)->click();
+        });
+        contextPicker->click();
+        QCOMPARE(contextPicker->text(), QString("跟随标签页"));
+        QVERIFY(contextLabel->text().contains("another_active_catalog"));
+    }
+
     void aiComposerUsesCodexCliForWriteReview() {
 #ifdef Q_OS_WIN
         QSKIP("The Codex CLI fixture uses a POSIX script.");
@@ -437,7 +572,7 @@ printf '%s\n' '{"type":"item.completed","item":{"type":"agent_message","text":"C
         context.database = connection.database;
         context.schema = "main";
         QHash<QString, AiProfileSecrets> sessionSecrets;
-        AiAssistant assistant(dir.path(), [&] { return context; }, [&] { return QVector<ConnectionProfile>{connection}; },
+        AiAssistant assistant(dir.path(), [&](bool) { return context; }, [&] { return QVector<ConnectionProfile>{connection}; },
             [](const auto &, const auto &, auto) { return false; }, [](const auto &) { return false; },
             [](const auto &) { return std::optional<ConnectionProfile>{}; }, sessionSecrets, [] {}, [] {}, nullptr);
         assistant.show();
@@ -502,7 +637,7 @@ printf '%s\n' '{"type":"item.completed","item":{"type":"agent_message","text":"C
         QHash<QString, AiProfileSecrets> sessionSecrets;
         QMainWindow host;
         host.resize(540, 690);
-        auto *assistant = new AiAssistant(dir.path(), [&] { return context; }, [] { return QVector<ConnectionProfile>{}; },
+        auto *assistant = new AiAssistant(dir.path(), [&](bool) { return context; }, [] { return QVector<ConnectionProfile>{}; },
             [](const auto &, const auto &, auto) { return false; }, [](const auto &) { return false; },
             [](const auto &) { return std::optional<ConnectionProfile>{}; }, sessionSecrets, [] {}, [] {}, &host);
         host.setCentralWidget(assistant);
