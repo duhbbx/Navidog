@@ -36,8 +36,9 @@ signals:
 
 private:
     void receive(const QJsonObject &message);
-    void sendNext();
-    void compactToolExchange(int end);
+    void sendNext(bool trimmed = false);
+    void compactToolExchange(qsizetype start, qsizetype end);
+    bool compactRejectedSqlAttempts(bool keepLatest);
     void appendToolResult(const QString &id, const QString &name, const AgentToolResult &result,
                           bool countsTowardErrorLimit = true);
     void fail(const QString &message);

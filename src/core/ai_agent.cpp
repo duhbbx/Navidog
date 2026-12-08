@@ -12,6 +12,10 @@ namespace quesail {
 namespace {
 constexpr qsizetype toolCallsPerRound = 4;
 
+bool isSqlPreflightRejection(const QString &code) {
+    return code == "SQL_PREFLIGHT_REJECTED" || code == "SQL_BATCH_BYTES_EXCEEDED";
+}
+
 struct ModelCall {
     QString id, name;
     QJsonObject arguments;
@@ -80,7 +84,12 @@ QJsonObject summarizeToolResult(const QString &name, const QJsonObject &result) 
     QJsonObject summary{{"tool", name}};
     const auto error = result.value("error").toObject();
     if (!error.isEmpty()) {
-        summary.insert("errorCode", error.value("code").toString().left(64));
+        const auto code = error.value("code").toString();
+        summary.insert("errorCode", code.left(64));
+        if (name == AiAgent::executeSqlTool && isSqlPreflightRejection(code)) {
+            summary.insert("errorMessage", error.value("message").toString().left(480));
+            summary.insert("dispatched", false);
+        }
         return summary;
     }
     for (const QString key : {"state", "database", "schema", "currentSchema", "name"}) {
@@ -178,7 +187,7 @@ void AiAgent::start(const QString &workspace, const AgentScope &scope, const AiM
     sendNext();
 }
 
-void AiAgent::sendNext() {
+void AiAgent::sendNext(bool trimmed) {
     if (consecutiveErrors_ >= 4) {
         fail(QStringLiteral("Agent 连续收到工具错误或执行拒绝。本轮已停止，请查看执行过程。"));
         return;
@@ -190,13 +199,12 @@ void AiAgent::sendNext() {
     const auto requestBytes = [toolBytes](const QJsonArray &messages) {
         return toolBytes + QJsonDocument(messages).toJson(QJsonDocument::Compact).size();
     };
-    bool trimmed = false;
     // Compact complete exchanges so the provider never receives an orphan tool result.
     while (requestBytes(messages_) > requestBudget && originalMessages_ < messages_.size()) {
         auto next = originalMessages_ + 1;
         while (next < messages_.size() && messages_.at(next).toObject().value("role") == "tool")
             ++next;
-        compactToolExchange(next);
+        compactToolExchange(originalMessages_, next);
         trimmed = true;
     }
     auto request = messages_;
@@ -242,9 +250,9 @@ void AiAgent::sendNext() {
     client_->send(model_, request, tools_);
 }
 
-void AiAgent::compactToolExchange(int end) {
-    const auto calls = messages_.at(originalMessages_).toObject().value("tool_calls").toArray();
-    for (auto index = originalMessages_ + 1; index < end; ++index) {
+void AiAgent::compactToolExchange(qsizetype start, qsizetype end) {
+    const auto calls = messages_.at(start).toObject().value("tool_calls").toArray();
+    for (auto index = start + 1; index < end; ++index) {
         const auto message = messages_.at(index).toObject();
         const auto id = message.value("tool_call_id");
         const auto call = std::find_if(calls.begin(), calls.end(), [&id](const auto &entry) {
@@ -263,8 +271,30 @@ void AiAgent::compactToolExchange(int end) {
                 toolMemory_.removeFirst();
         }
     }
-    for (auto index = originalMessages_; index < end; ++index)
-        messages_.removeAt(originalMessages_);
+    for (auto index = start; index < end; ++index)
+        messages_.removeAt(start);
+}
+
+bool AiAgent::compactRejectedSqlAttempts(bool keepLatest) {
+    bool trimmed = false;
+    for (qsizetype index = originalMessages_; index + 1 < messages_.size(); ++index) {
+        if (keepLatest && index + 2 == messages_.size())
+            break;
+        const auto calls = messages_.at(index).toObject().value("tool_calls").toArray();
+        if (calls.size() != 1 || calls.first().toObject().value("function").toObject().value("name") != executeSqlTool)
+            continue;
+        const auto reply = messages_.at(index + 1).toObject();
+        if (reply.value("tool_call_id") != calls.first().toObject().value("id"))
+            continue;
+        const auto result = QJsonDocument::fromJson(reply.value("content").toString().toUtf8()).object();
+        if (!isSqlPreflightRejection(result.value("error").toObject().value("code").toString()))
+            continue;
+        // Replace the complete exchange with its error summary before the next model request.
+        compactToolExchange(index, index + 2);
+        trimmed = true;
+        --index;
+    }
+    return trimmed;
 }
 
 void AiAgent::fail(const QString &message) {
@@ -398,7 +428,9 @@ void AiAgent::receive(const QJsonObject &message) {
             self->pendingSqlCall_.clear();
             self->sqlDispatched_ = dispatched;
             self->appendToolResult(id, executeSqlTool, result);
-            self->sendNext();
+            const bool trimmed = !dispatched && isSqlPreflightRejection(result.code) &&
+                self->compactRejectedSqlAttempts(result.code != "SQL_BATCH_BYTES_EXCEEDED");
+            self->sendNext(trimmed);
         });
         return;
     }

@@ -1648,6 +1648,69 @@ private slots:
         QVERIFY(!summary.contains(QString(100, 'v')));
     }
 
+    void scopedAgentCompactsRejectedSqlAttemptsBeforeRetry() {
+        Fixture f;
+        f.create();
+        f.grant(AgentPermission::FullAccess);
+        QTcpServer model;
+        QVERIFY(model.listen(QHostAddress::LocalHost));
+        const QStringList scripts{
+            QStringLiteral("SELECT 'oversized-sql-marker") + QString(44000, 'x') + "'",
+            QStringLiteral("SELECT 'first-correction-marker'"),
+            QStringLiteral("SELECT 'latest-correction-marker'")};
+        QVector<QJsonObject> requests;
+        installModelFixture(model, [&](const QByteArray &, const QJsonObject &body) -> QJsonObject {
+            const auto index = requests.size();
+            requests.append(body);
+            QJsonObject message{{"content", "The SQL draft needs changes."}};
+            if (index < scripts.size()) {
+                const auto args = QJsonDocument(QJsonObject{{"sql", scripts.at(index)}}).toJson(QJsonDocument::Compact);
+                const QJsonObject function{{"name", AiAgent::executeSqlTool}, {"arguments", QString::fromUtf8(args)}};
+                const QJsonObject call{{"id", QString("attempt-%1").arg(index)}, {"type", "function"},
+                                       {"function", function}};
+                message = {{"tool_calls", QJsonArray{call}}};
+            }
+            return {{"choices", QJsonArray{QJsonObject{{"message", message}}}}};
+        });
+        AiAgent agent;
+        QSignalSpy completed(&agent, &AiAgent::completed);
+        QSignalSpy failures(&agent, &AiAgent::failed);
+        QSignalSpy steps(&agent, &AiAgent::stepStarted);
+        int attempts = 0;
+        const auto endpoint = aiCompletionEndpoint(QString("http://127.0.0.1:%1/v1").arg(model.serverPort()));
+        agent.start(f.workspace, {f.profile.id, f.profile.database, "main"}, {AiApi::ChatCompletions, endpoint, "fixture"},
+                    aiAssistantMessages({{"question", "Try the selected SQL."}}, true), 3, {}, {}, false,
+                    [&](const QString &statement, AiAgent::SqlCompletion complete) {
+            QCOMPARE(statement, scripts.at(attempts));
+            switch (++attempts) {
+            case 1:
+                complete({{}, "SQL_BATCH_BYTES_EXCEEDED", "Configured limit is 12000 bytes."}, false);
+                break;
+            case 2:
+                complete({{}, "SQL_PREFLIGHT_REJECTED", "Statement type is unsupported."}, false);
+                break;
+            case 3:
+                complete({{}, "SQL_PREFLIGHT_REJECTED", "Use a schema-qualified name."}, false);
+                break;
+            }
+        });
+        QTRY_COMPARE(completed.size(), 1);
+        QCOMPARE(failures.size(), 0);
+        QCOMPARE(requests.size(), 4);
+        QCOMPARE(steps.at(1).at(2).toBool(), true);
+        QCOMPARE(steps.last().at(2).toBool(), true);
+        const auto afterOversized = QJsonDocument(requests.at(1)).toJson(QJsonDocument::Compact);
+        QVERIFY(!afterOversized.contains("oversized-sql-marker"));
+        QVERIFY(afterOversized.contains("Configured limit is 12000 bytes."));
+        const auto afterFirstCorrection = QJsonDocument(requests.at(2)).toJson(QJsonDocument::Compact);
+        QVERIFY(afterFirstCorrection.contains("first-correction-marker"));
+        const auto afterLastCorrection = QJsonDocument(requests.last()).toJson(QJsonDocument::Compact);
+        QVERIFY(!afterLastCorrection.contains("first-correction-marker"));
+        QVERIFY(afterLastCorrection.contains("Statement type is unsupported."));
+        QVERIFY(afterLastCorrection.contains("latest-correction-marker"));
+        QVERIFY(afterLastCorrection.contains("Use a schema-qualified name."));
+    }
+
     void scopedAgentRecoversFromOversizedToolBatch() {
         Fixture f;
         f.create();

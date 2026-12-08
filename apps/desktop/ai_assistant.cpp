@@ -3856,11 +3856,14 @@ QJsonArray AiAssistant::messages(const AiQueryContext &context, QString *memoryF
     if (operation == "agent/direct" && model && model->provider == AiProviderKind::Api)
         task = QStringLiteral("For a database change explicitly requested in the latest user message, inspect the "
             "bound scope with authorized read tools as needed, then call quesail_execute_sql by itself. "
+            "Use the supplied connection and schema. Inspect existing objects only when they affect the requested change. "
             "The desktop checks the exact SQL and may ask for confirmation. Describe the actual receipt in your "
             "final answer. Correct a rejected preflight only when the user still wants the change. "
             "Never retry a dispatched batch, a cancelled execution, or a cancelled confirmation. "
             "For a request to explain, preview, or generate an example, answer without calling the execution tool. "
-            "Provide a draft for DO blocks, generated statements or scripts that require manual execution.");
+            "Provide a draft for DO blocks, generated statements or scripts that require manual execution. "
+            "If unsupported statements prevent the requested batch from running, present a draft and explain which "
+            "statements need manual review. For an oversized script, explain how to split it without breaking dependencies.");
     if (operation == "agent/direct" || operation == "agent/review")
         task += QStringLiteral(" This workspace allows at most %1 SQL statements and %2 UTF-8 bytes per batch.")
             .arg(chatPreferences_.sqlStatementLimit).arg(chatPreferences_.sqlByteLimit);
@@ -4361,8 +4364,12 @@ void AiAssistant::send() {
                     completed({{}, "SQL_PREFLIGHT_REJECTED", "The original query scope or executor is unavailable."}, false);
                     return;
                 }
-                if (sql.toUtf8().size() > chatPreferences_.sqlByteLimit) {
-                    completed({{}, "SQL_PREFLIGHT_REJECTED", "The SQL exceeds the configured UTF-8 batch limit."}, false);
+                const auto sqlBytes = sql.toUtf8().size();
+                if (sqlBytes > chatPreferences_.sqlByteLimit) {
+                    const auto detail = QStringLiteral("SQL 脚本为 %1 个 UTF-8 字节，当前每批上限为 %2 字节。请缩小本批范围。")
+                        .arg(sqlBytes).arg(chatPreferences_.sqlByteLimit);
+                    setDirectState(id, "blocked", detail);
+                    completed({{}, "SQL_BATCH_BYTES_EXCEEDED", detail}, false);
                     return;
                 }
                 pending_->submittedSql = sql;

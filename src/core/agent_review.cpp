@@ -50,7 +50,12 @@ QString proposedStatementError(DatabaseKind driver, const QString &database, con
     const auto expected = agentUsesPostgresSql(driver) ? (schema.isEmpty() ? QString("public") : schema) :
                           driver == DatabaseKind::SQLite ? QString("main") : database;
     const auto scopeError = QStringLiteral("对象超出当前授权范围（%1）。").arg(expected);
-    const auto unsupported = QStringLiteral("此语句类型暂不支持在 AI 对话中执行。");
+    const auto &statement = parsed->statements.front();
+    auto type = QString::fromLatin1(sql::compiler::statementKindName(statement.kind)).toUpper();
+    if (statement.ddl)
+        type += ' ' + QString::fromLatin1(sql::compiler::objectKindName(statement.ddl->object)).toUpper();
+    type.replace('_', ' ');
+    const auto unsupported = QStringLiteral("此语句类型暂不支持在 AI 对话中执行（%1）。").arg(type);
     if (driver == DatabaseKind::HighGo && !agentPostgresUserSchema(driver, expected))
         return scopeError;
     const auto qualified = [&](const sql::compiler::QualifiedName &name) {
@@ -64,7 +69,6 @@ QString proposedStatementError(DatabaseKind driver, const QString &database, con
     };
     using Kind = sql::compiler::StatementKind;
     using Object = sql::compiler::ObjectKind;
-    const auto &statement = parsed->statements.front();
     const auto checkTables = [&](const sql::compiler::Statement &query) {
         for (const auto &source : query.tables)
             if (!qualified(source.name))
