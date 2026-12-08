@@ -179,6 +179,7 @@ int main(int argc, char **argv) {
     parser.addOption({"connection", "ID from the connections command.", "id"});
     parser.addOption({"database", "Bind tools to the selected database name.", "name"});
     parser.addOption({"read-only", "Restrict this MCP invocation to read-only tools."});
+    parser.addOption({"allow-review-request", "Allow one scoped SQL proposal for manual desktop review in read-only stdio MCP."});
     parser.addOption({"schema", "Restrict discovery to one schema.", "name"});
     parser.addOption({"filter", "Search object names for this substring.", "text"});
     parser.addOption({"columns", "One exact column name per --columns option for sample.", "name"});
@@ -225,11 +226,15 @@ int main(int argc, char **argv) {
         if (words.size() != 1 || !QStringList{"mcp", "config", "connections", "objects", "describe", "sample", "select", "query", "ask", "doctor", "capabilities", "context", "serve", "open", "open-sql"}.contains(command))
             return fail("INVALID_COMMAND", "Run quesail-cli --help for supported commands.");
         const AgentScope scope{parser.value("connection"), parser.value("database"), parser.value("schema")};
+        const bool readOnly = parser.isSet("read-only");
+        const bool allowReviewRequest = parser.isSet("allow-review-request");
+        if (allowReviewRequest && (command != "mcp" || !readOnly || scope.connection.isEmpty()))
+            return fail("INVALID_SCOPE", "SQL review requests require scoped, read-only stdio MCP.");
         if (command == "mcp" || command == "serve") {
             if (scope.connection.isEmpty() && (!scope.database.isEmpty() || !scope.schema.isEmpty()))
                 return fail("INVALID_SCOPE", "A database or schema binding requires --connection.");
-            return command == "serve" ? runAgentHttpMcp(workspace, scope, port, parser.isSet("read-only")) :
-                                      runAgentStdioMcp(workspace, scope, parser.isSet("read-only"));
+            return command == "serve" ? runAgentHttpMcp(workspace, scope, port, readOnly) :
+                                      runAgentStdioMcp(workspace, scope, readOnly, allowReviewRequest);
         }
         if (command == "doctor" || command == "capabilities") {
             const auto connections = runAgentTool(workspace, "quesail_connections", {});

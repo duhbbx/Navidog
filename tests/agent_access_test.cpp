@@ -230,6 +230,78 @@ private slots:
         QVERIFY(child.readAllStandardError().isEmpty());
     }
 
+    void scopedCliQueuesOneAuthorizedReview() {
+        Fixture f;
+        f.create();
+        f.grant(AgentPermission::ReadOnly);
+        auto policy = loadAgentPolicy(f.workspace);
+        setAgentWriteReview(policy, f.profile, true);
+        saveAgentPolicy(f.workspace, policy);
+        const QStringList args{"--data-dir", f.directory, "--connection", f.profile.id,
+                               "--database", f.profile.database, "--schema", "main", "--read-only"};
+        const QJsonObject proposal{{"sql", "UPDATE agent_values SET note = 'reviewed' WHERE id = 1"}};
+        for (const bool allowReview : {false, true}) {
+            auto command = args;
+            if (allowReview)
+                command.append("--allow-review-request");
+            command.append("mcp");
+            QProcess child;
+            child.start(QStringLiteral(QUESAIL_TEST_AGENT_CLI), command);
+            QVERIFY(child.waitForStarted(3000));
+            const auto stopChild = qScopeGuard([&] {
+                if (child.state() != QProcess::NotRunning) {
+                    child.kill();
+                    child.waitForFinished(3000);
+                }
+            });
+            QVERIFY(send(child, {{"jsonrpc", "2.0"}, {"id", 1}, {"method", "initialize"},
+                                {"params", QJsonObject{{"protocolVersion", "2025-11-25"}}}}));
+            QVERIFY(receive(child).contains("result"));
+            QVERIFY(send(child, {{"jsonrpc", "2.0"}, {"method", "notifications/initialized"}}));
+            QVERIFY(send(child, {{"jsonrpc", "2.0"}, {"id", 2}, {"method", "tools/list"}}));
+            const auto tools = receive(child).value("result").toObject().value("tools").toArray();
+            QVERIFY(!tools.isEmpty());
+            QJsonObject reviewTool;
+            for (const auto &entry : tools) {
+                const auto tool = entry.toObject();
+                QVERIFY(tool.value("name") != "quesail_review_status");
+                QVERIFY(tool.value("name") != "quesail_open_sql_draft");
+                if (tool.value("name") == "quesail_propose_sql")
+                    reviewTool = tool;
+            }
+            QCOMPARE(!reviewTool.isEmpty(), allowReview);
+            if (allowReview) {
+                const auto properties = reviewTool.value("inputSchema").toObject().value("properties").toObject();
+                QCOMPARE(properties.keys(), QStringList({"reason", "sql"}));
+                auto outsideScope = proposal;
+                outsideScope.insert("schema", "other");
+                const auto denied = rpcCall(child, "quesail_propose_sql", outsideScope, 3);
+                QCOMPARE(denied.value("error").toObject().value("code").toString(), QString("SCOPE_DENIED"));
+                const auto queued = rpcCall(child, "quesail_propose_sql", proposal, 4);
+                QCOMPARE(queued.value("state").toString(), QString("pending"));
+                const auto duplicate = rpcCall(child, "quesail_propose_sql", proposal, 5);
+                QCOMPARE(duplicate.value("error").toObject().value("code").toString(), QString("REVIEW_ALREADY_SUBMITTED"));
+            } else {
+                const auto denied = rpcCall(child, "quesail_propose_sql", proposal, 3);
+                QCOMPARE(denied.value("error").toObject().value("code").toString(), QString("ACCESS_DENIED"));
+            }
+            child.closeWriteChannel();
+            QVERIFY(child.waitForFinished(3000));
+            QCOMPARE(child.exitCode(), 0);
+        }
+        const auto reviews = agentReviews(f.workspace);
+        QCOMPARE(reviews.size(), 1);
+        const auto pending = reviews.first().toObject();
+        QCOMPARE(pending.value("connection").toString(), f.profile.id);
+        QCOMPARE(pending.value("database").toString(), f.profile.database);
+        QCOMPARE(pending.value("schema").toString(), QString("main"));
+        QCOMPARE(pending.value("sql"), proposal.value("sql"));
+        const auto unchanged = runAgentTool(f.workspace, "quesail_query",
+            {{"connection", f.profile.id}, {"sql", "SELECT COUNT(*) FROM agent_values WHERE note = 'reviewed'"}});
+        QVERIFY(unchanged);
+        QCOMPARE(unchanged.data.value("rows").toArray().first().toArray().first().toString(), QString("0"));
+    }
+
     void snapshotAndRevocation() {
         Fixture f;
         f.create();

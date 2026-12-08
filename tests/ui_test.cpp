@@ -394,6 +394,66 @@ private slots:
         QCOMPARE(execution.size(), 0);
     }
 
+    void aiComposerUsesCodexCliForWriteReview() {
+#ifdef Q_OS_WIN
+        QSKIP("The Codex CLI fixture uses a POSIX script.");
+#endif
+        using namespace quesail;
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        QFile fixture(dir.filePath("codex-review-fixture"));
+        QVERIFY(fixture.open(QIODevice::WriteOnly));
+        QVERIFY(fixture.write(R"SH(#!/bin/sh
+cat >/dev/null
+case "$*" in
+  *--read-only*--allow-review-request*) ;;
+  *) exit 1 ;;
+esac
+printf '%s\n' '{"type":"item.completed","item":{"type":"agent_message","text":"CLI review fixture"}}'
+)SH") > 0);
+        QVERIFY(fixture.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+        fixture.close();
+
+        const auto workspace = localStorePath(dir.path());
+        ConnectionProfile connection;
+        connection.id = "cli-review-connection";
+        connection.driver = DatabaseKind::SQLite;
+        connection.database = dir.filePath("fixture.sqlite");
+        ProfileStore(workspace).save({connection});
+        QJsonObject policy;
+        setAgentPermission(policy, connection, AgentPermission::ReadOnly);
+        setAgentWriteReview(policy, connection, true);
+        saveAgentPolicy(workspace, policy);
+        AiProfile model;
+        model.id = "cli-review-model";
+        model.name = "Codex review fixture";
+        model.provider = AiProviderKind::Codex;
+        model.executable = fixture.fileName();
+        saveAiProfiles(workspace, {{model}, model.id});
+
+        AiQueryContext context;
+        context.profileId = connection.id;
+        context.driver = connection.driver;
+        context.database = connection.database;
+        context.schema = "main";
+        QHash<QString, AiProfileSecrets> sessionSecrets;
+        AiAssistant assistant(dir.path(), [&] { return context; }, [&] { return QVector<ConnectionProfile>{connection}; },
+            [](const auto &, const auto &, auto) { return false; }, [](const auto &) { return false; },
+            [](const auto &) { return std::optional<ConnectionProfile>{}; }, sessionSecrets, [] {}, [] {}, nullptr);
+        assistant.show();
+        auto *mode = assistant.findChild<QComboBox *>("aiMode");
+        auto *question = assistant.findChild<QPlainTextEdit *>("aiQuestion");
+        auto *sendButton = assistant.findChild<QPushButton *>("aiSend");
+        QVERIFY(mode && question && sendButton);
+        const auto review = mode->findData("agent/review");
+        QVERIFY(review >= 0);
+        mode->setCurrentIndex(review);
+        question->setPlainText("Submit an update for review.");
+        sendButton->click();
+        QTRY_VERIFY(assistant.findChild<QTextBrowser *>("aiResponse"));
+        QCOMPARE(assistant.findChild<QTextBrowser *>("aiResponse")->toPlainText().trimmed(), QString("CLI review fixture"));
+    }
+
     void aiComposerUsesScopedMentionsAndSavedPreferences() {
         using namespace quesail;
         QTemporaryDir dir;

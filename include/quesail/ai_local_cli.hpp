@@ -18,7 +18,7 @@ public:
     ~AiLocalCli() override;
     bool active() const;
     void run(AiCliKind kind, const QString &executable, const QString &model, const QString &prompt,
-             const QString &directory = {}, const AgentScope &scope = {});
+             const QString &directory = {}, const AgentScope &scope = {}, bool requestWriteReview = false);
     void probe(AiCliKind kind, const QString &executable);
     void cancel();
 

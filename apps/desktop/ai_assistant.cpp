@@ -2030,10 +2030,6 @@ void AiAssistant::send() {
     }
     const bool withTools = agentMode();
     const bool requestWriteReview = mode_->currentData().toString() == "agent/review";
-    if (requestWriteReview && profile.provider != AiProviderKind::Api) {
-        setStatus("请切换到 API 模型提交桌面写入审核。");
-        return;
-    }
     if (withTools && context.profileId.isEmpty()) {
         setStatus("只读 Agent 需要当前查询标签页绑定数据库连接。");
         return;
@@ -2126,7 +2122,7 @@ void AiAssistant::send() {
             const auto message = entry.toObject();
             prompt += message.value("role").toString() + ":\n" + message.value("content").toString() + "\n\n";
         }
-        local_->run(aiCliKind(profile.provider), profile.executable, profile.model, prompt, directory_, scope);
+        local_->run(aiCliKind(profile.provider), profile.executable, profile.model, prompt, directory_, scope, requestWriteReview);
         return;
     }
 

@@ -112,14 +112,18 @@ QJsonObject definition(const QString &name, const QString &description, const QJ
 QJsonObject text(const QString &description, int limit) {
     return {{"type", "string"}, {"description", description}, {"maxLength", limit}};
 }
+
+QJsonObject proposalTool() {
+    return definition("quesail_propose_sql", "Submit one DML or DDL statement to a human in Quesail. A proposal never executes SQL.",
+        {{"connection", text("Authorized connection ID", 256)}, {"database", text("Authorized database", 256)},
+         {"schema", text("Selected schema", 256)}, {"sql", text("Exact SQL for human review", 12000)},
+         {"reason", text("Why this change is requested", 1024)}}, {"connection", "sql"}, false);
+}
 }
 
 QJsonArray agentReviewTools() {
     return {
-        definition("quesail_propose_sql", "Submit one DML or DDL statement to a human in Quesail. A proposal never executes SQL.",
-            {{"connection", text("Authorized connection ID", 256)}, {"database", text("Authorized database", 256)},
-             {"schema", text("Selected schema", 256)}, {"sql", text("Exact SQL for human review", 12000)},
-             {"reason", text("Why this change is requested", 1024)}}, {"connection", "sql"}, false),
+        proposalTool(),
         definition("quesail_review_status", "Read the status of an earlier SQL review request.",
             {{"id", text("Review ID", 64)}}, {"id"}, true)
     };
@@ -127,6 +131,29 @@ QJsonArray agentReviewTools() {
 
 bool isAgentReviewTool(const QString &name) {
     return name == "quesail_propose_sql" || name == "quesail_review_status";
+}
+
+QJsonObject scopedAgentReviewTool() {
+    auto tool = proposalTool();
+    auto schema = tool.value("inputSchema").toObject();
+    auto properties = schema.value("properties").toObject();
+    for (const QString field : {"connection", "database", "schema"})
+        properties.remove(field);
+    schema.insert("properties", properties);
+    schema.insert("required", QJsonArray{"sql"});
+    tool.insert("inputSchema", schema);
+    return tool;
+}
+
+AgentToolResult submitScopedAgentReview(const QString &workspace, const AgentScope &scope, QJsonObject arguments) {
+    if (scope.connection.isEmpty() || arguments.contains("connection") || arguments.contains("database") || arguments.contains("schema"))
+        return failure("SCOPE_DENIED", "The review must use the conversation's database scope.");
+    arguments.insert("connection", scope.connection);
+    if (!scope.database.isEmpty())
+        arguments.insert("database", scope.database);
+    if (!scope.schema.isEmpty())
+        arguments.insert("schema", scope.schema);
+    return runAgentReviewTool(workspace, "quesail_propose_sql", arguments);
 }
 
 QJsonArray agentReviews(const QString &workspace) {

@@ -68,8 +68,10 @@ class McpServer {
 public:
     using Reply = std::function<void(const QJsonObject &)>;
 
-    explicit McpServer(QString workspace, AgentScope scope = {}, QString transport = "stdio", bool readOnly = false)
-        : workspace_(std::move(workspace)), scope_(std::move(scope)), transport_(std::move(transport)), readOnly_(readOnly), worker_([this] { work(); }) {}
+    explicit McpServer(QString workspace, AgentScope scope = {}, QString transport = "stdio", bool readOnly = false,
+                       bool allowReviewRequest = false)
+        : workspace_(std::move(workspace)), scope_(std::move(scope)), transport_(std::move(transport)),
+          readOnly_(readOnly), allowReviewRequest_(allowReviewRequest), worker_([this] { work(); }) {}
     ~McpServer() {
         {
             const std::lock_guard<std::mutex> lock(mutex_);
@@ -149,6 +151,8 @@ private:
     AgentScope scope_;
     QString transport_, client_;
     bool readOnly_;
+    bool allowReviewRequest_;
+    bool reviewSubmitted_ = false;
 
     struct State {
         const Cancellation token = std::make_shared<std::atomic_bool>(false);
@@ -245,6 +249,8 @@ private:
             for (const auto &entry : agentReviewTools())
                 if (!policy.disabledTools.contains(entry.toObject().value("name").toString()))
                     tools.append(entry);
+        if (allowReviewRequest_ && !policy.disabledTools.contains("quesail_propose_sql"))
+            tools.append(scopedAgentReviewTool());
         if (!readOnly_ && scope_.connection.isEmpty() && policy.desktopControls)
             for (const auto &entry : agentDesktopTools())
                 if (!policy.disabledTools.contains(entry.toObject().value("name").toString()))
@@ -272,6 +278,15 @@ private:
             return requestAgentDesktop(workspace_, call.name, call.arguments, call.state->token);
         }
         if (isAgentReviewTool(call.name)) {
+            if (allowReviewRequest_ && call.name == "quesail_propose_sql") {
+                if (reviewSubmitted_)
+                    return {{}, "REVIEW_ALREADY_SUBMITTED", "This request has already submitted a SQL review."};
+                if (call.state->token->load())
+                    return {{}, "CANCELLED", "The review request was cancelled."};
+                auto result = submitScopedAgentReview(workspace_, scope_, call.arguments);
+                reviewSubmitted_ = bool(result);
+                return result;
+            }
             if (readOnly_ || !scope_.connection.isEmpty())
                 return {{}, "ACCESS_DENIED", "SQL review tools are unavailable to this read-only scoped client."};
             return runAgentReviewTool(workspace_, call.name, call.arguments);
@@ -645,11 +660,11 @@ private:
 
 }
 
-int runAgentStdioMcp(const QString &workspace, const AgentScope &scope, bool readOnly) {
+int runAgentStdioMcp(const QString &workspace, const AgentScope &scope, bool readOnly, bool allowReviewRequest) {
     QFile input;
     if (!input.open(stdin, QIODevice::ReadOnly))
         return 1;
-    McpServer server(workspace, scope, "stdio", readOnly);
+    McpServer server(workspace, scope, "stdio", readOnly, allowReviewRequest);
     QByteArray message;
     bool overflow = false;
     while (true) {

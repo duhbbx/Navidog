@@ -16,8 +16,10 @@ QString tomlString(const QString &value) {
     return QString::fromUtf8(bytes.mid(1, bytes.size() - 2));
 }
 
-QStringList bridgeArguments(const QString &directory, const AgentScope &scope) {
+QStringList bridgeArguments(const QString &directory, const AgentScope &scope, bool requestWriteReview) {
     QStringList args{"--data-dir", directory, "--connection", scope.connection, "--read-only"};
+    if (requestWriteReview)
+        args << "--allow-review-request";
     if (!scope.database.isEmpty())
         args << "--database" << scope.database;
     if (!scope.schema.isEmpty())
@@ -139,7 +141,7 @@ void AiLocalCli::probe(AiCliKind kind, const QString &executable) {
 }
 
 void AiLocalCli::run(AiCliKind kind, const QString &executable, const QString &model, const QString &prompt,
-                     const QString &directory, const AgentScope &scope) {
+                     const QString &directory, const AgentScope &scope, bool requestWriteReview) {
     if (active()) {
         emit failed(QStringLiteral("上一轮 AI CLI 尚未退出，请稍后重试。"));
         return;
@@ -154,7 +156,7 @@ void AiLocalCli::run(AiCliKind kind, const QString &executable, const QString &m
         return;
     }
     kind_ = kind;
-    const auto args = bridgeArguments(directory, scope);
+    const auto args = bridgeArguments(directory, scope, requestWriteReview);
     start(aiCliExecutable(kind, executable), kind == AiCliKind::Codex ?
         codexArguments(model, bridge, args) : claudeArguments(model, bridge, args), prompt.toUtf8(), false);
 }

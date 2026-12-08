@@ -28,34 +28,6 @@ QJsonArray skillTools() {
                        {{"id", id}, {"path", QJsonObject{{"type", "string"}, {"maxLength", 256}}}}, {"id", "path"})};
 }
 
-QJsonObject reviewRequestTool() {
-    for (const auto &entry : agentReviewTools()) {
-        auto tool = entry.toObject();
-        if (tool.value("name") != "quesail_propose_sql")
-            continue;
-        auto schema = tool.value("inputSchema").toObject();
-        auto properties = schema.value("properties").toObject();
-        for (const QString field : {"connection", "database", "schema"})
-            properties.remove(field);
-        schema.insert("properties", properties);
-        schema.insert("required", QJsonArray{"sql"});
-        tool.insert("inputSchema", schema);
-        return tool;
-    }
-    return {};
-}
-
-AgentToolResult proposeScopedChange(const QString &workspace, const AgentScope &scope, QJsonObject arguments) {
-    if (arguments.contains("connection") || arguments.contains("database") || arguments.contains("schema"))
-        return {{}, "SCOPE_DENIED", "The review must use the conversation's database scope."};
-    arguments.insert("connection", scope.connection);
-    if (!scope.database.isEmpty())
-        arguments.insert("database", scope.database);
-    if (!scope.schema.isEmpty())
-        arguments.insert("schema", scope.schema);
-    return runAgentReviewTool(workspace, "quesail_propose_sql", arguments);
-}
-
 QJsonObject boundedToolOutput(const QJsonObject &source) {
     constexpr int budget = 12000;
     if (QJsonDocument(source).toJson(QJsonDocument::Compact).size() <= budget)
@@ -124,11 +96,8 @@ void AiAgent::start(const QString &workspace, const AgentScope &scope, const AiM
     tools_ = visibleAgentTools(workspace, scope);
     requestWriteReview_ = requestWriteReview;
     reviewSubmitted_ = false;
-    if (requestWriteReview_) {
-        const auto reviewTool = reviewRequestTool();
-        if (!reviewTool.isEmpty())
-            tools_.append(reviewTool);
-    }
+    if (requestWriteReview_)
+        tools_.append(scopedAgentReviewTool());
     skills_ = skills;
     runtime_ = std::move(runtime);
     loadedSkills_.clear();
@@ -235,7 +204,7 @@ void AiAgent::receive(const QJsonObject &message) {
                     if (*reviewSubmitted) {
                         result = {{}, "REVIEW_ALREADY_SUBMITTED", "This request has already submitted a SQL review."};
                     } else {
-                        result = proposeScopedChange(workspace, scope, call.arguments);
+                        result = submitScopedAgentReview(workspace, scope, call.arguments);
                         *reviewSubmitted = bool(result);
                     }
                 } else {

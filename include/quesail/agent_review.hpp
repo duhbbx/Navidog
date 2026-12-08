@@ -3,8 +3,10 @@
 
 namespace quesail {
 QJsonArray agentReviewTools();
+QJsonObject scopedAgentReviewTool();
 bool isAgentReviewTool(const QString &name);
 AgentToolResult runAgentReviewTool(const QString &workspace, const QString &name, const QJsonObject &arguments);
+AgentToolResult submitScopedAgentReview(const QString &workspace, const AgentScope &scope, QJsonObject arguments);
 QJsonArray agentReviews(const QString &workspace);
 QJsonObject authorizeAgentReview(const QString &workspace, const QString &id, const QString &expectedSql, bool approve);
 bool canExecuteAgentReview(const QString &workspace, const QString &id, const QString &sql,
