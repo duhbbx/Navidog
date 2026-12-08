@@ -10,6 +10,8 @@
 
 namespace quesail {
 namespace {
+constexpr qsizetype toolCallsPerRound = 4;
+
 struct ModelCall {
     QString id, name;
     QJsonObject arguments;
@@ -298,8 +300,10 @@ void AiAgent::cancel() {
     finish();
 }
 
-void AiAgent::appendToolResult(const QString &id, const QString &name, const AgentToolResult &result) {
-    consecutiveErrors_ = result ? 0 : consecutiveErrors_ + 1;
+void AiAgent::appendToolResult(const QString &id, const QString &name, const AgentToolResult &result,
+                               bool countsTowardErrorLimit) {
+    if (countsTowardErrorLimit)
+        consecutiveErrors_ = result ? 0 : consecutiveErrors_ + 1;
     const auto data = boundedToolOutput(result.json());
     emit toolFinished(name, data);
     messages_.append(QJsonObject{{"role", "tool"}, {"tool_call_id", id},
@@ -329,10 +333,11 @@ void AiAgent::receive(const QJsonObject &message) {
         fail(QStringLiteral("本轮 Agent 已达到 Token 预算。已完成的操作仍可在执行过程查看。"));
         return;
     }
-    if (roundsLeft_-- <= 0 || calls.size() > 4) {
-        fail(QStringLiteral("达到 Agent 工具调用上限。已完成的查询仍可在执行过程查看。"));
+    if (roundsLeft_ <= 0) {
+        fail(QStringLiteral("已用完本轮 Agent 的 %1 个工具轮次。已完成的操作可在执行过程查看。").arg(maxRounds_));
         return;
     }
+    --roundsLeft_;
     QVector<ModelCall> work;
     for (const auto &entry : calls) {
         const auto call = entry.toObject();
@@ -344,10 +349,14 @@ void AiAgent::receive(const QJsonObject &message) {
             return;
         }
         seenCalls_.insert(id);
-        const auto args = QJsonDocument::fromJson(function.value("arguments").toString().toUtf8());
+        if (work.size() >= toolCallsPerRound) {
+            work.push_back({id, name, {}, false, false});
+            continue;
+        }
+        const auto arguments = function.value("arguments").toString().toUtf8();
+        const auto args = QJsonDocument::fromJson(arguments);
         const auto fingerprint = QCryptographicHash::hash(name.toUtf8() + '\0' +
-            (args.isObject() ? args.toJson(QJsonDocument::Compact) : function.value("arguments").toString().toUtf8()),
-            QCryptographicHash::Sha256);
+            (args.isObject() ? args.toJson(QJsonDocument::Compact) : arguments), QCryptographicHash::Sha256);
         if (++repeatedCalls_[fingerprint] > 2) {
             fail(QStringLiteral("Agent 重复调用了同一工具和参数。本轮已停止。"));
             return;
@@ -366,8 +375,10 @@ void AiAgent::receive(const QJsonObject &message) {
                 sqlDispatched_ ? AgentToolResult{{}, "SQL_ALREADY_DISPATCHED",
                     "This turn already dispatched SQL. Use the earlier execution receipt and do not retry."} :
                 AgentToolResult{{}, "TOOL_DISABLED", "SQL execution is unavailable in this mode."};
-            for (const auto &call : work)
-                appendToolResult(call.id, call.name, error);
+            for (qsizetype index = 0; index < work.size(); ++index) {
+                const auto &call = work.at(index);
+                appendToolResult(call.id, call.name, error, index == 0);
+            }
             sendNext();
             return;
         }
@@ -397,9 +408,11 @@ void AiAgent::receive(const QJsonObject &message) {
     const auto reviewSubmitted = std::make_shared<bool>(reviewSubmitted_);
     worker_ = QThread::create([work, output, workspace = workspace_, scope = scope_, token = cancellation_,
                                skills = skills_, runtime = runtime_, loaded, requestWriteReview = requestWriteReview_, reviewSubmitted] {
-        for (const auto &call : work) {
+        const auto count = std::min<qsizetype>(work.size(), toolCallsPerRound);
+        for (qsizetype index = 0; index < count; ++index) {
             if (token->load())
                 break;
+            const auto &call = work.at(index);
             if (!call.available) {
                 output->append(AgentToolResult{{}, "TOOL_UNAVAILABLE", "Use a tool offered for the current connection and mode."});
                 continue;
@@ -457,8 +470,14 @@ void AiAgent::receive(const QJsonObject &message) {
             return;
         loadedSkills_ = *loaded;
         reviewSubmitted_ = *reviewSubmitted;
-        for (int index = 0; index < work.size(); ++index) {
+        for (qsizetype index = 0; index < work.size(); ++index) {
             const auto &call = work.at(index);
+            if (index >= toolCallsPerRound) {
+                const auto message = QStringLiteral("This call did not run. Retry it only if needed. "
+                    "Send at most %1 tool calls per model response.").arg(toolCallsPerRound);
+                appendToolResult(call.id, call.name, {{}, "TOOL_BATCH_LIMIT", message}, false);
+                continue;
+            }
             const auto result = index < output->size() ? output->at(index) :
                 AgentToolResult{{}, "TIMEOUT", "The remaining tools did not run before the database deadline."};
             appendToolResult(call.id, call.name, result);

@@ -1648,6 +1648,124 @@ private slots:
         QVERIFY(!summary.contains(QString(100, 'v')));
     }
 
+    void scopedAgentRecoversFromOversizedToolBatch() {
+        Fixture f;
+        f.create();
+        f.grant(AgentPermission::ReadOnly);
+        QTcpServer model;
+        QVERIFY(model.listen(QHostAddress::LocalHost));
+        QVector<QJsonObject> requests;
+        const auto calls = [](int first, int last, const QString &prefix) {
+            QJsonArray result;
+            for (int number = first; number <= last; ++number) {
+                const auto sql = QString("SELECT %1 AS sample").arg(number);
+                const auto args = QJsonDocument(QJsonObject{{"sql", sql}}).toJson(QJsonDocument::Compact);
+                const QJsonObject function{{"name", "quesail_query"}, {"arguments", QString::fromUtf8(args)}};
+                result.append(QJsonObject{{"id", prefix + QString::number(number)}, {"type", "function"},
+                                          {"function", function}});
+            }
+            return result;
+        };
+        installModelFixture(model, [&](const QByteArray &, const QJsonObject &body) -> QJsonObject {
+            requests.append(body);
+            QJsonObject message{{"content", "All requested reads completed."}};
+            if (requests.size() == 1)
+                message = {{"tool_calls", calls(1, 8, "original-")}};
+            if (requests.size() == 2)
+                message = {{"tool_calls", calls(5, 8, "retry-")}};
+            return {{"choices", QJsonArray{QJsonObject{{"message", message}}}}};
+        });
+        AiAgent agent;
+        QSignalSpy completed(&agent, &AiAgent::completed);
+        QSignalSpy failures(&agent, &AiAgent::failed);
+        QSignalSpy tools(&agent, &AiAgent::toolFinished);
+        QSignalSpy steps(&agent, &AiAgent::stepStarted);
+        const auto endpoint = aiCompletionEndpoint(QString("http://127.0.0.1:%1/v1").arg(model.serverPort()));
+        agent.start(f.workspace, {f.profile.id, f.profile.database, "main"}, {AiApi::ChatCompletions, endpoint, "fixture"},
+                    aiAssistantMessages({{"question", "Read eight independent values."}}, true), 2);
+        QTRY_COMPARE(completed.size(), 1);
+        QCOMPARE(failures.size(), 0);
+        QCOMPARE(steps.size(), 3);
+        QCOMPARE(steps.last().at(1).toInt(), 3);
+        QCOMPARE(requests.size(), 3);
+        QCOMPARE(tools.size(), 12);
+        for (qsizetype index = 0; index < tools.size(); ++index) {
+            const auto result = tools.at(index).at(1).toJsonObject();
+            if (index >= 4 && index < 8) {
+                QCOMPARE(result.value("error").toObject().value("code").toString(), QString("TOOL_BATCH_LIMIT"));
+            } else {
+                const auto rows = result.value("rows").toArray();
+                QVERIFY2(!rows.isEmpty(), QJsonDocument(result).toJson(QJsonDocument::Compact).constData());
+                const auto row = rows.first().toArray();
+                QCOMPARE(row.size(), 1);
+                const auto expected = index < 4 ? index + 1 : index - 3;
+                QCOMPARE(row.first().toString(), QString::number(expected));
+            }
+        }
+        QStringList returnedIds;
+        for (const auto &entry : requests.at(1).value("messages").toArray()) {
+            const auto message = entry.toObject();
+            if (message.value("role") == "tool")
+                returnedIds.append(message.value("tool_call_id").toString());
+        }
+        QCOMPARE(returnedIds, (QStringList{"original-1", "original-2", "original-3", "original-4",
+                                           "original-5", "original-6", "original-7", "original-8"}));
+    }
+
+    void scopedAgentRequestsSeparateSqlCallAfterMixedBatch() {
+        Fixture f;
+        f.create();
+        f.grant(AgentPermission::FullAccess);
+        QTcpServer model;
+        QVERIFY(model.listen(QHostAddress::LocalHost));
+        constexpr auto sql = "SELECT 1";
+        const auto call = [](const QString &id, const QString &name, const QJsonObject &args) {
+            const auto encoded = QString::fromUtf8(QJsonDocument(args).toJson(QJsonDocument::Compact));
+            const QJsonObject function{{"name", name}, {"arguments", encoded}};
+            return QJsonObject{{"id", id}, {"type", "function"}, {"function", function}};
+        };
+        const QJsonObject args{{"sql", sql}};
+        int requests = 0;
+        installModelFixture(model, [&](const QByteArray &, const QJsonObject &) -> QJsonObject {
+            QJsonObject message{{"content", "Execution completed."}};
+            if (++requests == 1) {
+                const QJsonArray mixed{
+                    call("connections", "quesail_connections", {}),
+                    call("read-one", "quesail_query", args),
+                    call("read-two", "quesail_query", {{"sql", "SELECT 2"}}),
+                    call("read-three", "quesail_query", {{"sql", "SELECT 3"}}),
+                    call("mixed-sql", AiAgent::executeSqlTool, args)};
+                message = {{"tool_calls", mixed}};
+            } else if (requests == 2) {
+                message = {{"tool_calls", QJsonArray{call("separate-sql", AiAgent::executeSqlTool, args)}}};
+            }
+            return {{"choices", QJsonArray{QJsonObject{{"message", message}}}}};
+        });
+        AiAgent agent;
+        QSignalSpy completed(&agent, &AiAgent::completed);
+        QSignalSpy failures(&agent, &AiAgent::failed);
+        QSignalSpy tools(&agent, &AiAgent::toolFinished);
+        int executions = 0;
+        const auto endpoint = aiCompletionEndpoint(QString("http://127.0.0.1:%1/v1").arg(model.serverPort()));
+        agent.start(f.workspace, {f.profile.id, f.profile.database, "main"}, {AiApi::ChatCompletions, endpoint, "fixture"},
+                    aiAssistantMessages({{"question", "Run the requested SQL."}}, true), 2, {}, {}, false,
+                    [&](const QString &statement, AiAgent::SqlCompletion complete) {
+            ++executions;
+            QCOMPARE(requests, 2);
+            QCOMPARE(statement, QString(sql));
+            complete({{{"state", "completed"}, {"dispatched", true}}, {}, {}}, true);
+        });
+        QTRY_COMPARE(completed.size(), 1);
+        QCOMPARE(failures.size(), 0);
+        QCOMPARE(executions, 1);
+        QCOMPARE(requests, 3);
+        QCOMPARE(tools.size(), 6);
+        for (qsizetype index = 0; index < 5; ++index) {
+            const auto result = tools.at(index).at(1).toJsonObject();
+            QCOMPARE(result.value("error").toObject().value("code").toString(), QString("SQL_CALL_MUST_BE_ALONE"));
+        }
+    }
+
     void scopedAgentStopsRepeatedToolCalls() {
         Fixture f;
         f.create();
