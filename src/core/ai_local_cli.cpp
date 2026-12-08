@@ -28,7 +28,8 @@ QStringList bridgeArguments(const QString &directory, const AgentScope &scope, b
     return args;
 }
 
-QStringList codexArguments(const QString &model, const QString &bridge, const QStringList &bridgeArgs) {
+QStringList codexArguments(const QString &model, const QString &bridge, const QStringList &bridgeArgs,
+                           bool requestWriteReview) {
     QStringList args{"-a", "never", "exec", "--json", "--ephemeral", "--ignore-user-config", "--ignore-rules",
                      "--skip-git-repo-check", "--sandbox", "read-only",
                      "--disable", "shell_tool", "--disable", "unified_exec", "--disable", "unified_exec_tty", "--disable", "apps",
@@ -36,10 +37,14 @@ QStringList codexArguments(const QString &model, const QString &bridge, const QS
                      "-c", "web_search=\"disabled\""};
     if (!model.isEmpty())
         args << "--model" << model;
-    if (!bridge.isEmpty())
+    if (!bridge.isEmpty()) {
         args << "-c" << "mcp_servers.quesail.command=" + tomlString(bridge) <<
                 "-c" << "mcp_servers.quesail.args=" + QString::fromUtf8(
                     QJsonDocument(QJsonArray::fromStringList(bridgeArgs)).toJson(QJsonDocument::Compact));
+        // This tool only creates a pending proposal. Execution still requires desktop approval.
+        if (requestWriteReview)
+            args << "-c" << "mcp_servers.quesail.tools.quesail_propose_sql.approval_mode=\"approve\"";
+    }
     args << "-";
     return args;
 }
@@ -158,7 +163,7 @@ void AiLocalCli::run(AiCliKind kind, const QString &executable, const QString &m
     kind_ = kind;
     const auto args = bridgeArguments(directory, scope, requestWriteReview);
     start(aiCliExecutable(kind, executable), kind == AiCliKind::Codex ?
-        codexArguments(model, bridge, args) : claudeArguments(model, bridge, args), prompt.toUtf8(), false);
+        codexArguments(model, bridge, args, requestWriteReview) : claudeArguments(model, bridge, args), prompt.toUtf8(), false);
 }
 
 void AiLocalCli::start(const QString &path, const QStringList &arguments, const QByteArray &input, bool probe) {

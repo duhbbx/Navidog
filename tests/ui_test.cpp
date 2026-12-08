@@ -541,7 +541,7 @@ private slots:
         QVERIFY(fixture.write(R"SH(#!/bin/sh
 cat >/dev/null
 case "$*" in
-  *--read-only*--allow-review-request*) ;;
+  *"-a never"*"--sandbox read-only"*--read-only*--allow-review-request*'mcp_servers.quesail.tools.quesail_propose_sql.approval_mode="approve"'*) ;;
   *) exit 1 ;;
 esac
 printf '%s\n' '{"type":"item.completed","item":{"type":"agent_message","text":"CLI review fixture"}}'

@@ -889,7 +889,7 @@ private slots:
             QFile script(QDir(root.path()).filePath(name));
             if (!script.open(QIODevice::WriteOnly))
                 return QString{};
-            script.write("#!/bin/sh\ncat >/dev/null\nprintf '%s\\n' '" + payload + "'\n");
+            script.write("#!/bin/sh\ncase \"$*\" in *approval_mode*) exit 1;; esac\ncat >/dev/null\nprintf '%s\\n' '" + payload + "'\n");
             script.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner);
             return script.fileName();
         };
