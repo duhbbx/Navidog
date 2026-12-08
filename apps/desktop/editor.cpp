@@ -234,6 +234,11 @@ bool highlightSqlBlock(const QString &text, quesail::sql::Dialect dialect,
 }
 }
 
+bool applySqlBlockColors(const QString &text, quesail::DatabaseKind kind, bool inComment,
+                         const std::function<void(int, int, const QColor &)> &apply) {
+  return highlightSqlBlock(text, displayDialect(displayDialect(kind)), inComment, apply);
+}
+
 namespace {
 struct SqlLogBlock final : QTextBlockUserData {
   SqlLogBlock(quesail::DatabaseKind kind, int prefixLength, bool first,

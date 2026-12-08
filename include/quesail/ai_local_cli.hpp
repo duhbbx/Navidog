@@ -23,6 +23,8 @@ public:
     void cancel();
 
 signals:
+    void answerDelta(const QString &text);
+    void answerReset();
     void completed(const QString &answer);
     void versionReady(const QString &version);
     void failed(const QString &message);

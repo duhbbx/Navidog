@@ -43,7 +43,8 @@ QStringList codexArguments(const QString &model, const QString &bridge, const QS
 }
 
 QStringList claudeArguments(const QString &model, const QString &bridge, const QStringList &bridgeArgs) {
-    QStringList args{"--print", "--output-format", "stream-json", "--verbose", "--no-session-persistence", "--no-chrome",
+    QStringList args{"--print", "--output-format", "stream-json", "--verbose", "--include-partial-messages",
+                     "--no-session-persistence", "--no-chrome",
                      "--disable-slash-commands", "--setting-sources", "", "--tools", "",
                      "--permission-mode", "dontAsk", "--settings", "{\"disableAllHooks\":true}",
                      "--strict-mcp-config"};
@@ -222,8 +223,11 @@ void AiLocalCli::parseCodexEvent(const QByteArray &line) {
     const auto item = event.value("item").toObject();
     if (item.value("type") == "agent_message") {
         const auto text = item.value("text").toString();
-        if (answer_.size() + text.size() < outputLimit)
-            answer_ += (answer_.isEmpty() ? QString() : QString("\n\n")) + text;
+        const auto part = (answer_.isEmpty() ? QString() : QString("\n\n")) + text;
+        if (answer_.size() + part.size() < outputLimit) {
+            answer_ += part;
+            emit answerDelta(part);
+        }
     }
     if (item.value("type") == "mcp_tool_call" && item.value("server") == "quesail")
         emit toolObserved(item.value("tool").toString(), item.value("arguments").toObject());
@@ -231,6 +235,17 @@ void AiLocalCli::parseCodexEvent(const QByteArray &line) {
 void AiLocalCli::parseClaudeEvent(const QByteArray &line) {
     const auto event = QJsonDocument::fromJson(line).object();
     const auto type = event.value("type").toString();
+    if (type == "stream_event") {
+        const auto fragment = event.value("event").toObject();
+        if (fragment.value("type") == "message_start") {
+            emit answerReset();
+        } else if (fragment.value("type") == "content_block_delta") {
+            const auto delta = fragment.value("delta").toObject();
+            if (delta.value("type") == "text_delta")
+                emit answerDelta(delta.value("text").toString());
+        }
+        return;
+    }
     if (type == "result" || event.contains("result")) {
         if (!event.value("is_error").toBool())
             answer_ = event.value("result").toString();

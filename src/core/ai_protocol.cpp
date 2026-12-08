@@ -16,7 +16,7 @@ QJsonObject normalizedCall(const QString &id, const QString &name, const QString
 }
 
 QJsonObject chatBody(const AiModelRequest &model, const QJsonArray &messages, const QJsonArray &tools) {
-    QJsonObject body{{"model", model.model}, {"messages", messages}, {"stream", false}};
+    QJsonObject body{{"model", model.model}, {"messages", messages}, {"stream", model.stream}};
     QJsonArray definitions;
     for (const auto &entry : tools) {
         const auto definition = entry.toObject();
@@ -55,7 +55,7 @@ QJsonObject responsesBody(const AiModelRequest &model, const QJsonArray &message
             {"description", definition.value("description")}, {"parameters", definition.value("inputSchema")},
             {"strict", false}});
     }
-    QJsonObject body{{"model", model.model}, {"input", input}, {"store", false}, {"stream", false}};
+    QJsonObject body{{"model", model.model}, {"input", input}, {"store", false}, {"stream", model.stream}};
     if (!definitions.isEmpty()) {
         body.insert("tools", definitions);
         body.insert("include", QJsonArray{"reasoning.encrypted_content"});
@@ -112,6 +112,8 @@ QJsonObject anthropicBody(const AiModelRequest &model, const QJsonArray &message
     }
     QJsonObject body{{"model", model.model}, {"system", system.join("\n\n")}, {"messages", conversation},
                      {"max_tokens", model.outputTokens > 0 ? model.outputTokens : 4096}};
+    if (model.stream)
+        body.insert("stream", true);
     QJsonArray definitions;
     for (const auto &entry : tools) {
         const auto definition = entry.toObject();
@@ -182,4 +184,181 @@ QJsonObject aiProviderReply(AiApi api, const QJsonObject &reply) {
         message.insert("providerItems", providerItems);
     return message;
 }
+QString AiStreamReply::append(const QByteArray &chunk) {
+    buffer_.append(chunk);
+    QString deltas;
+    qsizetype offset = 0;
+    for (auto end = buffer_.indexOf('\n'); end >= 0; end = buffer_.indexOf('\n', offset)) {
+        auto line = buffer_.mid(offset, end - offset);
+        offset = end + 1;
+        if (line.endsWith('\r'))
+            line.chop(1);
+        if (line.isEmpty()) {
+            if (!payload_.isEmpty())
+                deltas += event(payload_, eventType_);
+            payload_.clear();
+            eventType_.clear();
+            continue;
+        }
+        if (line.startsWith("data:")) {
+            if (!payload_.isEmpty())
+                payload_.append('\n');
+            payload_.append(line.mid(line.startsWith("data: ") ? 6 : 5));
+        } else if (line.startsWith("event:")) {
+            eventType_ = line.mid(6).trimmed();
+        }
+    }
+    buffer_.remove(0, offset);
+    return deltas;
+}
+
+QString AiStreamReply::finish() {
+    auto trailing = append("\n\n");
+    if (!done_ && error_.isEmpty())
+        error_ = QStringLiteral("模型连接在回复完成前断开。");
+    return trailing;
+}
+
+QString AiStreamReply::event(const QByteArray &payload, const QByteArray &eventType) {
+    if (done_ || !error_.isEmpty())
+        return {};
+    if (payload.trimmed() == "[DONE]") {
+        if (api_ == AiApi::ChatCompletions && items_.isEmpty())
+            done_ = true;
+        return {};
+    }
+    const auto json = QJsonDocument::fromJson(payload);
+    if (!json.isObject()) {
+        error_ = QStringLiteral("模型返回了无法读取的流式数据。");
+        return {};
+    }
+    const auto value = json.object();
+    const auto type = value.value("type").toString(QString::fromUtf8(eventType));
+    if (type == "error" || value.contains("error")) {
+        error_ = QStringLiteral("模型服务报告流式请求失败。");
+        return {};
+    }
+    switch (api_) {
+    case AiApi::ChatCompletions: return chatEvent(value);
+    case AiApi::OpenAiResponses: return responsesEvent(type, value);
+    case AiApi::AnthropicMessages: return anthropicEvent(type, value);
+    }
+    return {};
+}
+
+QString AiStreamReply::chatEvent(const QJsonObject &value) {
+    const auto choices = value.value("choices").toArray();
+    if (choices.isEmpty())
+        return {};
+    const auto choice = choices.first().toObject();
+    const auto delta = choice.value("delta").toObject();
+    const auto part = content(delta) + textPieces(delta.value("content").toArray(), "text");
+    text_ += part;
+    for (const auto &entry : delta.value("tool_calls").toArray()) {
+        const auto call = entry.toObject();
+        const auto index = call.value("index").toInt(-1);
+        if (index < 0 || index >= 16) {
+            error_ = QStringLiteral("模型返回了无效的工具调用编号。");
+            return part;
+        }
+        const auto prior = items_.value(index);
+        const auto priorFunction = prior.value("function").toObject();
+        const auto function = call.value("function").toObject();
+        items_.insert(index, normalizedCall(
+            prior.value("id").toString() + call.value("id").toString(),
+            priorFunction.value("name").toString() + function.value("name").toString(),
+            priorFunction.value("arguments").toString() + function.value("arguments").toString()));
+    }
+    const auto reason = choice.value("finish_reason").toString();
+    if (reason == "length" || reason == "content_filter") {
+        error_ = QStringLiteral("模型在回复完成前停止了输出。");
+    } else if (!reason.isEmpty()) {
+        if (!items_.isEmpty() && reason != "tool_calls")
+            error_ = QStringLiteral("模型返回了未完成的工具调用。");
+        else
+            done_ = true;
+    }
+    return part;
+}
+
+QString AiStreamReply::responsesEvent(const QString &type, const QJsonObject &value) {
+    if (type == "response.output_text.delta")
+        return value.value("delta").toString();
+    if (type == "response.completed") {
+        finalResponse_ = value.value("response").toObject();
+        const auto status = finalResponse_.value("status").toString();
+        done_ = status.isEmpty() || status == "completed";
+    } else if (type == "response.incomplete" || type == "response.failed") {
+        error_ = QStringLiteral("模型在回复完成前停止了输出。");
+    }
+    return {};
+}
+
+QString AiStreamReply::anthropicEvent(const QString &type, const QJsonObject &value) {
+    if (type == "message_stop") {
+        done_ = openBlocks_.isEmpty();
+        return {};
+    }
+    if (type == "message_delta" && value.value("delta").toObject().value("stop_reason") == "max_tokens") {
+        error_ = QStringLiteral("模型已达到输出上限。");
+        return {};
+    }
+    if (type != "content_block_start" && type != "content_block_delta" && type != "content_block_stop")
+        return {};
+    const auto index = value.value("index").toInt(-1);
+    if (index < 0 || index >= 128 || (type == "content_block_start" ? items_.contains(index) : !openBlocks_.contains(index))) {
+        error_ = QStringLiteral("模型返回了无效的回复片段。");
+        return {};
+    }
+    if (type == "content_block_start") {
+        const auto block = value.value("content_block").toObject();
+        items_.insert(index, block);
+        openBlocks_.insert(index);
+        return block.value("type") == "text" ? block.value("text").toString() : QString{};
+    }
+    if (type == "content_block_stop") {
+        openBlocks_.remove(index);
+        if (partialInputs_.contains(index)) {
+            const auto input = QJsonDocument::fromJson(partialInputs_.take(index).toUtf8());
+            if (!input.isObject()) {
+                error_ = QStringLiteral("模型返回了不完整的工具参数。");
+                return {};
+            }
+            items_[index].insert("input", input.object());
+        }
+        return {};
+    }
+    const auto delta = value.value("delta").toObject();
+    const auto kind = delta.value("type").toString();
+    if (kind == "input_json_delta") {
+        const auto part = delta.value("partial_json").toString();
+        if (!part.isEmpty())
+            partialInputs_[index] += part;
+        return {};
+    }
+    const auto key = kind == "text_delta" ? QStringLiteral("text") :
+                     kind == "thinking_delta" ? QStringLiteral("thinking") :
+                     kind == "signature_delta" ? QStringLiteral("signature") : QString{};
+    if (key.isEmpty())
+        return {};
+    const auto part = delta.value(key).toString();
+    auto &block = items_[index];
+    block.insert(key, block.value(key).toString() + part);
+    return kind == "text_delta" ? part : QString{};
+}
+
+QJsonObject AiStreamReply::message() const {
+    if (!done_ || !error_.isEmpty() || !partialInputs_.isEmpty())
+        return {};
+    if (api_ == AiApi::OpenAiResponses)
+        return aiProviderReply(api_, finalResponse_);
+    QJsonArray items;
+    for (const auto &item : items_)
+        items.append(item);
+    if (api_ == AiApi::AnthropicMessages)
+        return aiProviderReply(api_, {{"content", items}});
+    return aiProviderReply(api_, {{"choices", QJsonArray{QJsonObject{
+        {"message", QJsonObject{{"content", text_}, {"tool_calls", items}}}}}}});
+}
+
 }

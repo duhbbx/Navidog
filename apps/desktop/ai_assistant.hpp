@@ -8,7 +8,9 @@
 
 class QLabel;
 class QPlainTextEdit;
+class QScrollArea;
 class QTextBrowser;
+class QVBoxLayout;
 class QStackedWidget;
 class QPushButton;
 class QCheckBox;
@@ -64,7 +66,6 @@ private:
     void reopenQuestion(const QString &session);
     QString conversationTitle(const QString &session) const;
     void updateConversationHeader();
-    int adjacentTurn(int direction) const;
     void editModelId();
     void editReasoning();
     QString activeModelName(const quesail::AiProfile &profile) const;
@@ -74,11 +75,15 @@ private:
     void showRequestPreview();
     void send();
     void setBusy(bool);
-    void showQuestion(const QString &question);
     void updateAttachmentSummary();
     void refreshSendButton();
     void setStatus(const QString &message);
-    void displayTurn(int index);
+    void displayConversation(int index);
+    void rebuildTranscript();
+    void scrollTranscriptToEnd();
+    void appendAnswerDelta(const QString &text);
+    void resetPartialAnswer();
+    void renderPartialAnswer();
     bool isBusy() const;
     void complete(const QString &answer);
     void fail(const QString &error);
@@ -92,12 +97,13 @@ private:
     void attachFile();
     void chooseSkill();
     void exportTurn();
-    bool canAttachHistory(const AiQueryContext &context) const;
+    QJsonArray conversationHistory(const AiQueryContext &context, const quesail::AiProfile &profile,
+                                   int byteBudget) const;
     AiQueryContext requestContext() const;
     bool hasEditorAttachment() const;
     QJsonArray messages(const AiQueryContext &context) const;
 
-    QString directory_, draft_, visibleContext_, sessionId_, fileName_, fileBody_;
+    QString directory_, visibleContext_, sessionId_, fileName_, fileBody_;
     QString skillName_, skillBody_;
     QSet<QString> activeTemplates_;
     std::optional<bool> includeResultOverride_;
@@ -112,22 +118,29 @@ private:
     Credentials credentials_;
     struct Turn {
         AiQueryContext context;
-        QString modelId, modelName, session, title, question, answer, timestamp, error, trace;
+        QString modelId, modelName, modelTarget, session, title, question, answer, timestamp, error, trace;
         bool pinned = false;
     };
+    QWidget *appendTranscriptTurn(const Turn &turn, bool waiting = false);
     QVector<Turn> turns_;
     std::optional<Turn> pending_;
     std::optional<AiQueryContext> editorAttachment_;
     bool fixingError_ = false;
-    AiQueryContext draftContext_;
     quesail::AiCompletion *client_;
     quesail::AiAgent *agent_;
     quesail::AiLocalCli *local_;
-    QLabel *contextIcon_, *contextLabel_, *status_, *asked_, *conversationTitle_;
+    QLabel *contextIcon_, *contextLabel_, *status_, *conversationTitle_;
     QPlainTextEdit *question_, *trace_;
-    QTextBrowser *answer_;
+    QFont chatFont_;
     QStackedWidget *results_;
-    QWidget *empty_, *replyPage_;
+    QWidget *empty_;
+    QScrollArea *transcriptScroll_;
+    QVBoxLayout *transcriptLayout_;
+    QWidget *pendingCard_ = nullptr;
+    bool followTranscript_ = true;
+    QTextBrowser *pendingReply_ = nullptr;
+    QLabel *streamStatus_ = nullptr;
+    QTimer *renderTimer_;
     QCheckBox *includeSelection_, *includeSchema_, *includeHistory_, *includeError_, *includeResult_, *keepHistory_;
     quesail::ui::ContextSelect *mode_, *modelPicker_;
     QLabel *attachmentsLabel_;
@@ -138,8 +151,8 @@ private:
     QFrame *historyPopup_ = nullptr;
     QLineEdit *historySearch_;
     QListWidget *historyList_;
-    QPushButton *historyButton_, *expandButton_, *previousTurn_, *nextTurn_;
+    QPushButton *historyButton_, *expandButton_;
     QHash<QString, QString> requestModels_, requestReasoning_;
-    QPushButton *preview_, *send_, *stop_, *openSql_, *clear_, *newChat_, *attach_, *copy_, *export_;
+    QPushButton *preview_, *send_, *stop_, *clear_, *newChat_, *attach_, *export_;
     QAction *sendShortcut_ = nullptr;
 };

@@ -36,6 +36,7 @@ struct AiModelRequest {
     int maxRetries = 0;
     int contextTokens = 0;
     int outputTokens = 0;
+    bool stream = false;
 };
 
 class AiCompletion final : public QObject {
@@ -49,6 +50,7 @@ public:
     bool active() const;
 
 signals:
+    void answerDelta(const QString &text);
     void replied(const QJsonObject &message);
     void completed(const QString &answer);
     void modelsReady(const QStringList &models, const QMap<QString, QStringList> &reasoningLevels);
@@ -58,7 +60,7 @@ signals:
 private:
     void start(const AiModelRequest &model, const QUrl &url, const QByteArray &body, bool discovery);
     void attempt(const QNetworkRequest &request, const QByteArray &body, AiApi api, bool discovery, int retriesLeft,
-                 int retryNumber = 1);
+                 int retryNumber = 1, bool streaming = false);
 
     QNetworkAccessManager *manager_;
     QPointer<QNetworkReply> pending_;

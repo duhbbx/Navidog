@@ -1,5 +1,6 @@
 #include "quesail/ai_agent.hpp"
 #include "quesail/agent_management.hpp"
+#include "quesail/agent_review.hpp"
 #include <QElapsedTimer>
 
 #include <QJsonDocument>
@@ -25,6 +26,34 @@ QJsonArray skillTools() {
                         {{"id", id}}, {"id"}),
             definition("quesail_read_skill_file", "Read an explicit text reference within a skill already loaded.",
                        {{"id", id}, {"path", QJsonObject{{"type", "string"}, {"maxLength", 256}}}}, {"id", "path"})};
+}
+
+QJsonObject reviewRequestTool() {
+    for (const auto &entry : agentReviewTools()) {
+        auto tool = entry.toObject();
+        if (tool.value("name") != "quesail_propose_sql")
+            continue;
+        auto schema = tool.value("inputSchema").toObject();
+        auto properties = schema.value("properties").toObject();
+        for (const QString field : {"connection", "database", "schema"})
+            properties.remove(field);
+        schema.insert("properties", properties);
+        schema.insert("required", QJsonArray{"sql"});
+        tool.insert("inputSchema", schema);
+        return tool;
+    }
+    return {};
+}
+
+AgentToolResult proposeScopedChange(const QString &workspace, const AgentScope &scope, QJsonObject arguments) {
+    if (arguments.contains("connection") || arguments.contains("database") || arguments.contains("schema"))
+        return {{}, "SCOPE_DENIED", "The review must use the conversation's database scope."};
+    arguments.insert("connection", scope.connection);
+    if (!scope.database.isEmpty())
+        arguments.insert("database", scope.database);
+    if (!scope.schema.isEmpty())
+        arguments.insert("schema", scope.schema);
+    return runAgentReviewTool(workspace, "quesail_propose_sql", arguments);
 }
 
 QJsonObject boundedToolOutput(const QJsonObject &source) {
@@ -59,6 +88,7 @@ QJsonObject boundedToolOutput(const QJsonObject &source) {
 AiAgent::AiAgent(QObject *parent) : QObject(parent), client_(new AiCompletion(this)) {
     connect(client_, &AiCompletion::retryScheduled, this, &AiAgent::retryScheduled);
     connect(client_, &AiCompletion::replied, this, &AiAgent::receive);
+    connect(client_, &AiCompletion::answerDelta, this, &AiAgent::answerDelta);
     connect(client_, &AiCompletion::failed, this, [this](const QString &message) {
         if (active_) {
             finish();
@@ -78,7 +108,7 @@ bool AiAgent::active() const {
 }
 
 void AiAgent::start(const QString &workspace, const AgentScope &scope, const AiModelRequest &model,
-                    const QJsonArray &messages, int rounds, const QVector<AiSkill> &skills, std::optional<ConnectionProfile> runtime) {
+                    const QJsonArray &messages, int rounds, const QVector<AiSkill> &skills, std::optional<ConnectionProfile> runtime, bool requestWriteReview) {
     if (active()) {
         emit failed(QStringLiteral("上一条数据库操作正在停止，请稍后重试。"));
         return;
@@ -92,6 +122,13 @@ void AiAgent::start(const QString &workspace, const AgentScope &scope, const AiM
     model_ = model;
     messages_ = messages;
     tools_ = visibleAgentTools(workspace, scope);
+    requestWriteReview_ = requestWriteReview;
+    reviewSubmitted_ = false;
+    if (requestWriteReview_) {
+        const auto reviewTool = reviewRequestTool();
+        if (!reviewTool.isEmpty())
+            tools_.append(reviewTool);
+    }
     skills_ = skills;
     runtime_ = std::move(runtime);
     loadedSkills_.clear();
@@ -110,6 +147,8 @@ void AiAgent::start(const QString &workspace, const AgentScope &scope, const AiM
 
 void AiAgent::finish() {
     active_ = false;
+    requestWriteReview_ = false;
+    reviewSubmitted_ = false;
     model_ = {};
     messages_ = {};
     tools_ = {};
@@ -156,12 +195,14 @@ void AiAgent::receive(const QJsonObject &message) {
         const auto args = QJsonDocument::fromJson(function.value("arguments").toString().toUtf8());
         work.push_back({id, name, args.object(), args.isObject()});
     }
+    emit answerReset();
     messages_.append(message);
     const auto output = std::make_shared<QVector<AgentToolResult>>();
     cancellation_ = std::make_shared<std::atomic_bool>(false);
     const auto loaded = std::make_shared<QSet<QString>>(loadedSkills_);
+    const auto reviewSubmitted = std::make_shared<bool>(reviewSubmitted_);
     worker_ = QThread::create([work, output, workspace = workspace_, scope = scope_, token = cancellation_,
-                               skills = skills_, runtime = runtime_, loaded] {
+                               skills = skills_, runtime = runtime_, loaded, requestWriteReview = requestWriteReview_, reviewSubmitted] {
         for (const auto &call : work) {
             if (token->load())
                 break;
@@ -189,8 +230,18 @@ void AiAgent::receive(const QJsonObject &message) {
             try {
                 QElapsedTimer elapsed;
                 elapsed.start();
-                auto result = runScopedAgentTool(workspace, scope, call.name, call.arguments, token, nullptr,
-                                                  runtime ? &*runtime : nullptr);
+                AgentToolResult result;
+                if (requestWriteReview && call.name == "quesail_propose_sql") {
+                    if (*reviewSubmitted) {
+                        result = {{}, "REVIEW_ALREADY_SUBMITTED", "This request has already submitted a SQL review."};
+                    } else {
+                        result = proposeScopedChange(workspace, scope, call.arguments);
+                        *reviewSubmitted = bool(result);
+                    }
+                } else {
+                    result = runScopedAgentTool(workspace, scope, call.name, call.arguments, token, nullptr,
+                                                runtime ? &*runtime : nullptr);
+                }
                 recordAgentAudit(workspace, "desktop", "Quesail AI", call.name, scope.connection,
                                  result ? QString("OK") : result.code, elapsed.elapsed());
                 output->append(std::move(result));
@@ -200,13 +251,14 @@ void AiAgent::receive(const QJsonObject &message) {
         }
     });
     worker_->setParent(this);
-    connect(worker_, &QThread::finished, this, [this, work, output, loaded] {
+    connect(worker_, &QThread::finished, this, [this, work, output, loaded, reviewSubmitted] {
         worker_->deleteLater();
         worker_ = nullptr;
         cancellation_.reset();
         if (!active_)
             return;
         loadedSkills_ = *loaded;
+        reviewSubmitted_ = *reviewSubmitted;
         for (int index = 0; index < work.size(); ++index) {
             const auto &call = work.at(index);
             const auto result = index < output->size() ? output->at(index) :

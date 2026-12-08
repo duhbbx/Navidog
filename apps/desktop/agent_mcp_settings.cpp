@@ -428,7 +428,8 @@ private:
         page->setObjectName("settingsPage");
         auto *layout = new QVBoxLayout(page);
         layout->setContentsMargins(2, 12, 3, 0);
-        layout->addWidget(label("新连接默认关闭。写入申请需在桌面审核后执行。"));
+        layout->addWidget(label("选择「执行只读查询」可让 Agent 读取已授权范围。远程 SQL 还需勾选「允许执行受限 SELECT」。"));
+        layout->addWidget(label("勾选「允许提交写入审核」后，Agent 可提交一条 SQL，由你在桌面审核并执行。"));
         auto *filters = new QHBoxLayout;
         auto *search = new TextInput;
         search->setPlaceholderText("搜索连接、数据库或驱动");
@@ -464,7 +465,7 @@ private:
             permission->setAccessibleName(profile.name + " · MCP 权限");
             permission->addItem("关闭", int(AgentPermission::Disabled));
             if (agentSupportsSchema(profile)) permission->addItem("仅结构", int(AgentPermission::Schema));
-            if (agentSupportsQuery(profile)) permission->addItem("只读查询", int(AgentPermission::ReadOnly));
+            if (agentSupportsQuery(profile)) permission->addItem("执行只读查询", int(AgentPermission::ReadOnly));
             permission->setCurrentIndex(permission->findData(int(agentPermission(policy_, profile))));
             permission->setEnabled(permission->count() > 1);
             grid->addWidget(permission, 0, 2);
@@ -475,11 +476,11 @@ private:
             effective->setObjectName("preferenceHelp");
             grid->addWidget(effective, 1, 2, 1, 2);
             auto *options = new QHBoxLayout;
-            auto *review = new CheckBox("允许申请写入", panel);
+            auto *review = new CheckBox("允许提交写入审核", panel);
             review->setVisible(agentSupportsWriteReview(profile));
             review->setChecked(agentWriteReviewAllowed(policy_, profile));
             options->addWidget(review);
-            auto *remote = new CheckBox("受限 SELECT", panel);
+            auto *remote = new CheckBox("允许执行受限 SELECT", panel);
             remote->setVisible(profile.driver == DatabaseKind::PostgreSQL || profile.driver == DatabaseKind::MySQL ||
                 profile.driver == DatabaseKind::MariaDB);
             remote->setChecked(agentRemoteSqlAllowed(policy_, profile));
@@ -500,8 +501,12 @@ private:
                     updateGrant(row);
                 }
             });
-            connect(review, &QCheckBox::toggled, this, [this] { grantsChanged_ = true; });
-            connect(remote, &QCheckBox::toggled, this, [this] { grantsChanged_ = true; });
+            const auto executionGrantChanged = [this, index] {
+                grantsChanged_ = true;
+                updateGrant(grants_.at(index));
+            };
+            connect(review, &QCheckBox::toggled, this, executionGrantChanged);
+            connect(remote, &QCheckBox::toggled, this, executionGrantChanged);
             updateGrant(grants_.last());
         }
         rows->addStretch();
@@ -523,11 +528,12 @@ private:
             empty->setText(grants_.isEmpty() ? "创建连接后可在这里授权。" : "没有符合条件的连接。");
             empty->setVisible(visible == 0);
         };
-        for (const auto &row : std::as_const(grants_))
+        for (const auto &row : std::as_const(grants_)) {
             connect(row.permission, qOverload<int>(&QComboBox::currentIndexChanged), this, [this, refresh] {
                 grantsChanged_ = true;
                 refresh();
             });
+        }
         connect(search, &QLineEdit::textChanged, page, refresh);
         connect(allowed, &QCheckBox::toggled, page, refresh);
         refresh();
@@ -541,8 +547,18 @@ private:
         row.scope->setEnabled(granted);
         row.review->setEnabled(query);
         row.remote->setEnabled(query);
-        row.effective->setText(!granted ? (row.permission->isEnabled() ? "未授权" : "驱动不提供 MCP 访问") :
-            row.scopes.isEmpty() ? "范围 · 连接默认数据库" : QString("范围 · %1 个指定数据库").arg(row.scopes.size()));
+        if (!granted) {
+            row.effective->setText(row.permission->isEnabled() ? "未授权" : "驱动不提供 MCP 访问");
+            return;
+        }
+        const auto scope = row.scopes.isEmpty() ? QStringLiteral("连接默认数据库") :
+            QString("已指定 %1 个数据库").arg(row.scopes.size());
+        QStringList grants{scope};
+        if (query && (row.profile.driver == DatabaseKind::SQLite || row.remote->isChecked()))
+            grants.append("可执行受限 SQL");
+        if (query && row.review->isChecked())
+            grants.append("可提交写入审核");
+        row.effective->setText(grants.join(" · "));
     }
 };
 }

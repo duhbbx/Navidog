@@ -3,16 +3,20 @@
 #include "quesail/ai_agent.hpp"
 #include "quesail/agent_review.hpp"
 #include "components.hpp"
+#include "editor.hpp"
 #include "message_dialog.hpp"
 #include "quesail/agent_access.hpp"
+#include "quesail/agent_management.hpp"
 #include "quesail/ai_completion.hpp"
 #include "quesail/local_store.hpp"
 #include "quesail/secret_store.hpp"
 #include "quesail/ai_skills.hpp"
 #include <QAction>
+#include <QAbstractTextDocumentLayout>
 #include <QApplication>
 #include <QClipboard>
 #include <QCompleter>
+#include <QCryptographicHash>
 #include <QFontDatabase>
 #include <QKeyEvent>
 #include <QListView>
@@ -33,6 +37,9 @@
 #include <QSignalBlocker>
 #include <QSaveFile>
 #include <QScrollArea>
+#include <QScrollBar>
+#include <QTextTable>
+#include <QtMath>
 #include <QTimer>
 #include <QVBoxLayout>
 #include <algorithm>
@@ -132,43 +139,186 @@ protected:
     QVariant loadResource(int, const QUrl &) override { return {}; }
 };
 
+bool isSqlFence(const QString &language) {
+    static const QStringList dialects{"sql", "sqlite", "postgres", "postgresql", "pgsql", "mysql",
+        "mariadb", "tsql", "t-sql", "plsql", "pl/sql", "oracle", "duckdb", "bigquery", "snowflake"};
+    return dialects.contains(language);
+}
+
+DatabaseKind sqlFenceDialect(const QString &language, DatabaseKind fallback) {
+    if (language == "mysql" || language == "mariadb") return DatabaseKind::MySQL;
+    if (language == "sqlite") return DatabaseKind::SQLite;
+    if (language == "postgres" || language == "postgresql" || language == "pgsql")
+        return DatabaseKind::PostgreSQL;
+    if (language == "tsql" || language == "t-sql") return DatabaseKind::SQLServer;
+    if (language == "plsql" || language == "pl/sql" || language == "oracle") return DatabaseKind::Oracle;
+    if (language == "duckdb") return DatabaseKind::DuckDb;
+    if (language == "bigquery") return DatabaseKind::BigQuery;
+    if (language == "snowflake") return DatabaseKind::Snowflake;
+    return fallback;
+}
+
+bool isCodeBlock(const QTextBlock &block) {
+    return block.isValid() && (block.blockFormat().hasProperty(QTextFormat::BlockCodeFence) ||
+                               block.blockFormat().hasProperty(QTextFormat::BlockCodeLanguage));
+}
+
+void colorCodeToken(const QTextBlock &block, int offset, int size, const QColor &color) {
+    if (size <= 0)
+        return;
+    QTextCursor cursor(block);
+    cursor.setPosition(block.position() + offset);
+    cursor.setPosition(cursor.position() + size, QTextCursor::KeepAnchor);
+    QTextCharFormat format;
+    format.setForeground(color == QColor("#8997a3") ? QColor("#586c7d") : color);
+    cursor.mergeCharFormat(format);
+}
+
+void highlightSnippet(const QTextBlock &block, const QString &language) {
+    static const QStringList scripting{"python", "py", "javascript", "js", "typescript", "ts",
+        "bash", "sh", "shell", "zsh"};
+    const bool json = language == "json" || language == "jsonc";
+    if (!json && !scripting.contains(language))
+        return;
+    static const QRegularExpression jsonTokens(
+        QStringLiteral(R"token(("(?:[^"\\]|\\.)*")|(-?\b\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)|(\b(?:true|false|null)\b))token"));
+    static const QRegularExpression scriptTokens(
+        QStringLiteral(R"token(("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|`[^`]*`)|(\b\d+(?:\.\d+)?)|(#[^\n]*|//[^\n]*)|(\b(?:and|as|async|await|break|case|catch|class|const|continue|def|do|elif|else|export|fi|for|from|function|if|import|in|let|new|not|null|None|or|return|then|throw|try|var|while|yield|true|false|True|False)\b))token"));
+    const auto text = block.text();
+    auto matches = (json ? jsonTokens : scriptTokens).globalMatch(text);
+    while (matches.hasNext()) {
+        const auto match = matches.next();
+        QColor color("#315bb0");
+        if (match.capturedStart(1) >= 0) {
+            const auto key = json && text.mid(match.capturedEnd()).trimmed().startsWith(':');
+            color = key ? QColor("#315bb0") : QColor("#247867");
+        } else if (match.capturedStart(2) >= 0) {
+            color = QColor("#a76932");
+        } else if (!json && match.capturedStart(3) >= 0) {
+            color = QColor("#586c7d");
+        }
+        colorCodeToken(block, match.capturedStart(), match.capturedLength(), color);
+    }
+}
+
 class ChatReply final : public QTextBrowser {
 public:
-    ChatReply() {
+    explicit ChatReply(const QFont &font) {
         setReadOnly(true);
+        setUndoRedoEnabled(false);
         setOpenLinks(false);
         setOpenExternalLinks(false);
         setFrameShape(QFrame::NoFrame);
+        setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+        setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+        setWordWrapMode(QTextOption::WrapAtWordBoundaryOrAnywhere);
+        setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
         setDocument(new ChatDocument(this));
-        document()->setDocumentMargin(12);
+        document()->setDocumentMargin(1);
+        setChatFont(font);
+        connect(document()->documentLayout(), &QAbstractTextDocumentLayout::documentSizeChanged,
+                this, [this](const QSizeF &size) { fitContent(size); });
     }
 
-    void render(const QString &markdown) {
-        document()->setMarkdown(markdown, QTextDocument::MarkdownFeatures(QTextDocument::MarkdownDialectGitHub) | QTextDocument::MarkdownNoHTML);
-        const auto codeFont = QFontDatabase::systemFont(QFontDatabase::FixedFont);
+    void setChatFont(const QFont &font) {
+        setFont(font);
+        document()->setDefaultFont(font);
+    }
+
+    void render(const QString &markdown, DatabaseKind dialect) {
+        document()->setMarkdown(markdown, QTextDocument::MarkdownFeatures(QTextDocument::MarkdownDialectGitHub) |
+                                        QTextDocument::MarkdownNoHTML);
+        QTextCursor changes(document());
+        changes.beginEditBlock();
+        const auto codeFont = sqlTextFont({}, qMax(10, font().pointSize()));
+        QSet<QTextTable *> tables;
+        bool continuedComment = false;
+        QString lastLanguage;
         for (auto block = document()->begin(); block.isValid(); block = block.next()) {
-            const auto format = block.blockFormat();
-            if (!format.hasProperty(QTextFormat::BlockCodeFence) && !format.hasProperty(QTextFormat::BlockCodeLanguage))
-                continue;
             QTextCursor cursor(block);
-            auto codeBlock = format;
-            codeBlock.setBackground(palette().brush(QPalette::AlternateBase));
-            codeBlock.setLeftMargin(8);
-            codeBlock.setNonBreakableLines(false);
-            cursor.setBlockFormat(codeBlock);
-            cursor.select(QTextCursor::BlockUnderCursor);
+            auto format = block.blockFormat();
+            if (auto *table = cursor.currentTable())
+                tables.insert(table);
+            if (!isCodeBlock(block)) {
+                const auto heading = format.headingLevel();
+                format.setTopMargin(heading ? (block == document()->begin() ? 1 : 11) : 1);
+                format.setBottomMargin(heading ? 5 : cursor.currentTable() ? 1 : 7);
+                format.setLineHeight(116, QTextBlockFormat::ProportionalHeight);
+                if (format.intProperty(QTextFormat::BlockQuoteLevel) > 0) {
+                    format.setBackground(QColor("#edf4fa"));
+                    format.setLeftMargin(qMax(8.0, format.leftMargin()));
+                }
+                cursor.setBlockFormat(format);
+                continuedComment = false;
+                lastLanguage.clear();
+                continue;
+            }
+            const auto language = format.stringProperty(QTextFormat::BlockCodeLanguage).section(' ', 0, 0).toLower();
+            format.setBackground(QColor("#edf3f8"));
+            const auto sharesLanguage = [&format](const QTextBlock &neighbor) {
+                return isCodeBlock(neighbor) &&
+                    neighbor.blockFormat().property(QTextFormat::BlockCodeLanguage) ==
+                    format.property(QTextFormat::BlockCodeLanguage);
+            };
+            format.setTopMargin(sharesLanguage(block.previous()) ? 0 : 8);
+            format.setBottomMargin(sharesLanguage(block.next()) ? 0 : 9);
+            format.setLineHeight(124, QTextBlockFormat::ProportionalHeight);
+            format.setLeftMargin(10);
+            format.setRightMargin(8);
+            format.setNonBreakableLines(false);
+            cursor.setBlockFormat(format);
+            cursor.movePosition(QTextCursor::StartOfBlock);
+            cursor.movePosition(QTextCursor::EndOfBlock, QTextCursor::KeepAnchor);
             QTextCharFormat code;
-#if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
-            code.setFontFamilies({codeFont.family()});
-#else
-            code.setFontFamily(codeFont.family());
-#endif
+            code.setFont(codeFont, QTextCharFormat::FontPropertiesSpecifiedOnly);
+            code.setForeground(QColor("#193047"));
             cursor.mergeCharFormat(code);
+            if (isSqlFence(language)) {
+                continuedComment = applySqlBlockColors(block.text(), sqlFenceDialect(language, dialect),
+                    lastLanguage == language && continuedComment,
+                    [&block](int offset, int size, const QColor &color) { colorCodeToken(block, offset, size, color); });
+            } else {
+                highlightSnippet(block, language);
+                continuedComment = false;
+            }
+            lastLanguage = language;
         }
+        for (auto *table : tables) {
+            auto format = table->format();
+            format.setBorder(1);
+            format.setBorderBrush(QColor("#d4e1eb"));
+            format.setBorderStyle(QTextFrameFormat::BorderStyle_Solid);
+            format.setBorderCollapse(true);
+            format.setCellPadding(5);
+            format.setCellSpacing(0);
+            format.setTopMargin(3);
+            format.setBottomMargin(9);
+            table->setFormat(format);
+            for (int column = 0; column < table->columns(); ++column) {
+                auto cell = table->cellAt(0, column);
+                auto header = cell.format();
+                header.setBackground(QColor("#e9f1f7"));
+                cell.setFormat(header);
+            }
+        }
+        changes.endEditBlock();
+        fitContent(document()->documentLayout()->documentSize());
     }
 
 protected:
     QVariant loadResource(int, const QUrl &) override { return {}; }
+
+    void resizeEvent(QResizeEvent *event) override {
+        QTextBrowser::resizeEvent(event);
+        fitContent(document()->documentLayout()->documentSize());
+    }
+
+private:
+    void fitContent(const QSizeF &size) {
+        const auto target = qMax(fontMetrics().height(), qCeil(size.height()) + 2);
+        if (minimumHeight() != target)
+            setFixedHeight(target);
+    }
 };
 
 class ChatQuestion final : public MultiLineInput {
@@ -262,7 +412,7 @@ AiAssistant::AiAssistant(const QString &directory, Context context, Profiles pro
       modelPreferences_(std::move(modelPreferences)), mcpPreferences_(std::move(mcpPreferences)), context_(std::move(context)),
       profiles_(std::move(profiles)), openDraft_(std::move(openDraft)), executeReview_(std::move(executeReview)),
       credentials_(std::move(credentials)), client_(new AiCompletion(this)),
-      agent_(new AiAgent(this)), local_(new AiLocalCli(this)), refreshTimer_(new QTimer(this)) {
+      agent_(new AiAgent(this)), local_(new AiLocalCli(this)), renderTimer_(new QTimer(this)), refreshTimer_(new QTimer(this)) {
     setObjectName("aiAssistant");
     auto *layout = new QVBoxLayout(this);
     layout->setContentsMargins(0, 0, 0, 0);
@@ -282,6 +432,13 @@ AiAssistant::AiAssistant(const QString &directory, Context context, Profiles pro
         setStatus("部分 AI 本地设置无法读取。");
     }
     refreshModelPicker();
+    renderTimer_->setSingleShot(true);
+    connect(renderTimer_, &QTimer::timeout, this, &AiAssistant::renderPartialAnswer);
+    connect(client_, &AiCompletion::answerDelta, this, &AiAssistant::appendAnswerDelta);
+    connect(agent_, &AiAgent::answerDelta, this, &AiAssistant::appendAnswerDelta);
+    connect(local_, &AiLocalCli::answerDelta, this, &AiAssistant::appendAnswerDelta);
+    connect(agent_, &AiAgent::answerReset, this, &AiAssistant::resetPartialAnswer);
+    connect(local_, &AiLocalCli::answerReset, this, &AiAssistant::resetPartialAnswer);
     connect(client_, &AiCompletion::completed, this, &AiAssistant::complete);
     connect(client_, &AiCompletion::failed, this, &AiAssistant::fail);
     connect(client_, &AiCompletion::replied, this, [this](const QJsonObject &message) {
@@ -342,18 +499,36 @@ void AiAssistant::complete(const QString &answer) {
 void AiAssistant::finishTurn(const QString &answer, const QString &error) {
     if (!pending_)
         return;
-    pending_->answer = answer;
+    renderTimer_->stop();
+    if (!answer.isEmpty())
+        pending_->answer = answer;
     pending_->error = error;
     pending_->trace = trace_->toPlainText().left(32000);
     turns_.append(std::move(*pending_));
     pending_.reset();
+    bool evictedFromConversation = false;
     if (turns_.size() > 50) {
         const auto unpinned = std::find_if(turns_.begin(), turns_.end(), [](const Turn &turn) { return !turn.pinned; });
-        turns_.erase(unpinned == turns_.end() || unpinned == turns_.end() - 1 ? turns_.begin() : unpinned);
+        const auto remove = unpinned == turns_.end() || unpinned == turns_.end() - 1 ? turns_.begin() : unpinned;
+        evictedFromConversation = remove->session == sessionId_;
+        turns_.erase(remove);
     }
     selectedTurn_ = turns_.size() - 1;
+    if (pendingCard_) {
+        transcriptLayout_->removeWidget(pendingCard_);
+        delete pendingCard_;
+        pendingCard_ = nullptr;
+        pendingReply_ = nullptr;
+        streamStatus_ = nullptr;
+    }
+    if (evictedFromConversation)
+        rebuildTranscript();
+    else
+        appendTranscriptTurn(turns_.back());
     setBusy(false);
-    displayTurn(selectedTurn_);
+    setStatus({});
+    if (followTranscript_)
+        scrollTranscriptToEnd();
     if (!error.isEmpty())
         question_->setPlainText(turns_.back().question);
     saveHistory();
@@ -458,7 +633,6 @@ void AiAssistant::includeEditorSelection(bool fixError) {
     includeError_->setChecked(false);
     includeResultOverride_.reset();
     includeResult_->setChecked(false);
-    includeHistory_->setChecked(false);
     if (fixError) {
         mode_->setCurrentIndex(mode_->findData("ask/fix"));
         if (question_->toPlainText().trimmed().isEmpty())
@@ -506,6 +680,8 @@ void AiAssistant::loadHistory() {
         turn.context.schema = row.value("schema").toString();
         turn.modelId = row.value("model").toString();
         turn.modelName = row.value("modelName").toString();
+        turn.modelTarget = row.value("modelTarget").toString();
+        turn.context.driver = databaseKindFromKey(row.value("driver").toString());
         turn.session = row.value("session").toString();
         if (turn.session.isEmpty())
             turn.session = QUuid::createUuid().toString(QUuid::Id128);
@@ -520,7 +696,7 @@ void AiAssistant::loadHistory() {
         turns_.append(std::move(turn));
     }
     if (chatPreferences_.restoreLastTurn && !turns_.isEmpty())
-        displayTurn(turns_.size() - 1);
+        displayConversation(turns_.size() - 1);
     else
         updateConversationHeader();
 }
@@ -544,7 +720,8 @@ void AiAssistant::saveHistory() {
                 const auto &context = turn.context;
                 const QJsonObject item{{"connection", context.profileId}, {"connectionName", context.profileName},
                     {"identity", context.identity}, {"database", context.database}, {"schema", context.schema},
-                    {"model", turn.modelId}, {"modelName", turn.modelName}, {"session", turn.session},
+                    {"model", turn.modelId}, {"modelName", turn.modelName}, {"modelTarget", turn.modelTarget},
+                    {"driver", databaseKindKey(context.driver)}, {"session", turn.session},
                     {"title", turn.title}, {"pinned", turn.pinned}, {"question", turn.question},
                     {"answer", turn.answer.left(18000)}, {"time", turn.timestamp}, {"error", turn.error}};
                 const auto size = QJsonDocument(item).toJson(QJsonDocument::Compact).size() + 1;
@@ -651,9 +828,12 @@ void AiAssistant::exportTurn() {
     QSaveFile file(target);
     QString transcript = "# Quesail AI\n\n" + conversationTitle(session) + "\n";
     for (const auto &turn : turns_) {
-        if (turn.session == session)
+        if (turn.session == session) {
+            const auto reply = turn.error.isEmpty() ? turn.answer :
+                turn.answer.isEmpty() ? turn.error : turn.answer + "\n\n" + turn.error;
             transcript += QStringLiteral("\n## %1 · %2\n\n%3\n\n%4\n")
-                .arg(contextTitle(turn.context), turn.timestamp, turn.question, turn.error.isEmpty() ? turn.answer : turn.error);
+                .arg(contextTitle(turn.context), turn.timestamp, turn.question, reply);
+        }
     }
     const auto markdown = transcript.toUtf8();
     if (file.open(QIODevice::WriteOnly) && file.write(markdown) == markdown.size() && file.commit())
@@ -666,7 +846,10 @@ QWidget *AiAssistant::createQuestionPage() {
     auto *page = new QWidget(this);
     page->setObjectName("aiConversation");
     page->setStyleSheet(R"(
-        QWidget#aiConversation, QWidget#aiReplyPage { background: palette(base); }
+        QWidget#aiConversation, QScrollArea#aiTranscript, QWidget#aiTranscriptBody,
+        QWidget#aiTranscriptTurn, QScrollArea#aiTranscript > QWidget > QWidget { background: palette(base); }
+        QTextBrowser#aiResponse, QTextBrowser#aiPendingResponse { background: transparent; color: #193047; border: 0; padding: 0; }
+        QWidget#aiTranscriptTurn { border-bottom: 1px solid #e4edf4; }
         QFrame#aiHeader { border-bottom: 1px solid #dbe5ee; }
         QLabel[aiSecondary="true"] { color: #526c81; }
         QLabel#aiAsked { background: #eaf2f8; color: #18324b; padding: 8px 10px; border-radius: 7px; }
@@ -693,9 +876,7 @@ QWidget *AiAssistant::createQuestionPage() {
     conversationTitle_->setObjectName("aiConversationTitle");
     conversationTitle_->setWordWrap(false);
     conversationTitle_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
-    copy_ = iconButton(Icon::Copy, "复制 Markdown");
     export_ = iconButton(Icon::Export, "导出对话");
-    copy_->setEnabled(false);
     export_->setEnabled(false);
     newChat_ = iconButton(Icon::NewQuery, "新对话");
     newChat_->setObjectName("aiNewChat");
@@ -762,41 +943,30 @@ QWidget *AiAssistant::createQuestionPage() {
     emptyLayout->addWidget(emptyHint);
     emptyLayout->addStretch();
 
-    replyPage_ = new QWidget;
-    replyPage_->setObjectName("aiReplyPage");
-    auto *replyLayout = new QVBoxLayout(replyPage_);
-    replyLayout->setContentsMargins(10, 10, 10, 6);
-    replyLayout->setSpacing(5);
-    asked_ = plainLabel();
-    asked_->setObjectName("aiAsked");
-    asked_->setTextInteractionFlags(Qt::TextSelectableByMouse);
-    replyLayout->addWidget(asked_, 0, Qt::AlignRight);
-    answer_ = new ChatReply;
-    answer_->setObjectName("aiResponse");
-    answer_->setAccessibleName("AI 回复");
-    answer_->setPlaceholderText("正在等待回复");
-    replyLayout->addWidget(answer_, 1);
-
-    openSql_ = new PushButton(quickActionIcon(Icon::NewQuery, false), "打开 SQL 草稿");
-    openSql_->setObjectName("aiOpenDraft");
-    openSql_->setEnabled(false);
-    openSql_->setToolTip("把 SQL 放入与原请求连接、数据库和模式匹配的查询编辑器");
-    auto *replyActions = new QWidget;
-    auto *replyRow = new QHBoxLayout(replyActions);
-    replyRow->setContentsMargins(0, 0, 0, 0);
-    replyRow->addWidget(openSql_);
-    replyRow->addStretch();
-    previousTurn_ = iconButton(Icon::Previous, "上一轮问答");
-    previousTurn_->setObjectName("aiPreviousTurn");
-    nextTurn_ = iconButton(Icon::Next, "下一轮问答");
-    nextTurn_->setObjectName("aiNextTurn");
-    connect(previousTurn_, &QPushButton::clicked, this, [this] { displayTurn(adjacentTurn(-1)); });
-    connect(nextTurn_, &QPushButton::clicked, this, [this] { displayTurn(adjacentTurn(1)); });
-    replyRow->addWidget(previousTurn_);
-    replyRow->addWidget(nextTurn_);
-    replyRow->addWidget(copy_);
-    replyActions->hide();
-    replyLayout->addWidget(replyActions);
+    transcriptScroll_ = new QScrollArea;
+    transcriptScroll_->setObjectName("aiTranscript");
+    transcriptScroll_->setAccessibleName("会话记录");
+    transcriptScroll_->setWidgetResizable(true);
+    transcriptScroll_->setFrameShape(QFrame::NoFrame);
+    transcriptScroll_->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    auto *transcript = new QWidget;
+    transcript->setObjectName("aiTranscriptBody");
+    transcriptLayout_ = new QVBoxLayout(transcript);
+    transcriptLayout_->setContentsMargins(11, 12, 11, 5);
+    transcriptLayout_->setSpacing(15);
+    transcriptLayout_->addStretch();
+    transcriptScroll_->setWidget(transcript);
+    auto *tail = transcriptScroll_->verticalScrollBar();
+    connect(tail, &QScrollBar::rangeChanged, this, [this, tail](int, int maximum) {
+        if (followTranscript_)
+            tail->setValue(maximum);
+    });
+    connect(tail, &QScrollBar::actionTriggered, this, [this, tail] {
+        followTranscript_ = tail->maximum() - tail->sliderPosition() <= 16;
+    });
+    connect(tail, &QScrollBar::sliderMoved, this, [this, tail](int value) {
+        followTranscript_ = tail->maximum() - value <= 16;
+    });
 
     trace_ = new MultiLineInput;
     trace_->setReadOnly(true);
@@ -804,13 +974,13 @@ QWidget *AiAssistant::createQuestionPage() {
     trace_->setAccessibleName("执行过程");
     trace_->document()->setMaximumBlockCount(4000);
     results_->addWidget(empty_);
-    results_->addWidget(replyPage_);
+    results_->addWidget(transcriptScroll_);
     results_->addWidget(trace_);
     layout->addWidget(results_, 1);
     connect(traceButton, &QPushButton::toggled, this, [this](bool shown) {
-        results_->setCurrentWidget(shown ? static_cast<QWidget *>(trace_) : replyPage_);
+        results_->setCurrentWidget(shown ? static_cast<QWidget *>(trace_) : transcriptScroll_);
     });
-    connect(trace_, &QPlainTextEdit::textChanged, this, [this, traceButton] {
+    connect(trace_, &QPlainTextEdit::textChanged, this, [traceButton, this] {
         const bool hasTrace = !trace_->document()->isEmpty();
         traceButton->setVisible(hasTrace);
         if (!hasTrace)
@@ -819,16 +989,6 @@ QWidget *AiAssistant::createQuestionPage() {
     connect(results_, &QStackedWidget::currentChanged, this, [this, traceButton](int) {
         const QSignalBlocker blocker(traceButton);
         traceButton->setChecked(results_->currentWidget() == trace_);
-    });
-    connect(answer_, &QTextEdit::textChanged, this, [this, replyActions] {
-        replyActions->setVisible(!answer_->document()->isEmpty() && !isBusy() && selectedTurn_ >= 0);
-    });
-    connect(copy_, &QPushButton::clicked, this, [this] {
-        const auto index = selectedTurn_;
-        if (index >= 0 && index < turns_.size()) {
-            const auto &turn = turns_.at(index);
-            QApplication::clipboard()->setText(turn.error.isEmpty() ? turn.answer : turn.error);
-        }
     });
     connect(export_, &QPushButton::clicked, this, &AiAssistant::exportTurn);
 
@@ -907,6 +1067,7 @@ QWidget *AiAssistant::createQuestionPage() {
         }
         QPlainTextEdit#aiQuestion:focus { border-color: #80aacc; }
     )");
+    question_->setProperty("baseChatStyle", question_->styleSheet());
     composerLayout->addWidget(question_);
 
     const auto stateCheck = [composer](const QString &text) {
@@ -918,8 +1079,9 @@ QWidget *AiAssistant::createQuestionPage() {
     includeSelection_->setObjectName("aiIncludeSelection");
     includeSchema_ = stateCheck("附带表结构");
     includeSchema_->setObjectName("aiIncludeSchema");
-    includeHistory_ = stateCheck("附带所选问答记录");
+    includeHistory_ = stateCheck("附带本会话的近期问答");
     includeHistory_->setObjectName("aiIncludeHistory");
+    includeHistory_->setChecked(true);
     includeError_ = stateCheck("附带查询错误");
     includeResult_ = stateCheck("附带结果预览（最多 5 行）");
     keepHistory_ = stateCheck("保存问答历史");
@@ -1015,6 +1177,13 @@ QWidget *AiAssistant::createQuestionPage() {
             "Use authorized read-only metadata tools to inspect the requested table structure.");
     addMode(Icon::Search, "agent/query", "Agent", "查询数据", "agent",
             "Use authorized read-only query tools to answer the data question when needed.");
+    addMode(Icon::Run, "agent/execute", "Agent", "执行只读 SQL", "agent",
+            "When the current user message explicitly supplies or asks to run a SQL query, use the authorized "
+            "quesail_query tool for one read-only query, then explain its actual result. If the tool or scope "
+            "cannot execute the SQL, explain the limitation without claiming execution.");
+    addMode(Icon::Protection, "agent/review", "Agent", "申请写入审核", "agent",
+            "When the current user explicitly requests a database change, use quesail_propose_sql to submit "
+            "one supported statement for human approval. A proposal does not execute the statement.");
     connect(mode_, qOverload<int>(&QComboBox::currentIndexChanged), this, [this] {
         mode_->setToolTip(mode_->currentText());
         refreshContext();
@@ -1086,11 +1255,6 @@ QWidget *AiAssistant::createQuestionPage() {
         refreshModelPicker();
         refreshContext();
     });
-    connect(openSql_, &QPushButton::clicked, this, [this] {
-        if (!draft_.isEmpty() && !openDraft_(draftContext_, draft_, chatPreferences_.draftTarget)) {
-            setStatus("原连接已更改或不存在。可复制回复中的 SQL，在选定连接后自行打开。");
-        }
-    });
     connect(preview_, &QPushButton::clicked, this, &AiAssistant::showRequestPreview);
     connect(send_, &QPushButton::clicked, this, &AiAssistant::send);
     connect(stop_, &QPushButton::clicked, this, [this] {
@@ -1115,10 +1279,10 @@ void AiAssistant::beginConversation() {
     sessionId_ = QUuid::createUuid().toString(QUuid::Id128);
     selectedTurn_ = -1;
     setDefaultMode();
-    includeHistory_->setChecked(false);
     question_->clear();
-    showQuestion({});
     trace_->clear();
+    includeHistory_->setChecked(true);
+    rebuildTranscript();
     includeSelection_->setChecked(false);
     includeError_->setChecked(false);
     includeResultOverride_.reset();
@@ -1126,7 +1290,6 @@ void AiAssistant::beginConversation() {
     activeTemplates_.clear();
     removeEditorAttachment();
     removeFileAndSkill();
-    draft_.clear();
     setStatus({});
     setBusy(false);
     question_->setFocus();
@@ -1148,22 +1311,6 @@ void AiAssistant::updateConversationHeader() {
     historyButton_->setEnabled(!isBusy() && !turns_.isEmpty());
     clear_->setEnabled(!isBusy() && selectedTurn_ >= 0);
     export_->setEnabled(!isBusy() && selectedTurn_ >= 0);
-    const auto prev = adjacentTurn(-1);
-    const auto next = adjacentTurn(1);
-    previousTurn_->setVisible(prev >= 0 || next >= 0);
-    nextTurn_->setVisible(prev >= 0 || next >= 0);
-    previousTurn_->setEnabled(!isBusy() && prev >= 0);
-    nextTurn_->setEnabled(!isBusy() && next >= 0);
-}
-
-int AiAssistant::adjacentTurn(int direction) const {
-    if (selectedTurn_ >= 0) {
-        for (int i = selectedTurn_ + direction; i >= 0 && i < turns_.size(); i += direction) {
-            if (turns_.at(i).session == sessionId_)
-                return i;
-        }
-    }
-    return -1;
 }
 
 void AiAssistant::openHistory() {
@@ -1309,8 +1456,7 @@ void AiAssistant::selectConversation(const QString &session) {
         if (turns_.at(i).session != session)
             continue;
         historyPopup_->hide();
-        includeHistory_->setChecked(false);
-        displayTurn(i);
+        displayConversation(i);
         return;
     }
 }
@@ -1386,7 +1532,6 @@ void AiAssistant::refreshContext() {
     if (scope != visibleContext_) {
         includeSelection_->setChecked(false);
         includeSchema_->setChecked(false);
-        includeHistory_->setChecked(false);
         includeError_->setChecked(false);
         includeResultOverride_.reset();
         visibleContext_ = scope;
@@ -1402,53 +1547,188 @@ void AiAssistant::refreshContext() {
             (context.selection.size() > 12000 ? QStringLiteral(" · 已截断至 12,000 字符") : QString{}));
     includeSelection_->setEnabled(!isBusy() && !hasEditorAttachment() && (includeSelection_->isChecked() || !context.selection.isEmpty()));
     includeSchema_->setEnabled(!isBusy() && (includeSchema_->isChecked() || (context.metadata && context.metadata->usable())));
-    if (!canAttachHistory(context))
-        includeHistory_->setChecked(false);
-    includeHistory_->setEnabled(!isBusy() && canAttachHistory(context));
+    includeHistory_->setEnabled(!isBusy());
     includeError_->setEnabled(!isBusy() && !fixingError_ && (includeError_->isChecked() || !context.error.isEmpty()));
     includeResult_->setChecked(!context.result.isEmpty() && includeResultOverride_.value_or(chatPreferences_.sendResultPreview));
     includeResult_->setEnabled(!isBusy() && !context.result.isEmpty());
 }
 
-bool AiAssistant::canAttachHistory(const AiQueryContext &context) const {
-    if (turns_.isEmpty())
-        return false;
-    const auto *active = activeAiProfile(models_);
-    const auto index = selectedTurn_;
-    if (!active || index < 0 || index >= turns_.size())
-        return false;
-    const auto &last = turns_.at(index);
-    return last.error.isEmpty() && last.context.profileId == context.profileId && last.context.identity == context.identity &&
-           last.context.database == context.database && last.context.schema == context.schema &&
-           last.modelId == active->id &&
-           (last.modelName.isEmpty() ? !requestModels_.contains(active->id) : last.modelName == activeModelName(*active)) &&
-           last.question.size() + last.answer.size() <= 16000;
-}
-
-void AiAssistant::displayTurn(int index) {
+void AiAssistant::displayConversation(int index) {
     if (isBusy() || index < 0 || index >= turns_.size())
         return;
     const auto &turn = turns_.at(index);
     selectedTurn_ = index;
     sessionId_ = turn.session;
-    draft_ = turn.error.isEmpty() ? aiSqlDraft(turn.answer) : QString{};
-    draftContext_ = turn.context;
-    showQuestion(turn.question);
-    if (turn.error.isEmpty())
-        static_cast<ChatReply *>(answer_)->render(turn.answer);
-    else
-        answer_->setPlainText(turn.error);
     trace_->setPlainText(turn.trace);
-    copy_->setEnabled(turn.error.isEmpty() && !turn.answer.isEmpty());
+    setStatus({});
+    rebuildTranscript();
     updateConversationHeader();
-    answer_->moveCursor(QTextCursor::Start);
-    openSql_->setEnabled(!isBusy() && !draft_.isEmpty());
-    if (!isBusy()) {
-        setStatus(turn.error.isEmpty() && !draft_.isEmpty() ?
-            QStringLiteral("SQL 草稿 · %1").arg(draftContext_.profileName.isEmpty() ?
-                QStringLiteral("未绑定连接") : contextTitle(draftContext_)) : QString{});
-    }
     refreshContext();
+}
+
+QWidget *AiAssistant::appendTranscriptTurn(const Turn &turn, bool waiting) {
+    auto *entry = new QWidget;
+    entry->setObjectName("aiTranscriptTurn");
+    auto *layout = new QVBoxLayout(entry);
+    layout->setContentsMargins(0, 0, 0, 0);
+    layout->setSpacing(7);
+    auto *asked = plainLabel(turn.question);
+    asked->setObjectName("aiAsked");
+    asked->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    asked->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+    auto *questionRow = new QHBoxLayout;
+    questionRow->setContentsMargins(24, 0, 0, 0);
+    questionRow->addWidget(asked, 1);
+    layout->addLayout(questionRow);
+
+    if (waiting) {
+        streamStatus_ = plainLabel(agentMode() ? "Agent 正在处理" : "正在等待回复");
+        streamStatus_->setProperty("aiSecondary", true);
+        layout->addWidget(streamStatus_);
+        auto *reply = new ChatReply(chatFont_);
+        reply->setObjectName("aiPendingResponse");
+        reply->setAccessibleName("正在生成的回复");
+        reply->hide();
+        pendingReply_ = reply;
+        layout->addWidget(reply);
+    } else {
+        auto *reply = new ChatReply(chatFont_);
+        reply->setObjectName("aiResponse");
+        reply->setAccessibleName(turn.error.isEmpty() ? "AI 回复" : "请求未完成");
+        if (!turn.answer.isEmpty())
+            reply->render(turn.answer, turn.context.driver);
+        else
+            reply->setPlainText(turn.error);
+        layout->addWidget(reply);
+        if (!turn.answer.isEmpty() && !turn.error.isEmpty()) {
+            auto *feedback = plainLabel(turn.error);
+            feedback->setProperty("aiSecondary", true);
+            layout->addWidget(feedback);
+        }
+        auto *actionRow = new QHBoxLayout;
+        actionRow->setContentsMargins(0, 0, 0, 0);
+        actionRow->setSpacing(5);
+        const auto sql = turn.error.isEmpty() ? aiSqlDraft(turn.answer) : QString{};
+        if (!sql.isEmpty()) {
+            auto *open = new PushButton(quickActionIcon(Icon::NewQuery, false), "打开 SQL 草稿");
+            open->setObjectName("aiOpenDraft");
+            const auto target = contextTitle(turn.context);
+            open->setToolTip(target.isEmpty() ? QStringLiteral("打开未绑定连接的 SQL 草稿") :
+                               QStringLiteral("原查询范围 · %1").arg(target).toHtmlEscaped());
+            open->setEnabled(!isBusy());
+            actionRow->addWidget(open);
+            connect(open, &QPushButton::clicked, this, [this, sql, context = turn.context] {
+                if (!openDraft_(context, sql, chatPreferences_.draftTarget))
+                    setStatus("原连接已更改或不存在。请选择查询连接后粘贴 SQL 草稿。");
+            });
+        }
+        if (!turn.trace.isEmpty()) {
+            auto *details = iconButton(Icon::Tasks, "查看此轮执行过程");
+            details->setObjectName("aiTurnTrace");
+            actionRow->addWidget(details);
+            connect(details, &QPushButton::clicked, this, [this, trace = turn.trace] {
+                Dialog dialog(this);
+                dialog.setWindowTitle("执行过程");
+                dialog.resize(640, 460);
+                auto *layout = new QVBoxLayout(&dialog);
+                auto *content = new MultiLineInput;
+                content->setReadOnly(true);
+                content->setPlainText(trace);
+                layout->addWidget(content, 1);
+                auto *done = new PushButton("关闭");
+                layout->addWidget(done, 0, Qt::AlignRight);
+                connect(done, &QPushButton::clicked, &dialog, &QDialog::accept);
+                dialog.exec();
+            });
+        }
+        actionRow->addStretch();
+        auto *copy = iconButton(Icon::Copy, !turn.answer.isEmpty() ? "复制 Markdown" : "复制错误");
+        copy->setObjectName("aiCopyReply");
+        connect(copy, &QPushButton::clicked, this, [text = turn.answer.isEmpty() ? turn.error : turn.answer] {
+            QApplication::clipboard()->setText(text);
+        });
+        actionRow->addWidget(copy);
+        layout->addLayout(actionRow);
+    }
+    transcriptLayout_->insertWidget(transcriptLayout_->count() - 1, entry);
+    return entry;
+}
+
+void AiAssistant::rebuildTranscript() {
+    while (transcriptLayout_->count() > 1) {
+        auto *item = transcriptLayout_->takeAt(0);
+        delete item->widget();
+        delete item;
+    }
+    pendingCard_ = nullptr;
+    pendingReply_ = nullptr;
+    streamStatus_ = nullptr;
+    for (const auto &turn : turns_) {
+        if (turn.session == sessionId_)
+            appendTranscriptTurn(turn);
+    }
+    results_->setCurrentWidget(transcriptLayout_->count() > 1 ? static_cast<QWidget *>(transcriptScroll_) : empty_);
+    scrollTranscriptToEnd();
+}
+
+void AiAssistant::scrollTranscriptToEnd() {
+    followTranscript_ = true;
+    const auto session = sessionId_;
+    QTimer::singleShot(0, transcriptScroll_, [this, session] {
+        if (sessionId_ != session || !followTranscript_)
+            return;
+        transcriptLayout_->activate();
+        auto *scroll = transcriptScroll_->verticalScrollBar();
+        scroll->setValue(scroll->maximum());
+    });
+}
+
+void AiAssistant::appendAnswerDelta(const QString &text) {
+    if (!pending_ || text.isEmpty() || pending_->answer.size() + text.size() > 1024 * 1024)
+        return;
+    const bool first = pending_->answer.isEmpty();
+    pending_->answer += text;
+    if (first)
+        renderPartialAnswer();
+    else if (!renderTimer_->isActive())
+        renderTimer_->start(pending_->answer.size() < 24000 ? 55 : 225);
+}
+
+void AiAssistant::resetPartialAnswer() {
+    if (!pending_ || !pendingReply_)
+        return;
+    renderTimer_->stop();
+    pending_->answer.clear();
+    pendingReply_->hide();
+    streamStatus_->setText(agentMode() ? "Agent 正在处理工具结果" : "正在等待回复");
+    streamStatus_->show();
+}
+
+void AiAssistant::renderPartialAnswer() {
+    if (!pending_ || !pendingReply_ || pending_->answer.isEmpty())
+        return;
+    streamStatus_->hide();
+    auto markdown = pending_->answer;
+    // Markdown parsers differ on an open fence. Close it only in the preview.
+    static const QRegularExpression fence(QStringLiteral(R"(^[ \t]{0,3}(`{3,}|~{3,})([^\n]*)$)"),
+                                         QRegularExpression::MultilineOption);
+    QString openFence;
+    auto lines = fence.globalMatch(markdown);
+    while (lines.hasNext()) {
+        const auto match = lines.next();
+        const auto token = match.captured(1);
+        if (openFence.isEmpty())
+            openFence = token;
+        else if (openFence.front() == token.front() && token.size() >= openFence.size() &&
+                 match.captured(2).trimmed().isEmpty())
+            openFence.clear();
+    }
+    if (!openFence.isEmpty())
+        markdown += '\n' + openFence;
+    static_cast<ChatReply *>(pendingReply_)->render(markdown, pending_->context.driver);
+    pendingReply_->show();
+    if (followTranscript_)
+        scrollTranscriptToEnd();
 }
 
 void AiAssistant::reloadModelSettings() {
@@ -1473,19 +1753,19 @@ void AiAssistant::reloadModelSettings() {
 }
 
 void AiAssistant::applyChatFont() {
-    auto family = chatPreferences_.fontFamily;
+    chatFont_ = QApplication::font();
+    if (!chatPreferences_.fontFamily.isEmpty())
+        chatFont_.setFamily(chatPreferences_.fontFamily);
+    if (chatPreferences_.fontSize)
+        chatFont_.setPointSize(chatPreferences_.fontSize);
+    auto family = chatFont_.family();
     family.replace('\\', "\\\\").replace('"', "\\\"");
-    QString rules;
-    if (!family.isEmpty()) rules += QString("font-family: \"%1\";").arg(family);
-    if (chatPreferences_.fontSize) rules += QString("font-size: %1pt;").arg(chatPreferences_.fontSize);
-    const auto setFont = [&rules](auto *area, const QString &selector) {
-        if (!area->property("baseChatStyle").isValid()) area->setProperty("baseChatStyle", area->styleSheet());
-        const auto base = area->property("baseChatStyle").toString();
-        area->setStyleSheet(rules.isEmpty() ? base : base + QString("%1#%2 {%3}").arg(selector, area->objectName(), rules));
-        area->document()->setDefaultFont(area->font());
-    };
-    setFont(question_, "QPlainTextEdit");
-    setFont(answer_, "QTextBrowser");
+    question_->setStyleSheet(question_->property("baseChatStyle").toString() +
+        QString("QPlainTextEdit#aiQuestion { font-family: \"%1\"; font-size: %2pt; }")
+            .arg(family).arg(qMax(8, chatFont_.pointSize())));
+    question_->document()->setDefaultFont(chatFont_);
+    for (auto *browser : transcriptScroll_->findChildren<QTextBrowser *>("aiResponse"))
+        static_cast<ChatReply *>(browser)->setChatFont(chatFont_);
 }
 
 void AiAssistant::showReviews() {
@@ -1576,6 +1856,43 @@ void AiAssistant::showReviews() {
     dialog.exec();
 }
 
+namespace {
+QString conversationModelTarget(const AiProfile &profile) {
+    const auto target = profile.provider == AiProviderKind::Api ?
+        aiCompletionEndpoint(profile.endpoint, profile.api).toString() : profile.executable;
+    const auto identity = QString::number(int(profile.provider)) + QChar::Null +
+        aiApiKey(profile.api) + QChar::Null + target;
+    return QString::fromLatin1(QCryptographicHash::hash(identity.toUtf8(), QCryptographicHash::Sha256).toHex());
+}
+}
+
+QJsonArray AiAssistant::conversationHistory(const AiQueryContext &context, const AiProfile &profile,
+                                            int byteBudget) const {
+    QJsonArray history;
+    if (byteBudget <= 0)
+        return history;
+    const auto target = conversationModelTarget(profile);
+    const auto model = activeModelName(profile);
+    for (auto it = turns_.crbegin(); it != turns_.crend() && history.size() < 16; ++it) {
+        const auto &prior = *it;
+        if (prior.session != sessionId_ || !prior.error.isEmpty() || prior.answer.isEmpty() ||
+            prior.context.profileId != context.profileId || prior.context.identity != context.identity ||
+            prior.context.database != context.database || prior.context.schema != context.schema ||
+            prior.modelId != profile.id || prior.modelName != model || prior.modelTarget != target)
+            continue;
+        const QJsonObject user{{"role", "user"}, {"content", prior.question}};
+        const QJsonObject assistant{{"role", "assistant"}, {"content", prior.answer}};
+        const auto cost = QJsonDocument(user).toJson(QJsonDocument::Compact).size() +
+            QJsonDocument(assistant).toJson(QJsonDocument::Compact).size() + 2;
+        if (cost > byteBudget)
+            break;
+        byteBudget -= cost;
+        history.prepend(assistant);
+        history.prepend(user);
+    }
+    return history;
+}
+
 QJsonArray AiAssistant::messages(const AiQueryContext &context) const {
     QJsonObject input{{"question", question_->toPlainText().trimmed()}};
     if (context.driver != DatabaseKind::Unknown)
@@ -1631,10 +1948,19 @@ QJsonArray AiAssistant::messages(const AiQueryContext &context) const {
         system.insert("content", content);
         messages.replace(0, system);
     }
-    if (includeHistory_->isChecked() && canAttachHistory(context)) {
-        const auto &prior = turns_.at(selectedTurn_);
-        messages.insert(1, QJsonObject{{"role", "user"}, {"content", prior.question}});
-        messages.insert(2, QJsonObject{{"role", "assistant"}, {"content", prior.answer}});
+    if (includeHistory_->isChecked()) {
+        if (const auto *profile = activeAiProfile(models_)) {
+            int budget = 24000;
+            if (profile->contextTokens > 0 && profile->provider == AiProviderKind::Api) {
+                const auto requestSize = QJsonDocument(messages).toJson(QJsonDocument::Compact).size();
+                const auto available = (profile->contextTokens - profile->outputTokens) * 3 -
+                    int(requestSize) - (agent ? 10000 : 1000);
+                budget = qMin(budget, available);
+            }
+            const auto history = conversationHistory(context, *profile, budget);
+            for (int i = 0; i < history.size(); ++i)
+                messages.insert(i + 1, history.at(i));
+        }
     }
     return messages;
 }
@@ -1703,6 +2029,11 @@ void AiAssistant::send() {
         return;
     }
     const bool withTools = agentMode();
+    const bool requestWriteReview = mode_->currentData().toString() == "agent/review";
+    if (requestWriteReview && profile.provider != AiProviderKind::Api) {
+        setStatus("请切换到 API 模型提交桌面写入审核。");
+        return;
+    }
     if (withTools && context.profileId.isEmpty()) {
         setStatus("只读 Agent 需要当前查询标签页绑定数据库连接。");
         return;
@@ -1714,9 +2045,29 @@ void AiAssistant::send() {
             const auto active = std::find_if(profiles.cbegin(), profiles.cend(), [&context](const auto &p) {
                 return p.id == context.profileId;
             });
-            if (active == profiles.cend() || agentPermission(loadAgentPolicy(workspace), *active) == AgentPermission::Disabled) {
+            const auto policy = loadAgentPolicy(workspace);
+            const auto permission = active == profiles.cend() ? AgentPermission::Disabled : agentPermission(policy, *active);
+            if (permission == AgentPermission::Disabled) {
                 setStatus("请在首选项 → MCP → 连接授权中允许读取这个连接。");
                 return;
+            }
+            if (requestWriteReview &&
+                (!agentWriteReviewAllowed(policy, *active) || loadAgentPreferences(workspace).disabledTools.contains("quesail_propose_sql"))) {
+                setStatus("请在首选项 → MCP 中为此连接启用「允许提交写入审核」及对应工具。");
+                return;
+            }
+            if (mode_->currentData().toString() == "agent/execute") {
+                if (permission != AgentPermission::ReadOnly) {
+                    setStatus("请在首选项 → MCP → 连接授权中为此连接启用只读查询。");
+                    return;
+                }
+                if (active->driver != DatabaseKind::SQLite && !agentRemoteSqlAllowed(policy, *active)) {
+                    const bool supportedServer = active->driver == DatabaseKind::PostgreSQL ||
+                        active->driver == DatabaseKind::MySQL || active->driver == DatabaseKind::MariaDB;
+                    setStatus(supportedServer ? "请在首选项 → MCP → 连接授权中启用受限 SELECT。" :
+                                                "此数据源暂不支持直接执行 SQL。可尝试 Agent 的查询数据操作。");
+                    return;
+                }
             }
         } catch (const std::exception &) {
             setStatus("无法读取当前连接的 AI 授权。");
@@ -1749,6 +2100,7 @@ void AiAssistant::send() {
     pending_->context = context;
     pending_->modelId = profile.id;
     pending_->modelName = profile.model;
+    pending_->modelTarget = conversationModelTarget(profile);
     pending_->session = sessionId_;
     pending_->title = prior ? conversationTitle(sessionId_) : question.simplified().left(80);
     pending_->pinned = prior && prior->pinned;
@@ -1760,27 +2112,32 @@ void AiAssistant::send() {
     pending_->context.failedSql.clear();
     pending_->context.result = {};
     question_->clear();
-    showQuestion(question);
     trace_->clear();
-    setStatus(withTools ? "只读 Agent 正在处理…" : "正在等待模型回复…");
+    pendingCard_ = appendTranscriptTurn(*pending_, true);
+    results_->setCurrentWidget(transcriptScroll_);
+    scrollTranscriptToEnd();
+    setStatus({});
     setBusy(true);
 
     const AgentScope scope = withTools ? AgentScope{context.profileId, context.database, context.schema} : AgentScope{};
     if (profile.provider != AiProviderKind::Api) {
         QString prompt;
-        for (const auto &entry : request)
-            prompt += entry.toObject().value("content").toString() + "\n\n";
+        for (const auto &entry : request) {
+            const auto message = entry.toObject();
+            prompt += message.value("role").toString() + ":\n" + message.value("content").toString() + "\n\n";
+        }
         local_->run(aiCliKind(profile.provider), profile.executable, profile.model, prompt, directory_, scope);
         return;
     }
 
     auto model = aiModelRequest(profile, secrets);
+    model.stream = true;
     if (chatPreferences_.maxRetries)
         model.maxRetries = *chatPreferences_.maxRetries;
     if (withTools) {
         const auto additional = chatPreferences_.useCustomSkillDirectory ? chatPreferences_.skillDirectory : QString{};
         const auto catalog = chatPreferences_.autoSkills ? discoverAiSkills(defaultAiSkillRoots(additional)) : QVector<AiSkill>{};
-        agent_->start(workspace, scope, model, request, profile.rounds, catalog, std::move(runtime));
+        agent_->start(workspace, scope, model, request, profile.rounds, catalog, std::move(runtime), requestWriteReview);
     } else {
         client_->send(model, request);
     }
@@ -1793,7 +2150,8 @@ void AiAssistant::setBusy(bool busy) {
     stop_->setEnabled(busy);
     attach_->setEnabled(!busy);
     preview_->setEnabled(!busy);
-    openSql_->setEnabled(!busy && !draft_.isEmpty());
+    for (auto *button : transcriptScroll_->findChildren<QPushButton *>("aiOpenDraft"))
+        button->setEnabled(!busy);
     question_->setReadOnly(busy);
     mode_->setEnabled(!busy);
     modelPicker_->setEnabled(!busy);
@@ -1813,16 +2171,6 @@ void AiAssistant::refreshSendButton() {
     sendShortcut_->setEnabled(available);
 }
 
-void AiAssistant::showQuestion(const QString &question) {
-    const auto excerpt = question.simplified();
-    asked_->setText(excerpt.size() > 220 ? excerpt.left(220) + QStringLiteral("…") : excerpt);
-    asked_->setToolTip(question != asked_->text() ? question.toHtmlEscaped() : QString{});
-    answer_->clear();
-    copy_->setEnabled(false);
-    export_->setEnabled(false);
-    results_->setCurrentWidget(question.isEmpty() ? empty_ : replyPage_);
-}
-
 void AiAssistant::updateAttachmentSummary() {
     QStringList attached;
     for (const auto &file : {fileName_, skillName_}) {
@@ -1830,7 +2178,7 @@ void AiAssistant::updateAttachmentSummary() {
             attached.append(file);
     }
     const QVector<QPair<QCheckBox *, QString>> options{{includeSelection_, "SQL 选区"}, {includeSchema_, "表结构"},
-        {includeHistory_, "上一轮问答"}, {includeError_, "查询错误"}, {includeResult_, "结果预览"}};
+        {includeError_, "查询错误"}, {includeResult_, "结果预览"}};
     for (const auto &option : options) {
         if (option.first->isChecked())
             attached.append(option.second);

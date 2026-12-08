@@ -192,7 +192,7 @@ void AiCompletion::start(const AiModelRequest &model, const QUrl &url, const QBy
     manager_->setProxy(proxy);
     QNetworkRequest request(url);
     request.setHeader(QNetworkRequest::ContentTypeHeader, "application/json");
-    request.setRawHeader("Accept", "application/json");
+    request.setRawHeader("Accept", !discovery && model.stream ? "text/event-stream, application/json" : "application/json");
     request.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::ManualRedirectPolicy);
     static const QRegularExpression headerName("^[A-Za-z0-9-]{1,80}$");
     static const QStringList reserved{"authorization", "x-api-key", "host", "connection",
@@ -214,47 +214,73 @@ void AiCompletion::start(const AiModelRequest &model, const QUrl &url, const QBy
     } else if (!model.key.isEmpty()) {
         request.setRawHeader("Authorization", "Bearer " + model.key);
     }
-    attempt(request, body, model.api, discovery, discovery ? 0 : qBound(0, model.maxRetries, aiMaxRequestRetries));
+    attempt(request, body, model.api, discovery, discovery ? 0 : qBound(0, model.maxRetries, aiMaxRequestRetries),
+            1, !discovery && model.stream);
 }
 
 void AiCompletion::attempt(const QNetworkRequest &request, const QByteArray &body, AiApi api, bool discovery,
-                           int retriesLeft, int retryNumber) {
+                           int retriesLeft, int retryNumber, bool streaming) {
     auto *reply = discovery ? manager_->get(request) : manager_->post(request, body);
     pending_ = reply;
     reply->setReadBufferSize(64 * 1024);
     auto response = std::make_shared<QByteArray>();
+    auto bytesRead = std::make_shared<int>(0);
+    auto stream = std::make_shared<AiStreamReply>(api);
     auto errorText = std::make_shared<QString>();
     auto timedOut = std::make_shared<bool>(false);
-    const auto collect = [reply, response, errorText] {
-        if (!errorText->isEmpty())
-            return;
-        const auto chunk = reply->read(responseLimit + 1 - response->size());
-        response->append(chunk);
-        if (response->size() > responseLimit) {
-            *errorText = QStringLiteral("模型回复超过大小限制。请缩小问题范围再试。");
-            reply->abort();
-        }
+    const auto isEventStream = [reply, discovery] {
+        return !discovery && reply->rawHeader("Content-Type").toLower().startsWith("text/event-stream") &&
+            reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt() == 200;
     };
-    connect(reply, &QNetworkReply::readyRead, this, collect);
-    QTimer::singleShot(60000, reply, [reply, errorText, timedOut] {
-        if (!reply->isFinished()) {
+    const auto timeout = [reply, errorText, timedOut] {
+        if (!reply->isFinished() && errorText->isEmpty()) {
             *timedOut = true;
             *errorText = QStringLiteral("等待模型超时。请测试模型连接或缩小问题范围。");
             reply->abort();
         }
-    });
-    connect(reply, &QNetworkReply::finished, this, [this, reply, response, errorText, timedOut, collect,
-                                                   discovery, api, request, body, retriesLeft, retryNumber] {
+    };
+    auto *idle = new QTimer(reply);
+    idle->setSingleShot(true);
+    idle->setInterval(60000);
+    connect(idle, &QTimer::timeout, reply, timeout);
+    idle->start();
+    if (streaming)
+        QTimer::singleShot(600000, reply, timeout);
+    const auto collect = [this, reply, response, bytesRead, stream, errorText, idle, isEventStream] {
+        if (!errorText->isEmpty())
+            return;
+        const auto chunk = reply->read(responseLimit + 1 - *bytesRead);
+        *bytesRead += chunk.size();
+        if (*bytesRead > responseLimit) {
+            *errorText = QStringLiteral("模型回复超过大小限制。请缩小问题范围再试。");
+            reply->abort();
+            return;
+        }
+        if (isEventStream()) {
+            if (!chunk.isEmpty() && !reply->isFinished())
+                idle->start();
+            const auto delta = stream->append(chunk);
+            if (!delta.isEmpty())
+                emit answerDelta(delta);
+        } else {
+            response->append(chunk);
+        }
+    };
+    connect(reply, &QNetworkReply::readyRead, this, collect);
+    connect(reply, &QNetworkReply::finished, this, [this, reply, response, bytesRead, stream, errorText, timedOut,
+            collect, isEventStream, discovery, api, request, body, retriesLeft, retryNumber, streaming] {
         reply->deleteLater();
         if (pending_.data() != reply)
             return;
-        pending_.clear();
         collect();
+        if (pending_.data() != reply)
+            return;
+        pending_.clear();
         const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
         const auto networkError = reply->error();
         const bool transientNetwork = status == 0 && (networkError == QNetworkReply::TimeoutError ||
             networkError == QNetworkReply::TemporaryNetworkFailureError || networkError == QNetworkReply::RemoteHostClosedError);
-        if (retriesLeft > 0 && (*timedOut || (errorText->isEmpty() &&
+        if ((!isEventStream() || !*bytesRead) && retriesLeft > 0 && (*timedOut || (errorText->isEmpty() &&
             (transientNetwork || status == 408 || status == 429 || status == 500 || status == 502 || status == 503 || status == 504)))) {
             qint64 delay = qMin(20000, 500 * (1 << (retryNumber - 1)));
             const auto after = reply->rawHeader("Retry-After").trimmed();
@@ -268,8 +294,8 @@ void AiCompletion::attempt(const QNetworkRequest &request, const QByteArray &bod
                     delay = qMax(delay, QDateTime::currentDateTimeUtc().msecsTo(date));
             }
             if (delay <= 20000) {
-                retryAction_ = [this, request, body, api, discovery, retriesLeft, retryNumber] {
-                    attempt(request, body, api, discovery, retriesLeft - 1, retryNumber + 1);
+                retryAction_ = [this, request, body, api, discovery, retriesLeft, retryNumber, streaming] {
+                    attempt(request, body, api, discovery, retriesLeft - 1, retryNumber + 1, streaming);
                 };
                 retryTimer_->start(int(delay));
                 emit retryScheduled(retryNumber, int(delay));
@@ -283,6 +309,23 @@ void AiCompletion::attempt(const QNetworkRequest &request, const QByteArray &bod
         if (status >= 300 && status < 400) {
             emit failed(QStringLiteral("模型地址要求跳转。请直接填写最终接口地址。"));
             return;
+        }
+        if (streaming && (status == 400 || status == 422 || status == 501)) {
+            const auto value = QJsonDocument::fromJson(*response).object();
+            const auto serviceError = value.value("error");
+            const auto reason = serviceError.isString() ? serviceError.toString().toLower() :
+                serviceError.toObject().value("message").toString().toLower();
+            if (reason.contains("stream") &&
+                (reason.contains("support") || reason.contains("unavailable") || reason.contains("not allowed") ||
+                 reason.contains("unrecognized") || reason.contains("unknown") || reason.contains("unexpected"))) {
+                auto fallback = QJsonDocument::fromJson(body).object();
+                fallback.remove("stream");
+                auto fallbackRequest = request;
+                fallbackRequest.setRawHeader("Accept", "application/json");
+                attempt(fallbackRequest, QJsonDocument(fallback).toJson(QJsonDocument::Compact),
+                        api, false, retriesLeft, retryNumber, false);
+                return;
+            }
         }
         if (status >= 400) {
             emit failed(httpError(status));
@@ -329,7 +372,16 @@ void AiCompletion::attempt(const QNetworkRequest &request, const QByteArray &bod
             emit modelsReady(models, reasoningLevels);
             return;
         }
-        const auto message = aiProviderReply(api, value);
+        if (isEventStream()) {
+            const auto trailing = stream->finish();
+            if (!trailing.isEmpty())
+                emit answerDelta(trailing);
+            if (!stream->error().isEmpty()) {
+                emit failed(stream->error());
+                return;
+            }
+        }
+        const auto message = isEventStream() ? stream->message() : aiProviderReply(api, value);
         if (message.isEmpty()) {
             emit failed(QStringLiteral("模型未返回文本或工具调用。请核对模型与 API 类型。"));
             return;

@@ -7,6 +7,7 @@
 #include "quesail/sql/compiler/formatter.hpp"
 #include "editor_diagnostics.hpp"
 #include "editor_completion.hpp"
+#include <functional>
 #include <optional>
 // Appearance follows the nearest settings scope, including windows and dialogs.
 QFont sqlTextFont(const QString &family = {}, int size = 12);
@@ -24,6 +25,8 @@ void appendSqlToLog(QTextEdit &, const QString &, quesail::DatabaseKind,
 void appendColoredLogText(QTextEdit &, const QString &, const QColor &,
                           const std::shared_ptr<const QString> &copyText = {});
 QString logCopyTextAt(const QTextBlock &);
+bool applySqlBlockColors(const QString &text, quesail::DatabaseKind kind, bool inComment,
+                         const std::function<void(int, int, const QColor &)> &apply);
 
 class QContextMenuEvent;
 class QDialog;

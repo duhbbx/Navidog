@@ -1,3 +1,4 @@
+#include "../src/core/ai_protocol.hpp"
 #include "quesail/agent_access.hpp"
 #include "quesail/agent_management.hpp"
 #include "quesail/agent_review.hpp"
@@ -575,6 +576,86 @@ private slots:
         QVERIFY(codex.contains("[mcp_servers.quesail]"));
         QVERIFY(codex.contains("command = \"/my path/quesail-cli\""));
         QVERIFY(codex.contains("\"--data-dir\",\"/data dir\",\"mcp\""));
+    }
+
+    void streamingProtocolReassemblesProviderEvents() {
+        const auto feed = [](AiStreamReply &parser, const QByteArray &events) {
+            QString text;
+            for (qsizetype offset = 0; offset < events.size(); offset += 7)
+                text += parser.append(events.mid(offset, 7));
+            return text + parser.finish();
+        };
+
+        AiStreamReply chat(AiApi::ChatCompletions);
+        QCOMPARE(feed(chat, "data: {\"choices\":[{\"delta\":{\"content\":\"查询结果\"}}]}\r\n\r\n"
+            "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call\","
+            "\"function\":{\"name\":\"quesail_query\",\"arguments\":\"{\\\"sql\\\":\"}}]}}]}\n\n"
+            "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{"
+            "\"arguments\":\"\\\"SELECT 1\\\"}\"}}]},\"finish_reason\":\"tool_calls\"}]}\n\n"
+            "data: [DONE]\n\n"), QString("查询结果"));
+        QVERIFY(chat.error().isEmpty());
+        const auto call = chat.message().value("tool_calls").toArray().first().toObject();
+        QCOMPARE(call.value("function").toObject().value("arguments").toString(), QString("{\"sql\":\"SELECT 1\"}"));
+
+        AiStreamReply responses(AiApi::OpenAiResponses);
+        QCOMPARE(feed(responses, "event: response.output_text.delta\ndata: {\"delta\":\"First \"}\n\n"
+            "data: {\"type\":\"response.output_text.delta\",\"delta\":\"second\"}\n\n"
+            "data: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\",\"output\":["
+            "{\"type\":\"message\",\"content\":[{\"type\":\"output_text\",\"text\":\"First second\"}]}]}}\n\n"),
+            QString("First second"));
+        QCOMPARE(responses.message().value("content").toString(), QString("First second"));
+
+        AiStreamReply anthropic(AiApi::AnthropicMessages);
+        QCOMPARE(feed(anthropic, "data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n"
+            "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"Done.\"}}\n\n"
+            "data: {\"type\":\"content_block_stop\",\"index\":0}\n\n"
+            "data: {\"type\":\"message_stop\"}\n\n"), QString("Done."));
+        QCOMPARE(anthropic.message().value("content").toString(), QString("Done."));
+
+        AiStreamReply interrupted(AiApi::ChatCompletions);
+        QCOMPARE(feed(interrupted, "data: {\"choices\":[{\"delta\":{\"content\":\"Partial\"}}]}\n\n"), QString("Partial"));
+        QVERIFY(!interrupted.error().isEmpty());
+        QVERIFY(interrupted.message().isEmpty());
+    }
+
+    void scopedAgentSubmitsAnAuthorizedChangeForReview() {
+        Fixture f;
+        f.create();
+        f.grant(AgentPermission::ReadOnly);
+        auto policy = loadAgentPolicy(f.workspace);
+        setAgentWriteReview(policy, f.profile, true);
+        saveAgentPolicy(f.workspace, policy);
+        QTcpServer model;
+        QVERIFY(model.listen(QHostAddress::LocalHost));
+        int requests = 0;
+        bool exposedReview = false;
+        const QString sql = "UPDATE agent_values SET note = 'review only' WHERE id = 1";
+        installModelFixture(model, [&](const QByteArray &, const QJsonObject &body) -> QJsonObject {
+            if (++requests == 1) {
+                exposedReview = QJsonDocument(body.value("tools").toArray()).toJson().contains("quesail_propose_sql");
+                const auto args = QString::fromUtf8(QJsonDocument(QJsonObject{{"sql", sql}}).toJson(QJsonDocument::Compact));
+                const QJsonObject function{{"name", "quesail_propose_sql"}, {"arguments", args}};
+                const QJsonObject call{{"id", "review-fixture"}, {"type", "function"}, {"function", function}};
+                return {{"choices", QJsonArray{QJsonObject{{"message", QJsonObject{{"tool_calls", QJsonArray{call}}}}}}}};
+            }
+            return {{"choices", QJsonArray{QJsonObject{{"message", QJsonObject{{"content", "Review queued."}}}}}}};
+        });
+        AiAgent agent;
+        QSignalSpy completed(&agent, &AiAgent::completed);
+        QSignalSpy tool(&agent, &AiAgent::toolFinished);
+        const auto endpoint = aiCompletionEndpoint(QString("http://127.0.0.1:%1/v1").arg(model.serverPort()));
+        agent.start(f.workspace, {f.profile.id, f.profile.database, "main"}, {AiApi::ChatCompletions, endpoint, "fixture"},
+                    aiAssistantMessages({{"question", "Submit this update for review."}}, true), 8, {}, {}, true);
+        QTRY_COMPARE(completed.size(), 1);
+        QVERIFY(exposedReview && tool.size() == 1);
+        const auto reviews = agentReviews(f.workspace);
+        QCOMPARE(reviews.size(), 1);
+        QCOMPARE(reviews.first().toObject().value("state").toString(), QString("pending"));
+        QCOMPARE(reviews.first().toObject().value("sql").toString(), sql);
+        const auto result = runAgentTool(f.workspace, "quesail_query",
+            {{"connection", f.profile.id}, {"sql", "SELECT note FROM agent_values WHERE id = 1"}});
+        QVERIFY(result);
+        QVERIFY(result.data.value("rows").toArray().first().toArray().first().isNull());
     }
 
     void scopedAgentExecutesToolsAcrossApis() {

@@ -244,26 +244,71 @@ private slots:
         const QString markdown = "## 查询草稿\n\n按 **客户** 统计，样例见下表。\n\n"
                                  "- 用于检查 SQL 草稿\n\n"
                                  "| 字段 | 示例 |\n| --- | --- |\n| 编号 | 42 |\n\n"
-                                 "```sql\nSELECT 42;\n```\n";
-        const auto answer = QJsonDocument(QJsonObject{{"choices", QJsonArray{QJsonObject{
-            {"message", QJsonObject{{"content", markdown}}}}}}}).toJson(QJsonDocument::Compact);
-        request->write("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: " +
-                       QByteArray::number(answer.size()) + "\r\nConnection: close\r\n\r\n" + answer);
+                                 "```sql\nSELECT 42;\n```\n\n"
+                                 "```json\n{\"total\": 42, \"ready\": true}\n```\n";
+        const auto replyJson = [&request](const QString &text) {
+            const auto answer = QJsonDocument(QJsonObject{{"choices", QJsonArray{QJsonObject{
+                {"message", QJsonObject{{"content", text}}}}}}}).toJson(QJsonDocument::Compact);
+            request->write("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: " +
+                           QByteArray::number(answer.size()) + "\r\nConnection: close\r\n\r\n" + answer);
+            request->disconnectFromHost();
+        };
+        const auto delta = [](const QString &text) {
+            return QByteArray("data: ") + QJsonDocument(QJsonObject{{"choices", QJsonArray{QJsonObject{
+                {"delta", QJsonObject{{"content", text}}}}}}}).toJson(QJsonDocument::Compact) + "\r\n\r\n";
+        };
+        QVERIFY(received.contains("\"stream\":true"));
+        request->write("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n");
+        request->write(delta(markdown.left(27)));
+        QTRY_VERIFY(assistant->findChild<QTextBrowser *>("aiPendingResponse") &&
+            assistant->findChild<QTextBrowser *>("aiPendingResponse")->isVisible());
+        QVERIFY(assistant->findChild<QTextBrowser *>("aiPendingResponse")->toPlainText().contains("查询草稿"));
+        QVERIFY(request->state() == QAbstractSocket::ConnectedState);
+        request->write(delta(markdown.mid(27)) + "data: [DONE]\r\n\r\n");
         request->disconnectFromHost();
+        QTRY_VERIFY(assistant->findChild<QPushButton *>("aiOpenDraft") &&
+                    assistant->findChild<QPushButton *>("aiOpenDraft")->isEnabled());
         auto *open = assistant->findChild<QPushButton *>("aiOpenDraft");
-        QTRY_VERIFY(open->isEnabled());
         auto *displayed = assistant->findChild<QTextBrowser *>("aiResponse");
         QVERIFY(displayed && displayed->isVisible());
         QVERIFY(displayed->document()->begin().blockFormat().headingLevel() == 2);
         QVERIFY(displayed->document()->find("客户").charFormat().fontWeight() >= QFont::Bold);
         QVERIFY(displayed->document()->toHtml().contains("<table"));
         QVERIFY(!displayed->toPlainText().contains("```"));
+        QCOMPARE(displayed->document()->find("SELECT").charFormat().foreground().color(), QColor("#315bb0"));
+        QCOMPARE(displayed->document()->find("true").charFormat().foreground().color(), QColor("#315bb0"));
         QVERIFY(!displayed->openExternalLinks());
         QImage image(8, 8, QImage::Format_RGB32);
         image.fill(Qt::white);
         const auto imagePath = directory.filePath("fixture.png");
         QVERIFY(image.save(imagePath));
         QVERIFY(!displayed->document()->resource(QTextDocument::ImageResource, QUrl::fromLocalFile(imagePath)).isValid());
+        const auto sendFollowingQuestion = [&](const QString &text) {
+            received.clear();
+            question->setPlainText(text);
+            assistant->findChild<QPushButton *>("aiSend")->click();
+        };
+        const auto requestMessages = [&received] {
+            const auto start = received.indexOf("\r\n\r\n");
+            return start < 0 ? QJsonArray{} : QJsonDocument::fromJson(received.mid(start + 4)).object().value("messages").toArray();
+        };
+        sendFollowingQuestion("上一条 SQL 返回什么？");
+        QTRY_COMPARE(requestMessages().size(), 4);
+        QCOMPARE(requestMessages().at(1).toObject().value("content").toString(), QString("写一条测试 SQL"));
+        QCOMPARE(requestMessages().at(2).toObject().value("content").toString(), markdown);
+        replyJson("它会返回一个值。");
+        QTRY_COMPARE(assistant->findChildren<QTextBrowser *>("aiResponse").size(), 2);
+        QCOMPARE(assistant->findChildren<QLabel *>("aiAsked").size(), 2);
+
+        sendFollowingQuestion("把前两轮总结成一句话。");
+        QTRY_COMPARE(requestMessages().size(), 6);
+        QCOMPARE(requestMessages().at(4).toObject().value("content").toString(), QString("它会返回一个值。"));
+        replyJson("前两轮确认了这条查询返回固定值。");
+        QTRY_COMPARE(assistant->findChildren<QTextBrowser *>("aiResponse").size(), 3);
+        QTRY_VERIFY(open->isEnabled());
+        const auto *transcript = assistant->findChild<QScrollArea *>("aiTranscript");
+        QVERIFY(transcript);
+        QTRY_COMPARE(transcript->verticalScrollBar()->value(), transcript->verticalScrollBar()->maximum());
         if (const auto path = qEnvironmentVariable("QUESAIL_AI_ASSISTANT_CAPTURE"); !path.isEmpty()) {
             QCoreApplication::processEvents();
             QVERIFY(assistant->grab().save(QDir(path).filePath("ai-conversation.png")));
@@ -299,10 +344,11 @@ private slots:
         QTRY_VERIFY(received.contains("SELECT missing FROM specimen;"));
         QVERIFY(received.contains("fixture column missing"));
         QVERIFY(!received.contains("SELECT 99;"));
+        QCOMPARE(requestMessages().size(), 2);
         assistant->findChild<QPushButton *>("aiStop")->click();
         auto *history = assistant->findChild<QPushButton *>("aiHistory");
         QVERIFY(history && history->isEnabled());
-        QVERIFY(assistant->findChild<QTextBrowser *>("aiResponse")->toPlainText().contains("已停止"));
+        QVERIFY(assistant->findChildren<QTextBrowser *>("aiResponse").last()->toPlainText().contains("已停止"));
         history->click();
         auto *historySearch = assistant->findChild<QLineEdit *>("aiHistorySearch");
         auto *historyList = assistant->findChild<QListWidget *>("aiHistoryList");
@@ -330,10 +376,9 @@ private slots:
         history->click();
         historySearch->setText("草稿验证");
         QTest::keyClick(historySearch, Qt::Key_Return);
-        auto *prior = assistant->findChild<QPushButton *>("aiPreviousTurn");
-        QVERIFY(prior && prior->isEnabled());
-        prior->click();
-        QVERIFY(open->isEnabled());
+        QCOMPARE(assistant->findChildren<QTextBrowser *>("aiResponse").size(), 4);
+        open = assistant->findChild<QPushButton *>("aiOpenDraft");
+        QVERIFY(open && open->isEnabled());
         auto prefs = quesail::loadAiAssistantPreferences(quesail::localStorePath(directory.path()));
         prefs.draftTarget = quesail::AiDraftTarget::MatchingEditor;
         quesail::saveAiAssistantPreferences(quesail::localStorePath(directory.path()), prefs);
