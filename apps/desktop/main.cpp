@@ -17,12 +17,17 @@
 #include <QIcon>
 #include <QLockFile>
 #include "message_dialog.hpp"
+#include "popup_surface.hpp"
 #include <QTranslator>
 #include <QLibraryInfo>
 
 int main(int argc, char** argv) {
     StartupTiming startup;
     QApplication app(argc, argv);
+    quesail::ui::MenuPopupStyle menuPopupStyle;
+    app.installEventFilter(&menuPopupStyle);
+    app.setStyleSheet(QStringLiteral("QMenu { %1 padding:5px; }")
+                          .arg(quesail::ui::popupSurfaceStyle()));
     startup.mark("qt_application");
     app.setApplicationName("Quesail");
     app.setOrganizationName("Quesail");

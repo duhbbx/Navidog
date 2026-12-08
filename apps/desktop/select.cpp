@@ -104,9 +104,7 @@ void Select::enableTextFilter() {
     auto* choices = suggestions->popup();
     choices->setObjectName("selectFilterPopup");
     styleSelectRows(this, choices);
-    choices->setStyleSheet(
-        "QAbstractItemView#selectFilterPopup { background:#ffffff; border:1px solid #d1dce7; "
-        "border-radius:8px; padding:3px; outline:0; }");
+    stylePopupList(*choices);
     choices->installEventFilter(this);
 }
 
@@ -118,7 +116,7 @@ void Select::showPopup() {
         choices->setObjectName("selectPopupList");
         styleSelectRows(this, choices);
         popup->setObjectName("selectPopup");
-        popup->setAttribute(Qt::WA_TranslucentBackground);
+        preparePopupWindow(*popup);
         popup->installEventFilter(this);
         popup->setStyleSheet(
             "QFrame#selectPopup { border:1px solid transparent; padding:3px; }"
@@ -151,13 +149,7 @@ bool Select::eventFilter(QObject* watched, QEvent* event) {
     if (event->type() == QEvent::Show && watched->objectName() == "selectFilterPopup")
         static_cast<QWidget*>(watched)->setFont(font());
     if (event->type() == QEvent::Paint && watched->objectName() == "selectPopup") {
-        // Qt's native popup paints its own frame differently on macOS and Windows.
-        auto* popup = static_cast<QWidget*>(watched);
-        QPainter painter(popup);
-        painter.setRenderHint(QPainter::Antialiasing);
-        painter.setPen(QColor("#d1dce7"));
-        painter.setBrush(Qt::white);
-        painter.drawRoundedRect(QRectF(popup->rect()).adjusted(0.5, 0.5, -0.5, -0.5), 8, 8);
+        paintPopupSurface(*static_cast<QWidget*>(watched));
         return true;
     }
     return QComboBox::eventFilter(watched, event);

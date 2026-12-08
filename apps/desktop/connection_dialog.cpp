@@ -743,6 +743,7 @@ void ConnectionDialog::buildSettings() {
         completer->setCaseSensitivity(Qt::CaseInsensitive);
         completer->setCompletionMode(QCompleter::UnfilteredPopupCompletion);
         edit->setCompleter(completer);
+        quesail::ui::stylePopupList(*completer->popup());
     }
     for (auto* endpoint : {host_, user_, password_})
         connect(endpoint, &QLineEdit::textChanged, this, clearDatabaseNames);

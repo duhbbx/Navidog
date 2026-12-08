@@ -239,15 +239,14 @@ QString dataSourceInstruction(DatabaseKind driver) {
 class ChatOperationSelect final : public Select {
 public:
     ChatOperationSelect() {
-        popup_ = new QFrame(this, Qt::Popup);
+        popup_ = new PopupSurface(this);
         popup_->setObjectName("aiOperationPopup");
         popup_->setStyleSheet(
-            "QFrame#aiOperationPopup { background:#ffffff; border:1px solid #c8d9e8; border-radius:9px; }"
             "QPushButton { padding:5px 10px; min-height:17px; border:1px solid transparent; border-radius:5px; }"
             "QPushButton:hover { background:#f1f6fa; }"
             "QPushButton:checked { background:#e3effa; color:#174d79; border-color:#c0d9ee; font-weight:600; }"
             "QPushButton:focus { border-color:#4c8dbd; }"
-            "QListWidget { border:0; background:transparent; outline:0; }"
+            "QListWidget { border:0; background:white; outline:0; }"
             "QListWidget::item { padding:5px 8px; border-radius:5px; }"
             "QListWidget::item:hover { background:#f0f5f9; }"
             "QListWidget::item:selected { background:#e4f0fa; color:#19496f; }");
@@ -266,6 +265,7 @@ public:
         }
         layout->addLayout(tabs);
         rows_ = new QListWidget;
+        rows_->setFrameShape(QFrame::NoFrame);
         rows_->setObjectName("aiOperationOptions");
         rows_->setAccessibleName("对话操作");
         rows_->setIconSize({16, 16});
@@ -1128,6 +1128,7 @@ public:
         popup->setAccessibleName("可引用的表和视图");
         popup->setUniformItemSizes(true);
         completion.setPopup(popup);
+        stylePopupList(*popup);
         connect(this, &QPlainTextEdit::cursorPositionChanged, this, [this] { refreshMentions(true); });
         connect(this, &QPlainTextEdit::textChanged, this, [this] { refreshMentions(true); });
         connect(&completion, qOverload<const QString &>(&QCompleter::activated), this, &ChatQuestion::applyMention);
@@ -2821,11 +2822,10 @@ void AiAssistant::openHistory() {
     if (isBusy())
         return;
     if (!historyPopup_) {
-        historyPopup_ = new QFrame(this, Qt::Popup | Qt::FramelessWindowHint);
+        historyPopup_ = new PopupSurface(this);
         historyPopup_->setObjectName("aiHistoryPopup");
         historyPopup_->setStyleSheet(R"(
-            QFrame#aiHistoryPopup { background: #fff; border: 1px solid #cbdbe8; border-radius: 8px; }
-            QListWidget { border: 0; background: #fff; }
+            QListWidget { border: 0; background: white; }
             QListWidget::item { padding: 6px 7px; border-radius: 4px; }
             QListWidget::item:selected { background: #d8e8f5; color: #18324b; }
         )");
@@ -2839,6 +2839,7 @@ void AiAssistant::openHistory() {
         historySearch_->addAction(quickActionIcon(Icon::Search, false), QLineEdit::LeadingPosition);
         layout->addWidget(historySearch_);
         historyList_ = new QListWidget;
+        historyList_->setFrameShape(QFrame::NoFrame);
         historyList_->setObjectName("aiHistoryList");
         historyList_->setAccessibleName("历史对话");
         historyList_->setWordWrap(true);

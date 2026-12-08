@@ -636,6 +636,7 @@ private:
         completer->setCompletionMode(QCompleter::PopupCompletion);
         completer->setCaseSensitivity(Qt::CaseInsensitive);
         input->setCompleter(completer);
+        quesail::ui::stylePopupList(*completer->popup());
         const auto suggest = [&] {
             QStringList commands;
             for (const auto *list : {snippets, history})

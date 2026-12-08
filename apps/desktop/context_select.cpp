@@ -148,7 +148,7 @@ private:
 } // namespace
 
 ContextSelect::ContextSelect(QWidget* parent, View view)
-    : Select(parent), popup_(new QFrame(this, Qt::Popup | Qt::FramelessWindowHint)),
+    : Select(parent), popup_(new PopupSurface(this)),
       search_(new TextInput(popup_)),
       tree_(view == View::Tree ? new ContextOptionTree(popup_) : nullptr),
       treeModel_(tree_ ? new QStandardItemModel(popup_) : nullptr),
@@ -161,7 +161,6 @@ ContextSelect::ContextSelect(QWidget* parent, View view)
     setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
     popup_->setObjectName("contextPickerPopup");
     popup_->setStyleSheet(
-        "QFrame#contextPickerPopup { background:white; border:1px solid #ccd7e3; border-radius:9px; }"
         "QLineEdit#contextPickerSearch { background:#f7f9fc; border:1px solid #d6e0ea; border-radius:6px; padding:4px 7px; }"
         "QLineEdit#contextPickerSearch:focus { border-color:#78a5d0; }"
         "QListView#contextPickerList, QTreeView#contextPickerTree { border:0; outline:0; background:white; }"
@@ -179,7 +178,6 @@ ContextSelect::ContextSelect(QWidget* parent, View view)
     if (tree_) {
         tree_->setObjectName("contextPickerTree");
         tree_->setHeaderHidden(true);
-        tree_->setFrameShape(QFrame::NoFrame);
         tree_->setIndentation(14);
         tree_->setUniformRowHeights(true);
         tree_->setExpandsOnDoubleClick(false);
@@ -189,6 +187,7 @@ ContextSelect::ContextSelect(QWidget* parent, View view)
         list->setObjectName("contextPickerList");
         list->setUniformItemSizes(true);
     }
+    options_->setFrameShape(QFrame::NoFrame);
     options_->setModel(filter_);
     options_->setItemDelegate(new ContextRowDelegate(this));
     options_->setMouseTracking(true);

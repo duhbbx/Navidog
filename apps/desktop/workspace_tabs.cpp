@@ -446,12 +446,11 @@ void WorkspaceTabs::showTabPicker(bool allTabs) {
         return;
     }
     pickerAllTabs_ = allTabs;
-    picker_ = new QFrame(this, Qt::Popup);
+    picker_ = new PopupSurface(this);
     picker_->setObjectName("workspaceTabsPopup");
     picker_->setAttribute(Qt::WA_DeleteOnClose);
     picker_->setStyleSheet(
-        "QFrame#workspaceTabsPopup { background:#fff; border:1px solid #cbd8e4; border-radius:6px; }"
-        "QTreeWidget#workspaceTabChoices { background:#fff; }"
+        "QTreeWidget#workspaceTabChoices { border:0; background:white; }"
         "QTreeWidget#workspaceTabChoices::item { padding:3px 2px; }");
     auto* layout = new QVBoxLayout(picker_);
     layout->setContentsMargins(6, 6, 6, 6);
@@ -465,6 +464,7 @@ void WorkspaceTabs::showTabPicker(bool allTabs) {
     layout->addWidget(search_);
     choices_ = new QTreeWidget(picker_);
     choices_->setObjectName("workspaceTabChoices");
+    choices_->setFrameShape(QFrame::NoFrame);
     choices_->setAccessibleName("标签页列表");
     choices_->setHeaderHidden(true);
     choices_->setColumnCount(2);

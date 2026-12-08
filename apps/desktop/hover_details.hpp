@@ -1,6 +1,6 @@
 #pragma once
 
-#include <QFrame>
+#include "popup_surface.hpp"
 #include <QIcon>
 #include <QList>
 #include <QPair>
@@ -12,7 +12,7 @@ class QVBoxLayout;
 
 namespace quesail::ui {
 
-class HoverDetails final : public QFrame {
+class HoverDetails final : public PopupSurface {
 public:
     enum class Placement { FollowCursor, Below };
     struct Content {
@@ -26,7 +26,6 @@ public:
     HoverDetails(QWidget& surface, Placement placement, Resolve resolve);
 
 protected:
-    void paintEvent(QPaintEvent* event) override;
     bool eventFilter(QObject* watched, QEvent* event) override;
 
 private:

@@ -5,7 +5,6 @@
 #include <QHelpEvent>
 #include <QLabel>
 #include <QMouseEvent>
-#include <QPainter>
 #include <QScreen>
 #include <QToolTip>
 #include <QVBoxLayout>
@@ -14,14 +13,12 @@
 namespace quesail::ui {
 
 HoverDetails::HoverDetails(QWidget& surface, Placement placement, Resolve resolve)
-    : QFrame(&surface, Qt::ToolTip | Qt::FramelessWindowHint | Qt::WindowTransparentForInput |
-                           Qt::WindowDoesNotAcceptFocus),
+    : PopupSurface(&surface, Qt::ToolTip | Qt::WindowTransparentForInput | Qt::WindowDoesNotAcceptFocus),
       surface_(surface), placement_(placement), resolve_(std::move(resolve)),
       layout_(new QVBoxLayout(this)) {
     setObjectName("hoverDetailsCard");
     setAttribute(Qt::WA_ShowWithoutActivating);
     setAttribute(Qt::WA_TransparentForMouseEvents);
-    setAttribute(Qt::WA_TranslucentBackground);
     setFocusPolicy(Qt::NoFocus);
     setStyleSheet(R"(
         QWidget#hoverDetailsHeader { background:#eef5fc; border:none; border-radius:5px; }
@@ -36,14 +33,6 @@ HoverDetails::HoverDetails(QWidget& surface, Placement placement, Resolve resolv
     connect(&expiry_, &QTimer::timeout, this, &QWidget::hide);
     surface_.setMouseTracking(true);
     surface_.installEventFilter(this);
-}
-
-void HoverDetails::paintEvent(QPaintEvent*) {
-    QPainter painter(this);
-    painter.setRenderHint(QPainter::Antialiasing);
-    painter.setPen(QColor("#d4e1ed"));
-    painter.setBrush(Qt::white);
-    painter.drawRoundedRect(QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5), 9, 9);
 }
 
 bool HoverDetails::eventFilter(QObject* watched, QEvent* event) {

@@ -44,6 +44,7 @@
 #include <QTabWidget>
 #include "quesail/database_types.hpp"
 #include "quick_action_icons.hpp"
+#include "popup_surface.hpp"
 class QSortFilterProxyModel;
 class QStandardItemModel;
 
@@ -66,12 +67,12 @@ inline bool placeEditorHint(QWidget *hint,const QRect &caret,int gap) {
     const int y=down?caret.bottom()+gap+1:caret.top()-gap-hint->height();
     hint->move(x,y);return true;
 }
-class DiagnosticCard final : public QFrame {
+class DiagnosticCard final : public PopupSurface {
     QLabel *title_,*body_,*footer_;
     QTimer expiry_;
     QString fullMessage_;
 public:
-    explicit DiagnosticCard(QWidget *owner):QFrame(owner,Qt::Tool|Qt::FramelessWindowHint|Qt::WindowDoesNotAcceptFocus) {
+    explicit DiagnosticCard(QWidget *owner):PopupSurface(owner,Qt::Tool|Qt::WindowDoesNotAcceptFocus) {
         setObjectName("sqlDiagnosticCard");setFocusPolicy(Qt::NoFocus);
         setAttribute(Qt::WA_ShowWithoutActivating);
         auto *layout=new QVBoxLayout(this);layout->setContentsMargins(15,12,15,11);layout->setSpacing(7);
@@ -85,8 +86,7 @@ public:
         copy->setFocusPolicy(Qt::NoFocus);
         layout->addWidget(copy,0,Qt::AlignRight);
         connect(copy,&QPushButton::clicked,this,[this] { QApplication::clipboard()->setText(fullMessage_); });
-        setStyleSheet("QFrame#sqlDiagnosticCard{background:#ffffff;border:1px solid #d8e1ea;border-radius:9px;}"
-            "QLabel{background:transparent;border:0;color:#263b50;font-size:12px;}"
+        setStyleSheet("QLabel{background:transparent;border:0;color:#263b50;font-size:12px;}"
             "QLabel#diagnosticCardTitle{font-size:13px;font-weight:600;}"
             "QLabel#diagnosticCardFooter{color:#718095;font-size:11px;}");
         expiry_.setSingleShot(true);connect(&expiry_,&QTimer::timeout,this,&QWidget::hide);
@@ -783,7 +783,7 @@ private:
     void showKeyboardMenu(){emit customContextMenuRequested(currentIndex().isValid()?visualRect(currentIndex()).center():QPoint(8,8));}
 };
 inline void applyTheme(QWidget* widget) {
-    widget->setStyleSheet(R"(
+    widget->setStyleSheet(QStringLiteral(R"(
         QMainWindow, QDialog { background:#f8fafc; color:#253548; }
         QWidget { font-family:"PingFang SC","Segoe UI","Noto Sans CJK SC",sans-serif; font-size:12px; color:#253548; }
         /* 普通按钮的内边距。两个值依次是上下、左右，作用于边框与图标、文字之间。 */
@@ -833,12 +833,12 @@ inline void applyTheme(QWidget* widget) {
         QPushButton[primary="true"] { background:#295f9b; color:white; }
         QPushButton[primary="true"]:hover { background:#214e80; }
         QLineEdit:disabled, QComboBox:disabled, QSpinBox:disabled { background:#edf2f7; color:#8795a5; }
-        QMenu { background:#f7f7f7; border:1px solid #cccccc; border-radius:7px; padding:5px; font-size:13px; }
+        QMenu { %1 padding:5px; font-size:13px; }
         QMenu::item { padding:3px 24px 3px 10px; margin:0px 1px; border-radius:3px; color:#252525; }
         QMenu::item:selected { background:#2878d8; color:white; }
         QMenu::item:disabled { color:#999999; }
         QMenu::separator { height:1px; background:#d7d7d7; margin:5px 8px; }
-        QMenu#toolbarPopup { background:#ffffff; border:1px solid #ccdbe7; border-radius:8px; padding:5px; font-size:12px; }
+        QMenu#toolbarPopup { font-size:12px; }
         QMenu#toolbarPopup::item { color:#253548; border-radius:5px; padding:6px 22px 6px 8px; margin:1px 0; }
         QMenu#toolbarPopup::item:selected { background:#e6f1fb; color:#194c79; }
         QMenu#toolbarPopup::item:disabled { color:#8795a5; }
@@ -873,6 +873,6 @@ inline void applyTheme(QWidget* widget) {
         QScrollBar:vertical { width:10px; background:#f4f7fa; }
         QScrollBar::handle:vertical { background:#c3cfdb; min-height:30px; border-radius:4px; margin:2px; }
         QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height:0; }
-    )");
+    )").arg(popupSurfaceStyle()));
 }
 }
