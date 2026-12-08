@@ -4,6 +4,7 @@
 #include "database_types.hpp"
 #include "connection_options.hpp"
 #include "sql_analysis.hpp"
+#include "sql.hpp"
 #include "query_trace.hpp"
 #include <QMetaType>
 #include <QStringList>
@@ -113,6 +114,7 @@ struct QueryExecutionOptions {
     bool trackSessionDatabase = false;
     bool confirmedRedisFlush = false;
     bool trackResultSource = false;
+    int statementLimit = sql::defaultQueryStatements;
 };
 struct QueryLimits {
     int maxRows = 1000;

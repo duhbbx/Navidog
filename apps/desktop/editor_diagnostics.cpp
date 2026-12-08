@@ -27,6 +27,11 @@ QThreadPool &checkPool() {
   Q_UNUSED(configured);
   return pool;
 }
+bool isScriptColumnConflict(const Diagnostic &d) {
+  return d.code == DiagnosticCode::InvalidQueryShape &&
+         (d.message == "column is already declared in this script context" ||
+          d.message == "renamed column already exists in this script context");
+}
 QString message(const Diagnostic &d) {
   const auto detail = QString::fromStdString(d.message).left(512);
   switch (d.code) {
@@ -76,6 +81,8 @@ QString message(const Diagnostic &d) {
   case DiagnosticCode::DuplicateAlias:
     return "名称重复：" + detail;
   case DiagnosticCode::InvalidQueryShape:
+    if (isScriptColumnConflict(d))
+      return "当前脚本上下文中已存在同名字段。";
     if (detail ==
         "condition requires a boolean/predicate expression in this dialect")
       return "此处需要布尔条件，例如“字段 = "
@@ -576,6 +583,7 @@ SqlCheckResult checkEditorSql(const QString &text, quesail::DatabaseKind kind,
     }
     bool limited = false;
     int errors=0,unsupported=0,metadataIssues=0,cursorWarnings=0,preparedWarnings=0,dynamicWarnings=0;
+    int scriptWarnings = 0;
     for (std::size_t index = 0; index < c->diagnostics.size(); ++index) {
       const auto &d = c->diagnostics[index];
       if (d.code == DiagnosticCode::Stopped ||
@@ -587,7 +595,8 @@ SqlCheckResult checkEditorSql(const QString &text, quesail::DatabaseKind kind,
       mark.begin =
           offsets[int(std::min<std::size_t>(d.range.begin, bytes.size()))];
       mark.end = offsets[int(std::min<std::size_t>(d.range.end, bytes.size()))];
-      mark.error = d.code != DiagnosticCode::UnsupportedSyntax &&
+      mark.warning = isScriptColumnConflict(d);
+      mark.error = !mark.warning && d.code != DiagnosticCode::UnsupportedSyntax &&
                    d.code != DiagnosticCode::CursorRuntime &&
                    d.code != DiagnosticCode::PreparedRuntime &&
                    d.code != DiagnosticCode::DynamicSqlRuntime;
@@ -627,6 +636,8 @@ SqlCheckResult checkEditorSql(const QString &text, quesail::DatabaseKind kind,
         ++metadataIssues;
       else if (mark.error)
         ++errors;
+      else if (mark.warning)
+        ++scriptWarnings;
       else if (d.code == DiagnosticCode::CursorRuntime)
         ++cursorWarnings;
       else if (d.code == DiagnosticCode::PreparedRuntime)
@@ -648,7 +659,7 @@ SqlCheckResult checkEditorSql(const QString &text, quesail::DatabaseKind kind,
       out.status = QString("%1 处预处理语句运行提示").arg(preparedWarnings);
     else if (dynamicWarnings)
       out.status = QString("%1 处动态 SQL 提示").arg(dynamicWarnings);
-    else
+    else if (!scriptWarnings)
       out.status = "已覆盖语法未发现问题";
     if (errors && metadataIssues)
       out.status += QString(" · %1 处对象提示").arg(metadataIssues);
@@ -658,6 +669,11 @@ SqlCheckResult checkEditorSql(const QString &text, quesail::DatabaseKind kind,
       out.status += QString(" · %1 处预处理语句运行提示").arg(preparedWarnings);
     if (dynamicWarnings && (errors || metadataIssues || unsupported || cursorWarnings || preparedWarnings))
       out.status += QString(" · %1 处动态 SQL 提示").arg(dynamicWarnings);
+    if (scriptWarnings) {
+      if (!out.status.isEmpty())
+        out.status += " · ";
+      out.status += QString("%1 处脚本警告").arg(scriptWarnings);
+    }
     if (limited)
       out.status += " · 检查未完成（上限）";
     if (!snapshot)

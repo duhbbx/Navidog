@@ -97,7 +97,7 @@ void AiAgent::start(const QString &workspace, const AgentScope &scope, const AiM
     requestWriteReview_ = requestWriteReview;
     reviewSubmitted_ = false;
     if (requestWriteReview_)
-        tools_.append(scopedAgentReviewTool());
+        tools_.append(scopedAgentReviewTool(workspace));
     skills_ = skills;
     runtime_ = std::move(runtime);
     loadedSkills_.clear();

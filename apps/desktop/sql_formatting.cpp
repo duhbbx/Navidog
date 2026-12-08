@@ -701,6 +701,19 @@ ApplicationSettingsEditor::ApplicationSettingsEditor(QWidget *parent, const QStr
   resultLayout->addItems({"结果在下方", "结果在右侧"});
   resultLayout->setCurrentIndex(settings.resultsBeside ? 1 : 0);
   query->addRow("结果布局", resultLayout, "新建查询使用此布局。");
+  query->section("SQL 执行上限");
+  auto *queryStatements = new quesail::ui::NumberInput;
+  queryStatements->setObjectName("settingsQueryStatementLimit");
+  queryStatements->setRange(1, quesail::sql::maxQueryStatements);
+  queryStatements->setValue(settings.queryStatementLimit);
+  queryStatements->setSuffix(" 条");
+  query->addRow("查询页每次最多执行", queryStatements, "适用于一次运行的 SQL 批次。");
+  auto *fileStatements = new quesail::ui::NumberInput;
+  fileStatements->setObjectName("settingsSqlFileStatementLimit");
+  fileStatements->setRange(1, quesail::maxSqlFileStatements);
+  fileStatements->setValue(settings.sqlFileStatementLimit);
+  fileStatements->setSuffix(" 条");
+  query->addRow("每个 SQL 文件最多执行", fileStatements, "适用于从连接、数据库或模式执行的 SQL 文件。");
   auto *formatting = new QWidget;
   auto *layout = new QVBoxLayout(formatting);
   formatting->setObjectName("settingsPage");
@@ -982,13 +995,13 @@ ApplicationSettingsEditor::ApplicationSettingsEditor(QWidget *parent, const QStr
 
   auto *aiScroll = quesail::ui::preferenceScroll(new QWidget);
   aiScroll->setProperty("preferenceTitle", "AI 模型配置");
-  aiScroll->setProperty("preferenceDetail", "API 密钥 Claude Codex 重试 查询结果 目标编辑器 Skill 全局指令 Prompt 模板");
+  aiScroll->setProperty("preferenceDetail", "API 密钥 Claude Codex 重试 查询结果 目标编辑器 SQL 执行上限 语句 审核 Skill 全局指令 Prompt 模板");
   settingsPages->addWidget(aiScroll);
   auto *mcpContainer = new QWidget;
   auto *mcpLayout = new QVBoxLayout(mcpContainer);
   mcpLayout->setContentsMargins(0, 0, 0, 0);
   mcpContainer->setProperty("preferenceTitle", "MCP 服务与权限");
-  mcpContainer->setProperty("preferenceDetail", "stdio HTTP Codex Claude Cursor VS Code 工具能力 调用历史 查询超时 连接授权 数据库范围");
+  mcpContainer->setProperty("preferenceDetail", "stdio HTTP Codex Claude Cursor VS Code 工具能力 调用历史 查询超时 语句上限 连接授权 数据库范围");
   settingsPages->addWidget(mcpContainer);
 
   const auto loadPage = [&state, aiScroll, mcpLayout](int category) {
@@ -1319,6 +1332,8 @@ ApplicationSettingsEditor::ApplicationSettingsEditor(QWidget *parent, const QStr
       settings.editorCompletion = completion->isChecked();
       settings.completionMinPrefix = prefix->value();
       settings.queryRowLimit = rowLimit->currentData().toInt();
+      settings.queryStatementLimit = queryStatements->value();
+      settings.sqlFileStatementLimit = fileStatements->value();
       settings.resultsBeside = resultLayout->currentIndex() == 1;
       settings.autoMetadata = autoMetadata->isChecked();
       settings.sshDefaults = {sshKeepAlive->value(), sshConnect->value(), sshOperation->value(), sshCompression->isChecked()};

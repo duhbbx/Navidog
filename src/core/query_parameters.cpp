@@ -318,7 +318,7 @@ QueryParameterPlan inspectQueryParameters(DatabaseKind kind, const QString& text
     const auto bytes = text.toUtf8();
     const std::string_view source(bytes.constData(), std::size_t(bytes.size()));
     const auto dialect = lexicalDialect.value_or(scriptDialect(kind));
-    const auto statements = sql::splitStatements(source, dialect);
+    const auto statements = sql::splitStatements(source, dialect, {sql::ScriptLimits{}.bytes, sql::maxQueryStatements});
     const auto parser = compilerDialectFor(kind).value_or(Dialect::Oracle);
     const NameResolutionContext names{database.toStdString(), schema.toStdString(), parser};
     std::unique_ptr<MetadataCatalog> catalog;
@@ -530,7 +530,8 @@ QueryParameterPlan inspectQueryParameters(DatabaseKind kind, const QString& text
 QString nativeQueryParameterSql(DatabaseKind kind, const QString &text, QueryParameterPlan &plan) {
     if (!isMySqlFamily(kind) || !text.contains("{{") || plan.statements.isEmpty()) return text;
     const auto bytes = text.toUtf8();
-    const auto spans = sql::splitStatements(std::string_view(bytes.constData(),bytes.size()),scriptDialect(kind));
+    const auto spans = sql::splitStatements(std::string_view(bytes.constData(),bytes.size()),scriptDialect(kind),
+                                            {sql::ScriptLimits{}.bytes, sql::maxQueryStatements});
     QByteArray rewritten;
     int previous = 0;
     for (auto &statement : plan.statements) {

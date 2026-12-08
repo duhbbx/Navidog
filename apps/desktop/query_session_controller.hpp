@@ -32,13 +32,14 @@ public:
 
     QuerySessionController(quesail::QueryService &, ConnectionController &,
                            const QVector<quesail::ConnectionProfile> &,
-                           QTabWidget &, WorkspaceAccess, const quesail::QuerySafetyPolicy&, QWidget *owner);
+                           QTabWidget &, WorkspaceAccess, const quesail::QuerySafetyPolicy&,
+                           const int &queryStatementLimit, QWidget *owner);
     ~QuerySessionController() override;
     static QString createLocalResultSessionId();
     void bind(QueryPane &);
     void run(QueryPane &, const QString &sql, int documentStart = -1);
     using SqlPermission = std::function<bool(const quesail::ConnectionProfile &, const QString &, const QString &)>;
-    using SqlFinished = std::function<void(const QString &state)>;
+    using SqlFinished = std::function<void(const QString &state, const QString &detail)>;
     void runAuthorizedSql(QueryPane &, const QString &sql, SqlPermission, SqlFinished);
     bool runWithInlineErrors(const quesail::ConnectionProfile&, const QString&, quesail::QueryLimits,
                              const quesail::QueryExecutionOptions&);
@@ -66,7 +67,7 @@ private:
     struct AuthorizedSql {
         SqlPermission allowed;
         SqlFinished finished;
-        void finish(const QString &state);
+        void finish(const QString &state, const QString &detail = {});
     };
     using Authorization = std::shared_ptr<AuthorizedSql>;
     struct Request {
@@ -96,6 +97,7 @@ private:
     WorkspaceAccess workspace_;
     QWidget *owner_;
     const quesail::QuerySafetyPolicy& safetyPolicy_;
+    const int &queryStatementLimit_;
     QuerySafetyController safety_;
     QTimer liveSafetyTimer_;
     quesail::Cancellation liveSafetyCancel_;

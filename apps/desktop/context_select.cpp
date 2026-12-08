@@ -336,8 +336,18 @@ void ContextSelect::refreshDisplay() {
     if (!popup_->isVisible()) return;
     if (tree_) updatePopupModel();
     layoutPopup();
-    if (!options_->currentIndex().isValid())
-        options_->setCurrentIndex(filter_->index(0, modelColumn(), options_->rootIndex()));
+    if (!options_->currentIndex().isValid()) {
+        auto current = filter_->index(0, modelColumn(), options_->rootIndex());
+        if (footer_ && current.isValid()) {
+            const auto matches = filter_->match(current, ComboRowRole, currentIndex(), 1,
+                                                Qt::MatchExactly | Qt::MatchRecursive);
+            if (!matches.isEmpty() && tree_->isExpanded(matches.front().parent()))
+                current = matches.front();
+            else if (tree_->isExpanded(current))
+                current = filter_->index(0, 0, current);
+        }
+        options_->setCurrentIndex(current);
+    }
     options_->viewport()->update();
 }
 

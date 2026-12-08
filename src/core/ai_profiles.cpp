@@ -27,6 +27,15 @@ AiProviderKind providerFromKey(const QString &key) {
     return AiProviderKind::Api;
 }
 
+QString densityKey(AiChatDensity density) {
+    switch (density) {
+    case AiChatDensity::Dense: return "dense";
+    case AiChatDensity::Medium: return "medium";
+    case AiChatDensity::Relaxed: return "relaxed";
+    default: return "compact";
+    }
+}
+
 QString secretId(const AiProfile &profile) {
     // A credential is bound to the provider and destination. Editing a profile's
     // address cannot forward its old key or custom headers to the new service.
@@ -35,11 +44,12 @@ QString secretId(const AiProfile &profile) {
 }
 
 bool AiAssistantPreferences::operator==(const AiAssistantPreferences &other) const {
-    return std::tie(fontFamily, fontSize, startInAgent, restoreLastTurn, sendResultPreview, sendCurrentSql, draftTarget,
-                    useCustomSkillDirectory, skillDirectory, autoSkills, maxRetries, globalPrompt, templates) ==
-           std::tie(other.fontFamily, other.fontSize, other.startInAgent, other.restoreLastTurn, other.sendResultPreview, other.sendCurrentSql,
+    return std::tie(fontFamily, fontSize, density, startInAgent, restoreLastTurn, sendResultPreview, sendCurrentSql, draftTarget,
+                    useCustomSkillDirectory, skillDirectory, autoSkills, maxRetries, globalPrompt, templates,
+                    sqlStatementLimit, sqlByteLimit) ==
+           std::tie(other.fontFamily, other.fontSize, other.density, other.startInAgent, other.restoreLastTurn, other.sendResultPreview, other.sendCurrentSql,
                     other.draftTarget, other.useCustomSkillDirectory, other.skillDirectory, other.autoSkills,
-                    other.maxRetries, other.globalPrompt, other.templates);
+                    other.maxRetries, other.globalPrompt, other.templates, other.sqlStatementLimit, other.sqlByteLimit);
 }
 
 AiAssistantPreferences loadAiAssistantPreferences(const QString &workspace) {
@@ -48,9 +58,16 @@ AiAssistantPreferences loadAiAssistantPreferences(const QString &workspace) {
         return result;
     const LocalStore store(workspace);
     const auto data = QJsonDocument::fromJson(store.document(appearanceKey).value_or(QByteArray{})).object();
+    result.sqlStatementLimit = std::clamp(data.value("sqlStatementLimit").toInt(defaultAiSqlStatements),
+                                           1, maxAiSqlStatements);
+    result.sqlByteLimit = std::clamp(data.value("sqlByteLimit").toInt(defaultAiSqlBytes), 1, maxAiSqlBytes);
     const auto size = data.value("fontSize").toInt();
     result.fontFamily = data.value("fontFamily").toString().left(128);
     result.fontSize = size >= 10 && size <= 24 ? size : 0;
+    const auto density = data.value("density").toString();
+    for (const auto mode : {AiChatDensity::Dense, AiChatDensity::Medium, AiChatDensity::Relaxed})
+        if (density == densityKey(mode))
+            result.density = mode;
     result.startInAgent = data.value("startInAgent").toBool();
     result.restoreLastTurn = data.value("restoreLastTurn").toBool(true);
     result.sendResultPreview = data.value("sendResultPreview").toBool();
@@ -78,6 +95,7 @@ AiAssistantPreferences loadAiAssistantPreferences(const QString &workspace) {
 void saveAiAssistantPreferences(const QString &workspace, const AiAssistantPreferences &preferences) {
     LocalStore(workspace).putDocument(appearanceKey, QJsonDocument(QJsonObject{
         {"fontFamily", preferences.fontFamily}, {"fontSize", preferences.fontSize},
+        {"density", densityKey(preferences.density)},
         {"startInAgent", preferences.startInAgent}, {"restoreLastTurn", preferences.restoreLastTurn},
         {"sendResultPreview", preferences.sendResultPreview},
         {"sendCurrentSql", preferences.sendCurrentSql},
@@ -85,6 +103,8 @@ void saveAiAssistantPreferences(const QString &workspace, const AiAssistantPrefe
         {"useCustomSkillDirectory", preferences.useCustomSkillDirectory}, {"skillDirectory", preferences.skillDirectory},
         {"autoSkills", preferences.autoSkills},
         {"maxRetries", preferences.maxRetries ? QJsonValue(*preferences.maxRetries) : QJsonValue(QJsonValue::Null)},
+        {"sqlStatementLimit", std::clamp(preferences.sqlStatementLimit, 1, maxAiSqlStatements)},
+        {"sqlByteLimit", std::clamp(preferences.sqlByteLimit, 1, maxAiSqlBytes)},
         {"globalPrompt", preferences.globalPrompt}, {"templates", preferences.templates}}).toJson(QJsonDocument::Compact));
 }
 

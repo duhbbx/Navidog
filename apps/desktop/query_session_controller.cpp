@@ -34,9 +34,11 @@ quesail::ImpactQueryTrace previewMessages(QPointer<QueryPane> pane, bool live) {
 QuerySessionController::QuerySessionController(
     quesail::QueryService &service, ConnectionController &connections,
     const QVector<quesail::ConnectionProfile> &profiles, QTabWidget &tabs,
-    WorkspaceAccess workspace, const quesail::QuerySafetyPolicy& safetyPolicy, QWidget *owner)
+    WorkspaceAccess workspace, const quesail::QuerySafetyPolicy& safetyPolicy,
+    const int &queryStatementLimit, QWidget *owner)
     : QObject(owner), service_(service), connections_(connections), profiles_(profiles),
-      tabs_(tabs), workspace_(std::move(workspace)), owner_(owner), safetyPolicy_(safetyPolicy), safety_(this) {
+      tabs_(tabs), workspace_(std::move(workspace)), owner_(owner), safetyPolicy_(safetyPolicy),
+      queryStatementLimit_(queryStatementLimit), safety_(this) {
     parameterChecks_.setMaxThreadCount(2);
     liveSafetyTimer_.setSingleShot(true);
     connect(&liveSafetyTimer_, &QTimer::timeout, this, &QuerySessionController::checkLiveSafety);
@@ -105,9 +107,9 @@ void QuerySessionController::run(QueryPane &pane, const QString &sql, int docume
     submit(pane, sql, Mode::Run, documentStart);
 }
 
-void QuerySessionController::AuthorizedSql::finish(const QString &state) {
+void QuerySessionController::AuthorizedSql::finish(const QString &state, const QString &detail) {
     if (auto notify = std::exchange(finished, {}))
-        notify(state);
+        notify(state, detail);
 }
 
 bool QuerySessionController::authorized(const Authorization &authorization, const QueryPane &pane,
@@ -145,6 +147,10 @@ void QuerySessionController::analyzeEditor(QueryPane &pane) {
 
 void QuerySessionController::submit(QueryPane &pane, const QString &sql, Mode mode, int documentStart,
                                     quesail::TransactionAction action) {
+    if (pane.editingResultRows()) {
+        emit statusChanged("请先结束查询结果编辑再运行 SQL。");
+        return;
+    }
     if (pane.executing || safetyReviews_.contains(&pane) || pane.property("bindingQueryParameters").toBool()) {
         emit statusChanged("此标签正在准备或执行查询");
         return;
@@ -249,6 +255,10 @@ void QuerySessionController::dispatch(QueryPane &pane, const QString &sql, Mode 
         emit statusChanged("正在处理标签关闭，请稍后执行");
         return;
     }
+    if (pane.editingResultRows()) {
+        emit statusChanged("请先结束查询结果编辑再运行 SQL。");
+        return;
+    }
     if (pane.executing) {
         emit statusChanged("此标签正在执行，请等待完成或点击停止");
         return;
@@ -315,6 +325,7 @@ void QuerySessionController::dispatch(QueryPane &pane, const QString &sql, Mode 
     options.analyzeOnly = analyzeOnly;
     options.schema = pane.schema;
     options.bindings = std::move(bindings);
+    options.statementLimit = authorization ? quesail::sql::maxQueryStatements : queryStatementLimit_;
     options.traceStatements = mode == Mode::Run;
     options.trackResultSource = pane.kind == quesail::WorkspaceTabKind::Query &&
         !pane.sessionContextChanged && !target.readOnly;
@@ -499,9 +510,15 @@ void QuerySessionController::complete(const quesail::QueryOutcome &outcome) {
                 }
         }
     }
-    if (request.authorization)
-        request.authorization->finish(result.cancelled ? "cancelled" : !result.error.isEmpty() ? "failed" :
-            outcome.transactionState == quesail::TransactionState::Active ? "transaction_open" : "executed");
+    if (request.authorization) {
+        const bool failed = !result.cancelled && !result.error.isEmpty();
+        QString detail;
+        if (failed)
+            detail = outcome.failedStatement >= 0 ?
+                QStringLiteral("第 %1 条 SQL · %2").arg(outcome.failedStatement + 1).arg(result.error) : result.error;
+        request.authorization->finish(result.cancelled ? "cancelled" : failed ? "failed" :
+            outcome.transactionState == quesail::TransactionState::Active ? "transaction_open" : "executed", detail);
+    }
     constexpr qint64 budget = 64 * 1024 * 1024;
     QVector<QueryPane *> inactive;
     qint64 bytes = 0;
@@ -510,7 +527,7 @@ void QuerySessionController::complete(const quesail::QueryOutcome &outcome) {
         if (!pane)
             continue;
         bytes += pane->cachedResultBytes();
-        if (pane != tabs_.currentWidget() && pane != request.pane && !pane->executing)
+        if (pane != tabs_.currentWidget() && pane != request.pane && !pane->executing && !pane->editingResultRows())
             inactive.push_back(pane);
     }
     for (auto *pane : inactive) {

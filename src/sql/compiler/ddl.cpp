@@ -1407,6 +1407,7 @@ void Parser::sequenceOptions(DdlSyntax &d, bool alter) {
     fail("sequences require SQL Server 2012 or later", DiagnosticCode::UnsupportedVersion);
   if (g.h2 && !alter && eat("AS"))
     d.h2SequenceType = std::make_shared<const BasicTypeSpec<QualifiedName>>(typeSpec());
+  const bool nativePostgresSequence = g.postgres && usesCoreSqlGrammar(context_.options.extension);
   using Option = SequenceOptionKind;
   const auto group = [](Option option) {
     if (option == Option::NoMinimum) return Option::Minimum;
@@ -1429,6 +1430,7 @@ void Parser::sequenceOptions(DdlSyntax &d, bool alter) {
     const auto begin = current().range.begin;
     if (completionNameAhead()) {
       auto &choices = nameCompletionProbe_->keywords;
+      if (nativePostgresSequence && !alter && d.postgresSequenceType.empty()) choices.emplace_back("AS");
       if (!used(Option::Start) && !(g.sqlserver && alter)) choices.emplace_back("START WITH");
       if (!used(Option::Increment)) choices.emplace_back("INCREMENT BY");
       if (!used(Option::Minimum))
@@ -1446,6 +1448,15 @@ void Parser::sequenceOptions(DdlSyntax &d, bool alter) {
         if (!used(Option::Order)) choices.insert(choices.end(), {"ORDER", "NOORDER"});
         if (alter && !used(Option::Restart)) choices.emplace_back("RESTART");
       }
+    }
+    if (nativePostgresSequence && !alter && eat("AS")) {
+      if (!d.postgresSequenceType.empty()) fail("duplicate PostgreSQL sequence type");
+      offer({"SMALLINT", "INTEGER", "BIGINT"});
+      if (eat("SMALLINT") || eat("INT2")) d.postgresSequenceType = "SMALLINT";
+      else if (eat("INTEGER") || eat("INT") || eat("INT4")) d.postgresSequenceType = "INTEGER";
+      else if (eat("BIGINT") || eat("INT8")) d.postgresSequenceType = "BIGINT";
+      else fail("PostgreSQL sequence type must be SMALLINT, INTEGER, or BIGINT");
+      continue;
     }
     SequenceOptionKind kind;
     bool value = true;

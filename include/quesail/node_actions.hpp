@@ -101,12 +101,12 @@ inline QVector<NodeAction> baseNodeActions(const QString& kind,bool opened=false
     }
     if (kind == "queryLibrary" || kind == "queryLibraryFile") return {A::OpenQueryLibrary};
     if(isMySqlFamily(driver)) {
-        if(kind=="querySnippets") return {A::OpenQueryLibrary,A::Separator,A::NewSnippet,A::NewSnippetGroup,A::ArchivedSnippets};
-        if(kind=="snippetGroup") return {A::OpenQueryLibrary,A::Separator,A::NewSnippet,A::NewSnippetGroup,A::RenameSnippetGroup,A::RemoveSnippetGroup,A::ArchivedSnippets};
+        if(kind=="querySnippets") return {A::OpenQueryLibrary,A::Separator,A::NewSnippet,A::NewSnippetGroup,A::ArchivedSnippets,A::Refresh};
+        if(kind=="snippetGroup") return {A::OpenQueryLibrary,A::Separator,A::NewSnippet,A::NewSnippetGroup,A::RenameSnippetGroup,A::RemoveSnippetGroup,A::ArchivedSnippets,A::Refresh};
         if(kind=="querySnippet") return {A::OpenSnippet,A::ReferenceSnippet,A::EditSnippet,A::ExportSnippet,A::Separator,A::ArchiveSnippet};
     }
     if(kind=="root") return {A::NewConnection,A::NewGroup,A::ImportConnections};
-    if(kind=="group") return {A::NewConnection,A::NewGroup,A::Separator,A::RenameGroup,A::DeleteGroup};
+    if(kind=="group") return {A::NewConnection,A::NewGroup,A::Separator,A::RenameGroup,A::DeleteGroup,A::Refresh};
     if(kind=="connection" && driver==DatabaseKind::Ssh) {
         QVector<A> actions{A::Connect};
         if (opened) actions << A::Disconnect;

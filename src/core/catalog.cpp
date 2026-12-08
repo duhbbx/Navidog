@@ -2020,7 +2020,9 @@ static CatalogResult loadBaseCatalog(Database &db, const ConnectionProfile &p,
       const auto excludeAggregates = extension && n.kind=="views"
             ? " AND NOT EXISTS (SELECT 1 FROM timescaledb_information.continuous_aggregates a "
               "WHERE a.view_schema=t.table_schema AND a.view_name=t.table_name)" : "";
-      query(QString("SELECT t.table_name, t.table_type, ")+hypertable+", obj_description(c.oid, 'pg_class') AS quesail_comment "
+      // HighGo's information_schema.tables can return one row per column comment.
+      const QString select = p.driver == DatabaseKind::HighGo ? "SELECT DISTINCT " : "SELECT ";
+      query(select + "t.table_name, t.table_type, " + hypertable + ", obj_description(c.oid, 'pg_class') AS quesail_comment "
             "FROM information_schema.tables t "
             "JOIN pg_namespace s ON s.nspname=t.table_schema "
             "JOIN pg_class c ON c.relnamespace=s.oid AND c.relname=t.table_name "

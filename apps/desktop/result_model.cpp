@@ -96,7 +96,7 @@ int compareValues(const QVariant& a, const QVariant& b, Qt::SortOrder direction)
 
 QVariant ResultModel::data(const QModelIndex& index, int role) const {
     if (!index.isValid() || index.row() >= rowCount() || index.column() >= columnCount()) return {};
-    const auto row = hasView() ? displayRows_.at(index.row()) : index.row();
+    const auto row = sourceRow(index.row());
     const auto value = result_.rows[row].value(index.column());
     if(role==Qt::UserRole)return value;
     const bool null = !value.isValid() || value.isNull();

@@ -20,10 +20,17 @@ struct AiProfile {
 };
 
 enum class AiDraftTarget { NewQuery, MatchingEditor };
+enum class AiChatDensity { Dense, Compact, Medium, Relaxed };
+
+inline constexpr int defaultAiSqlStatements = 12;
+inline constexpr int maxAiSqlStatements = 128;
+inline constexpr int defaultAiSqlBytes = 12000;
+inline constexpr int maxAiSqlBytes = 128 * 1024;
 
 struct AiAssistantPreferences {
     QString fontFamily;
     int fontSize = 0;
+    AiChatDensity density = AiChatDensity::Compact;
     bool startInAgent = false;
     bool restoreLastTurn = true;
     bool sendResultPreview = false;
@@ -35,6 +42,8 @@ struct AiAssistantPreferences {
     std::optional<int> maxRetries;
     QString globalPrompt;
     QJsonObject templates;
+    int sqlStatementLimit = defaultAiSqlStatements;
+    int sqlByteLimit = defaultAiSqlBytes;
 
     bool operator==(const AiAssistantPreferences &other) const;
 

@@ -28,6 +28,8 @@
 #include "query_messages.hpp"
 enum class QueryContextPart { Connection, Database, Schema };
 class EditorSqlTools;
+class CachedQueryRowsEditor;
+namespace quesail { class QueryService; }
 
 class QueryPane : public WorkspacePane {
     Q_OBJECT
@@ -55,6 +57,9 @@ class QueryPane : public WorkspacePane {
     QToolButton *resultColumns_, *resultColumnJump_, *resultSource_, *resultFilter_, *resultSort_;
     QLabel *resultFilteredRows_;
     std::optional<quesail::QueryDataSource> dataSource_;
+    CachedQueryRowsEditor* resultEditor_ = nullptr;
+    QAbstractItemDelegate* resultReadDelegate_ = nullptr;
+    void replacePrimaryResultModel(QAbstractItemModel*);
     QString recordResultProfile_;
     quesail::Cancellation resultFilterCancellation_;
     QTableView *activeResultGrid() const;
@@ -93,6 +98,13 @@ public:
     const AiEvidence &aiEvidence() const { return aiEvidence_; }
     bool hasCurrentAiError() const;
     void invalidateResultEditing();
+    void editResultRows(quesail::QueryService&, const quesail::ConnectionProfile&,
+                        const quesail::EditableQuerySnapshot&,
+                        std::function<std::optional<quesail::ConnectionProfile>()> resolveProfile);
+    bool editingResultRows() const { return resultEditor_ != nullptr; }
+    bool hasResultEdits() const;
+    bool committingResultEdits() const;
+    void finishResultCellEditing();
     quesail::ScriptDocument script;
     bool dirty()const;
     bool savingScript() const { return savingScript_; }
@@ -231,7 +243,7 @@ public:
         layout->addWidget(scriptPolicy_);
         auto* split = new QSplitter(Qt::Vertical);resultSplitter=split;split->setObjectName("queryResultSplitter");split->setChildrenCollapsible(false);
         editor = new SqlEditor; editor->setSqlToolsEnabled(kind==quesail::WorkspaceTabKind::Query,kind==quesail::WorkspaceTabKind::Query); editor->setMinimumHeight(140); editorArea_ = new SqlEditorArea(editor, outlineToggle, false); split->addWidget(editorArea_);connect(editor,&QPlainTextEdit::textChanged,this,[this]{if(scriptReady())emit documentChanged();});connect(editor,&QPlainTextEdit::modificationChanged,this,[this]{if(scriptReady())emit documentChanged();});
-        auto* checkStatus=new QLabel("等待检查…");checkStatus->setObjectName("sqlCheckStatus");checkStatus->setToolTip("本地实时语法检查，不连接数据库。加粗红色波浪线表示语法或当前目录中的对象问题；浅红底色和行号红点帮助定位；琥珀色加粗虚线波浪、浅黄底色和行号标记表示解析器暂未覆盖的检查说明。悬停可区分语法错误和可刷新的元数据提示。元数据同步后参与检查；过期 / 不完整缓存不能断言对象不存在，完整类型与权限仍由服务器校验。");
+        auto* checkStatus=new QLabel("等待检查…");checkStatus->setObjectName("sqlCheckStatus");checkStatus->setToolTip("本地实时语法检查，不连接数据库。红色波浪线标出语法错误或当前目录中的对象问题。琥珀色波浪线标出警告和检查说明。悬停可查看具体原因。元数据同步后参与检查；过期 / 不完整缓存不能断言对象不存在，完整类型与权限仍由服务器校验。");
         checkStatus->setMaximumWidth(240);views->insertWidget(6,checkStatus);connect(editor,&SqlEditor::diagnosticStatusChanged,checkStatus,&QLabel::setText);viewToolbar->complete({openScript,saveScript,saveToLibrary,format,conversion,optimize,parseAst,findSql,outlineToggle,explain,resultsBelow,resultsBeside,focusEditor},checkStatus);
         editorArea_->setVisible(kind==quesail::WorkspaceTabKind::Query);editor->setReadOnly(kind!=quesail::WorkspaceTabKind::Query);
         auto* results = new QWidget;resultArea=results;results->setObjectName("queryResultArea");auto* resultLayout = new QVBoxLayout(results); resultLayout->setContentsMargins(0, 0, 0, 0); resultLayout->setSpacing(0);
@@ -324,6 +336,7 @@ signals:
     void formatRequested();
     void exportRequested();
     void editSourceTableRequested(const quesail::QueryDataSource &);
+    void resultEditActivityChanged();
     void editResultRecordRequested(const quesail::CatalogNode&, const QString& operation);
     void openNacosHistoryVersionRequested(const quesail::CatalogNode&, const QString& version);
     void contextChangeRequested(QueryContextPart);

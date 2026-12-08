@@ -2,16 +2,21 @@
 #include "agent_access.hpp"
 
 namespace quesail {
+inline constexpr int maxAgentReadStatements = 8;
+
 struct AgentPreferences {
     bool audit = false;
     bool desktopControls = false;
     int auditLimit = 200;
     QStringList disabledTools;
     int queryTimeoutSeconds = 10;
+    int queryStatementLimit = 1;
 };
 
 AgentPreferences loadAgentPreferences(const QString &workspace);
 void saveAgentPreferences(const QString &workspace, const AgentPreferences &preferences);
+QJsonObject agentReadQueryDefinition(QJsonObject tool, int statementLimit);
+QJsonObject agentMcpQueryDefinition(QJsonObject tool, bool scoped);
 QJsonArray visibleAgentTools(const QString &workspace, const AgentScope &scope = {});
 QJsonArray agentAuditHistory(const QString &workspace);
 void recordAgentAudit(const QString &workspace, const QString &transport, const QString &client,

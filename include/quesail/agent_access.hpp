@@ -18,6 +18,7 @@ struct AgentConnectionAccess {
 AgentConnectionAccess agentConnectionAccess(const QJsonObject &policy, const ConnectionProfile &profile);
 
 bool agentSupportsSchema(const ConnectionProfile &profile);
+bool agentSupportsSchemaCatalog(const ConnectionProfile &profile);
 bool agentSupportsQuery(const ConnectionProfile &profile);
 bool agentSupportsDataWrite(const ConnectionProfile &profile);
 bool agentSupportsWriteReview(const ConnectionProfile &profile);
@@ -38,8 +39,8 @@ bool agentRemoteSqlAllowed(const QJsonObject &policy, const ConnectionProfile &p
 void setAgentRemoteSql(QJsonObject &policy, const ConnectionProfile &profile, bool enabled);
 bool agentWriteReviewAllowed(const QJsonObject &policy, const ConnectionProfile &profile);
 AgentPermission agentReviewPermission(const QJsonObject &policy, const ConnectionProfile &profile, const QString &database);
-constexpr int agentReviewStatementLimit(AgentPermission permission) {
-    return permission > AgentPermission::ReadOnly ? 12 : permission == AgentPermission::ReadOnly ? 1 : 0;
+constexpr int agentReviewStatementLimit(AgentPermission permission, int batchLimit) {
+    return permission > AgentPermission::ReadOnly ? batchLimit : permission == AgentPermission::ReadOnly ? 1 : 0;
 }
 void setAgentWriteReview(QJsonObject &policy, const ConnectionProfile &profile, bool enabled);
 bool agentSupportsDatabaseScopes(DatabaseKind kind);

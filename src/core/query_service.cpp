@@ -247,7 +247,7 @@ public:
                         if(cancel->load())break;
                         const auto parsed=parseRedisCommand(line);
                         if(parsed.arguments.isEmpty() && parsed.error.isEmpty())continue;
-                        if(outcome.results.size()>=256 || limits.maxBytes<128) {
+                        if(outcome.results.size()>=sql::maxQueryStatements || limits.maxBytes<128) {
                             outcome.result.error="已达到 Redis 批处理结果上限，请分批执行";
                             break;
                         }
@@ -286,11 +286,13 @@ public:
             outcome.result.elapsedMs=timer.elapsed();
             return outcome;
         }
+        sql::ScriptLimits scriptLimits;
+        scriptLimits.statements = std::clamp(options.statementLimit, 1, sql::maxQueryStatements);
         if(options.analyzeOnly) {
             outcome.analyzedOnly=true;
             try {
                 const auto d=connectionScriptDialect(profile);
-                const auto bytes=script.toUtf8();const auto spans=sql::splitStatements(bytes.toStdString(),d);
+                const auto bytes=script.toUtf8();const auto spans=sql::splitStatements(bytes.toStdString(),d,scriptLimits);
                 outcome.analysis=analyzeQueryScript(profile,options.schema,std::string_view(bytes.constData(),bytes.size()),spans,cancel);
             }catch(const std::exception& e){outcome.result.error=QString::fromUtf8(e.what());}
             outcome.result.cancelled=cancel->load();outcome.result.elapsedMs=timer.elapsed();
@@ -298,14 +300,14 @@ public:
             return outcome; // Deliberately before session(), authentication and all database calls.
         }
         if(options.explain){
-            outcome.explained=true;outcome.estimatedPlan.driver=profile.driver;try{if(options.bindings.size()>1)throw std::runtime_error("执行计划只能绑定一条语句");auto bytes=script.toUtf8();auto d=connectionScriptDialect(profile);auto spans=sql::splitStatements(bytes.toStdString(),d);outcome.analysis=analyzeQueryScript(profile,options.schema,std::string_view(bytes.constData(),bytes.size()),spans,cancel);if(cancel->load())return cancelledBeforeExecution();outcome.result=readQueryPlan(profile,script,limits,cancel,connected,options.schema,&outcome.estimatedPlan.request,
+            outcome.explained=true;outcome.estimatedPlan.driver=profile.driver;try{if(options.bindings.size()>1)throw std::runtime_error("执行计划只能绑定一条语句");auto bytes=script.toUtf8();auto d=connectionScriptDialect(profile);auto spans=sql::splitStatements(bytes.toStdString(),d,scriptLimits);outcome.analysis=analyzeQueryScript(profile,options.schema,std::string_view(bytes.constData(),bytes.size()),spans,cancel);if(cancel->load())return cancelledBeforeExecution();outcome.result=readQueryPlan(profile,script,limits,cancel,connected,options.schema,&outcome.estimatedPlan.request,
                 options.bindings.isEmpty() ? nullptr : &options.bindings.front());auto trace=std::move(outcome.estimatedPlan.request);outcome.estimatedPlan=decodeEstimatedPlan(profile.driver,outcome.result);outcome.estimatedPlan.request=std::move(trace);outcome.results<<outcome.result;}catch(const std::exception& e){outcome.result.error=QString::fromUtf8(e.what());outcome.estimatedPlan.warning=outcome.result.error;}
             outcome.result.cancelled|=cancel->load();auto existing=sessions.find(key);if(existing!=sessions.end() && existing->second.db)outcome.transactionState=existing->second.db->transactionState();outcome.result.elapsedMs=timer.elapsed();return outcome;
         }
         try {
             if(cancel->load())return cancelledBeforeExecution();
             const auto dialect=connectionScriptDialect(profile);
-            auto bytes=script.toUtf8();std::vector<sql::StatementSpan> statements;if(options.transaction==TransactionAction::None)statements=sql::splitStatements(bytes.toStdString(),dialect);
+            auto bytes=script.toUtf8();std::vector<sql::StatementSpan> statements;if(options.transaction==TransactionAction::None)statements=sql::splitStatements(bytes.toStdString(),dialect,scriptLimits);
             if(options.transaction==TransactionAction::None)outcome.analysis=analyzeQueryScript(profile,options.schema,std::string_view(bytes.constData(),bytes.size()),statements,cancel);
             const bool bigQueryScript=profile.driver==DatabaseKind::BigQuery &&
                 options.transaction==TransactionAction::None && bigQueryTransactionScript(script);

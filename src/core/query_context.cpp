@@ -55,7 +55,9 @@ void applyQuerySchema(Database& db,const ConnectionProfile& profile,const QStrin
         if(!checked.error.isEmpty())throw std::runtime_error(checked.error.toStdString());
         if(checked.cancelled || token->load())throw std::runtime_error("Schema 切换已停止");
         if(checked.rows.isEmpty())throw std::runtime_error("Schema 不存在或没有 USAGE 权限");
-        sql="SET search_path TO "+quoteIdentifier(schema,profile.driver);
+        // HighGo Oracle mode can change the case of an ordinary quoted name.
+        const auto identifierKind = profile.driver == DatabaseKind::HighGo ? DatabaseKind::IvorySql : profile.driver;
+        sql="SET search_path TO "+quoteIdentifier(schema,identifierKind);
     }else if(profile.driver==DatabaseKind::DuckDb) {
         const auto database = db.execute("SELECT current_database()", {}, token);
         if(!database.error.isEmpty())throw std::runtime_error(database.error.toStdString());

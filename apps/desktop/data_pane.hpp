@@ -17,9 +17,8 @@ class QLineEdit;
 class QToolButton;
 class QTimer;
 class QLabel;
-// Returns true if submitted data changed or the commit outcome needs a fresh query.
-bool editCachedQueryRows(QWidget*, quesail::QueryService&, const quesail::ConnectionProfile&,
-                         const quesail::TableDefinition&, const quesail::QueryResult&,const QVector<QString>& versions={});
+class QMenu;
+class ResultModel;
 class DataGridModel final : public QAbstractTableModel {
     Q_OBJECT
 public:
@@ -34,6 +33,7 @@ public:
     Qt::ItemFlags flags(const QModelIndex&)const override;
     bool setData(const QModelIndex&,const QVariant&,int role=Qt::EditRole)override;
     void setPage(const quesail::DataPageResult&);
+    bool canAddRow() const;
     void addRow();
     bool canDeleteStagedRows(const QVector<int>&) const;
     void deleteRows(QVector<int>);
@@ -47,6 +47,39 @@ public:
 signals:
     void pendingChanged();
 };
+
+class CachedQueryRowsEditor final : public QWidget {
+    Q_OBJECT
+public:
+    using ResolveProfile = std::function<std::optional<quesail::ConnectionProfile>()>;
+    CachedQueryRowsEditor(quesail::ui::ObjectGrid&, const ResultModel&, quesail::QueryService&,
+                          const quesail::ConnectionProfile&, const quesail::EditableQuerySnapshot&, ResolveProfile);
+    DataGridModel* model() const { return model_; }
+    void attach();
+    void appendCellActions(QMenu&, const QModelIndex&);
+    void finishCellEditing();
+    void invalidate();
+    bool dirty() const { return model_->pendingCount() > 0; }
+    bool busy() const { return preparing_ || !requestId_.isEmpty(); }
+    void updateActions();
+signals:
+    void closed(const QString& status, bool stale);
+    void activityChanged();
+private:
+    quesail::ui::ObjectGrid& grid_;
+    quesail::QueryService& service_;
+    quesail::DatabaseKind driver_;
+    ResolveProfile resolveProfile_;
+    DataGridModel* model_;
+    QToolButton *insert_, *remove_, *commit_, *discard_, *close_, *stop_;
+    QLabel* status_;
+    QString requestId_;
+    bool preparing_ = false, stale_ = false;
+    QVector<int> selectedRows() const;
+    void commit();
+    void finish(const QString&, const quesail::DataCommitResult&);
+};
+
 class DataPane final : public WorkspacePane {
     Q_OBJECT
 public:

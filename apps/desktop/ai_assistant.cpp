@@ -19,6 +19,7 @@
 #include <QApplication>
 #include <QClipboard>
 #include <QCompleter>
+#include <QContextMenuEvent>
 #include <QCryptographicHash>
 #include <QFontDatabase>
 #include <QInputDialog>
@@ -27,11 +28,14 @@
 #include <QListView>
 #include <QScreen>
 #include <QMenu>
+#include <QMouseEvent>
 #include <QSplitter>
 #include <QStackedWidget>
 #include <QStringListModel>
 #include <QTextBlock>
+#include <QTextBoundaryFinder>
 #include <QTextBrowser>
+#include <QTextDocumentFragment>
 #include <QTextLayout>
 #include <QDir>
 #include <QDateTime>
@@ -76,6 +80,75 @@ QString contextTitle(const AiQueryContext &context) {
 }
 
 using Icon = QuickActionIcon;
+
+class SqlCardResizeHandle final : public QWidget {
+public:
+    SqlCardResizeHandle(QPlainTextEdit &editor, std::function<void()> onResize)
+        : editor_(editor), onResize_(std::move(onResize)) {
+        setObjectName("aiSqlResizeHandle");
+        setAttribute(Qt::WA_StyledBackground);
+        setFixedHeight(8);
+        setCursor(Qt::SizeVerCursor);
+        setFocusPolicy(Qt::TabFocus);
+        setAccessibleName("调整 SQL 预览高度");
+        setToolTip("上下拖动调整 SQL 预览高度，也可以聚焦后按方向键");
+        auto *grip = new QFrame(this);
+        grip->setObjectName("aiSqlGrip");
+        grip->setFixedSize(24, 2);
+        grip->setAttribute(Qt::WA_TransparentForMouseEvents);
+        auto *layout = new QHBoxLayout(this);
+        layout->setContentsMargins(0, 0, 0, 0);
+        layout->addWidget(grip, 0, Qt::AlignCenter);
+    }
+
+protected:
+    void mousePressEvent(QMouseEvent *event) override {
+        if (event->button() != Qt::LeftButton) {
+            QWidget::mousePressEvent(event);
+            return;
+        }
+        startY_ = globalY(*event);
+        startHeight_ = editor_.height();
+        event->accept();
+    }
+
+    void mouseMoveEvent(QMouseEvent *event) override {
+        if (event->buttons().testFlag(Qt::LeftButton)) {
+            resizePreview(startHeight_ + globalY(*event) - startY_);
+            event->accept();
+        }
+    }
+
+    void keyPressEvent(QKeyEvent *event) override {
+        if (event->key() == Qt::Key_Up || event->key() == Qt::Key_Down) {
+            const int step = editor_.fontMetrics().lineSpacing();
+            resizePreview(editor_.height() + (event->key() == Qt::Key_Up ? -step : step));
+            event->accept();
+            return;
+        }
+        QWidget::keyPressEvent(event);
+    }
+
+private:
+    static int globalY(const QMouseEvent &event) {
+#if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
+        return qRound(event.globalPosition().y());
+#else
+        return event.globalY();
+#endif
+    }
+    void resizePreview(int height) {
+        const int bounded = qBound(44, height, 540);
+        if (bounded == editor_.height()) return;
+        onResize_();
+        editor_.setFixedHeight(bounded);
+    }
+
+    QPlainTextEdit &editor_;
+    std::function<void()> onResize_;
+    int startY_ = 0;
+    int startHeight_ = 0;
+};
 
 constexpr int operationLabelRole = Qt::UserRole + 16;
 constexpr int operationInstructionRole = Qt::UserRole + 17;
@@ -295,7 +368,7 @@ SqlCardStatus sqlCardStatus(const QString &state) {
     if (state == "executed") return {"已执行", Icon::Check, success};
     if (state == "transaction_open") return {"已执行 · 事务待提交", Icon::Check, success};
     if (state == "expired") return {"已过期", Icon::Events, neutral};
-    if (state == "failed") return {"执行失败 · 详情见查询页", Icon::Info, problem};
+    if (state == "failed") return {"执行失败", Icon::Info, problem};
     if (state == "cancelled") return {"已取消", Icon::Stop, neutral};
     if (state == "blocked") return {"无法执行", Icon::Info, problem};
     if (state == "edited") return {"SQL 或连接范围已变化", Icon::Info, waiting};
@@ -322,10 +395,16 @@ void updateSqlCard(QFrame *card, const QString &state, const QString &detail = {
     card->setProperty("sqlStateDetail", detail);
     const auto status = sqlCardStatus(state);
     auto *label = card->findChild<QLabel *>("aiSqlState");
-    label->setText(detail.isEmpty() ? status.label : status.label + " · " + detail);
-    label->setStyleSheet(QString("color: %1;").arg(status.color.name()));
+    const auto text = detail.isEmpty() && state == "failed" ? QStringLiteral("详情见查询页") : detail;
+    label->setText(text.isEmpty() ? status.label : status.label + " · " + text);
+    label->setStyleSheet(QString("color: %1; padding: 0;").arg(status.color.name()));
     auto *glyph = card->findChild<QLabel *>("aiSqlStateIcon");
-    glyph->setPixmap(quickActionIcon(status.icon, false, status.color).pixmap(glyph->size()));
+    const QSize iconSize(14, 14);
+    glyph->setFixedSize(iconSize.width(), qMax(iconSize.height(), label->fontMetrics().height()));
+    glyph->setPixmap(quickActionIcon(status.icon, false, status.color).pixmap(iconSize));
+    card->findChild<QPushButton *>("aiSqlCopyError")->setVisible(state == "blocked" || state == "failed");
+    if (auto *draft = card->findChild<QPushButton *>("aiOpenDraft"))
+        draft->setVisible(state == "blocked" || state == "not_run");
     if (auto *confirm = card->findChild<QPushButton *>("aiSqlConfirm"))
         confirm->setEnabled(state == "pending");
     if (auto *reject = card->findChild<QPushButton *>("aiSqlReject"))
@@ -498,10 +577,42 @@ void styleChatParagraph(const QTextBlock &block, qreal bodyPoints) {
     }
 }
 
+struct ChatSpacing {
+    int turns, items, bubblePadding, paragraphs, headings, lineHeight, codeMargin, previewLines;
+};
+
+ChatSpacing chatSpacing(AiChatDensity density) {
+    switch (density) {
+    case AiChatDensity::Dense:   return {5, 2, 2, 2, 4, 100, 3, 5};
+    case AiChatDensity::Compact: return {8, 3, 4, 4, 7, 108, 5, 7};
+    case AiChatDensity::Medium:  return {12, 5, 5, 7, 11, 116, 8, 9};
+    case AiChatDensity::Relaxed: return {18, 8, 8, 11, 16, 128, 11, 10};
+    }
+    return chatSpacing(AiChatDensity::Compact);
+}
+
+bool isLongChatSql(const QString &sql) {
+    return sql.size() > 1200 || sql.count('\n') >= 12;
+}
+
+QString chatSqlPreview(const QStringList &lines, int maxLines) {
+    auto preview = lines.mid(0, maxLines).join('\n');
+    constexpr int maxPreviewCharacters = 600;
+    if (preview.size() > maxPreviewCharacters) {
+        QTextBoundaryFinder boundary(QTextBoundaryFinder::Grapheme, preview);
+        boundary.setPosition(maxPreviewCharacters);
+        preview.truncate(boundary.isAtBoundary() ? maxPreviewCharacters : boundary.toPreviousBoundary());
+    }
+    return preview;
+}
+
 class ChatReply final : public QTextBrowser {
 public:
-    explicit ChatReply(const QFont &font, bool complete = false, std::function<void(const QString &)> execute = {})
-        : complete_(complete), execute_(std::move(execute)) {
+    explicit ChatReply(const QFont &font, AiChatDensity density, bool complete = false,
+                       std::function<void(const QString &)> execute = {},
+                       std::function<void()> beforeToggle = {})
+        : density_(density), complete_(complete), execute_(std::move(execute)),
+          beforeToggle_(std::move(beforeToggle)) {
         setReadOnly(true);
         setUndoRedoEnabled(false);
         setOpenLinks(false);
@@ -513,20 +624,28 @@ public:
         setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
         setDocument(new ChatDocument(this));
         document()->setDocumentMargin(1);
-        setChatFont(font);
+        setAppearance(font, density);
         connect(document()->documentLayout(), &QAbstractTextDocumentLayout::documentSizeChanged,
                 this, [this](const QSizeF &size) { fitContent(size); });
         connect(this, &QTextBrowser::anchorClicked, this, [this](const QUrl &url) {
             const auto action = sqlActions_.constFind(url);
             if (action == sqlActions_.cend()) return;
-            const auto [execute, sql] = *action;
-            if (execute) execute_(sql);
-            else QApplication::clipboard()->setText(sql);
+            const auto [kind, index] = *action;
+            if (kind == SqlAction::Toggle) {
+                if (beforeToggle_) beforeToggle_();
+                if (!expanded_.remove(index)) expanded_.insert(index);
+                render(markdown_, dialect_);
+            } else if (kind == SqlAction::Run) {
+                execute_(snippets_.at(index).sql);
+            } else {
+                QApplication::clipboard()->setText(snippets_.at(index).sql);
+            }
         });
     }
 
-    void setChatFont(const QFont &font) {
-        const bool changed = document()->defaultFont() != font;
+    void setAppearance(const QFont &font, AiChatDensity density) {
+        const bool changed = document()->defaultFont() != font || density_ != density;
+        density_ = density;
         setFont(font);
         document()->setDefaultFont(font);
         if (changed && !markdown_.isEmpty())
@@ -536,9 +655,9 @@ public:
     void render(const QString &markdown, DatabaseKind dialect) {
         markdown_ = markdown;
         dialect_ = dialect;
-        const auto marker = "quesailsql" + QUuid::createUuid().toString(QUuid::Id128);
-        QStringList snippets;
-        const auto content = complete_ ? markSqlFences(markdown, marker, snippets) : markdown;
+        const auto marker = complete_ ? "quesailsql" + QUuid::createUuid().toString(QUuid::Id128) : QString{};
+        snippets_.clear();
+        const auto content = complete_ ? markSqlFences(markdown, marker) : markdown;
         document()->setMarkdown(content, QTextDocument::MarkdownFeatures(QTextDocument::MarkdownDialectGitHub) |
                                         QTextDocument::MarkdownNoHTML);
         QTextCursor changes(document());
@@ -546,6 +665,7 @@ public:
         const auto body = document()->defaultFont();
         const auto bodyPoints = body.pointSizeF() > 0 ? body.pointSizeF() : body.pixelSize() * 72.0 / logicalDpiY();
         const auto codeFont = sqlTextFont({}, qMax(8, qRound(bodyPoints) - 2));
+        const auto spacing = chatSpacing(density_);
         QSet<QTextTable *> tables;
         bool continuedComment = false;
         QString lastLanguage;
@@ -556,9 +676,10 @@ public:
                 tables.insert(table);
             if (!isCodeBlock(block)) {
                 const auto heading = format.headingLevel();
-                format.setTopMargin(heading ? (block == document()->begin() ? 1 : 11) : 1);
-                format.setBottomMargin(heading ? 5 : cursor.currentTable() ? 1 : 7);
-                format.setLineHeight(116, QTextBlockFormat::ProportionalHeight);
+                format.setTopMargin(heading && block != document()->begin() ? spacing.headings : 1);
+                format.setBottomMargin(cursor.currentTable() ? 1 :
+                                       heading ? spacing.codeMargin : spacing.paragraphs);
+                format.setLineHeight(spacing.lineHeight, QTextBlockFormat::ProportionalHeight);
                 if (format.intProperty(QTextFormat::BlockQuoteLevel) > 0) {
                     format.setBackground(QColor("#edf4fa"));
                     format.setLeftMargin(qMax(8.0, format.leftMargin()));
@@ -576,8 +697,8 @@ public:
                     neighbor.blockFormat().property(QTextFormat::BlockCodeLanguage) ==
                     format.property(QTextFormat::BlockCodeLanguage);
             };
-            format.setTopMargin(sharesLanguage(block.previous()) ? 0 : 8);
-            format.setBottomMargin(sharesLanguage(block.next()) ? 0 : 9);
+            format.setTopMargin(sharesLanguage(block.previous()) ? 0 : spacing.codeMargin);
+            format.setBottomMargin(sharesLanguage(block.next()) ? 0 : spacing.codeMargin);
             // Qt paints the background of each line without the additional proportional leading.
             format.setLineHeight(100, QTextBlockFormat::ProportionalHeight);
             format.setLeftMargin(10);
@@ -609,10 +730,10 @@ public:
             format.setBorderBrush(QColor("#d4e1eb"));
             format.setBorderStyle(QTextFrameFormat::BorderStyle_Solid);
             format.setBorderCollapse(true);
-            format.setCellPadding(5);
+            format.setCellPadding(spacing.items);
             format.setCellSpacing(0);
             format.setTopMargin(3);
-            format.setBottomMargin(9);
+            format.setBottomMargin(spacing.paragraphs);
             table->setFormat(format);
             for (int column = 0; column < table->columns(); ++column) {
                 auto cell = table->cellAt(0, column);
@@ -621,7 +742,7 @@ public:
                 cell.setFormat(header);
             }
         }
-        if (complete_) insertSqlActions(marker, snippets);
+        if (complete_) insertSqlActions(marker);
         changes.endEditBlock();
         fitContent(document()->documentLayout()->documentSize());
     }
@@ -635,7 +756,13 @@ protected:
     }
 
 private:
-    static QString markSqlFences(const QString &markdown, const QString &marker, QStringList &snippets) {
+    enum class SqlAction { Toggle, Copy, Run };
+    struct Snippet {
+        QString sql;
+        bool foldable;
+    };
+
+    QString markSqlFences(const QString &markdown, const QString &marker) {
         // Qt flattens adjacent fences with the same language. Add a boundary before parsing.
         static const QRegularExpression fence(QStringLiteral(R"(^ {0,3}(`{3,}|~{3,})(.*)$)"));
         QStringList output, code;
@@ -655,8 +782,14 @@ private:
                 auto sql = code.join('\n').trimmed();
                 sql.replace("\r\n", "\n");
                 if (!sql.isEmpty()) {
-                    output << QString{} << marker + QString::number(snippets.size()) << QString{};
-                    snippets.append(sql);
+                    const int index = snippets_.size();
+                    const bool foldable = isLongChatSql(sql);
+                    if (foldable && !expanded_.contains(index)) {
+                        output.resize(output.size() - code.size() - 1);
+                        output << chatSqlPreview(sql.split('\n'), chatSpacing(density_).previewLines) << line;
+                    }
+                    output << QString{} << marker + QString::number(index) << QString{};
+                    snippets_.append({std::move(sql), foldable});
                 }
                 delimiter.clear();
                 code.clear();
@@ -667,27 +800,28 @@ private:
         return output.join('\n');
     }
 
-    void insertSqlActions(const QString &marker, const QStringList &snippets) {
+    void insertSqlActions(const QString &marker) {
         sqlActions_.clear();
         for (auto block = document()->begin(); block.isValid(); block = block.next()) {
             const auto text = block.text();
             if (!text.startsWith(marker)) continue;
             bool valid = false;
             const auto i = text.mid(marker.size()).toInt(&valid);
-            if (!valid || i < 0 || i >= snippets.size() || isCodeBlock(block) || !isCodeBlock(block.previous()))
+            if (!valid || i < 0 || i >= snippets_.size() || isCodeBlock(block) || !isCodeBlock(block.previous()))
                 continue;
             QTextCursor cursor(block);
             QTextBlockFormat strip;
             strip.setAlignment(Qt::AlignRight);
             strip.setTopMargin(2);
-            strip.setBottomMargin(5);
+            strip.setBottomMargin(chatSpacing(density_).paragraphs);
             strip.setRightMargin(6);
             cursor.setBlockFormat(strip);
             cursor.movePosition(QTextCursor::EndOfBlock, QTextCursor::KeepAnchor);
             cursor.removeSelectedText();
-            const auto addAction = [&](bool execute, const QString &label) {
-                const QUrl url("quesail-sql:" + text + (execute ? "/run" : "/copy"));
-                sqlActions_.insert(url, {execute, snippets.at(i)});
+            const auto addAction = [&](SqlAction action, const QString &label) {
+                const QUrl url("quesail-sql:" + text +
+                               (action == SqlAction::Toggle ? "/fold" : action == SqlAction::Run ? "/run" : "/copy"));
+                sqlActions_.insert(url, {action, i});
                 QTextCharFormat link;
                 link.setAnchor(true);
                 link.setAnchorHref(url.toString());
@@ -695,10 +829,14 @@ private:
                 link.setFontUnderline(true);
                 cursor.insertText(label, link);
             };
-            addAction(false, "复制 SQL");
+            if (snippets_.at(i).foldable) {
+                addAction(SqlAction::Toggle, expanded_.contains(i) ? "折叠 SQL" : "展开 SQL");
+                cursor.insertText("    ", QTextCharFormat{});
+            }
+            addAction(SqlAction::Copy, "复制 SQL");
             if (execute_) {
                 cursor.insertText("    ", QTextCharFormat{});
-                addAction(true, "执行 SQL");
+                addAction(SqlAction::Run, "执行 SQL");
             }
         }
     }
@@ -711,9 +849,232 @@ private:
 
     QString markdown_;
     DatabaseKind dialect_ = DatabaseKind::SQLite;
+    AiChatDensity density_;
     bool complete_;
     std::function<void(const QString &)> execute_;
-    QHash<QUrl, QPair<bool, QString>> sqlActions_;
+    std::function<void()> beforeToggle_;
+    QSet<int> expanded_;
+    QList<Snippet> snippets_;
+    QHash<QUrl, QPair<SqlAction, int>> sqlActions_;
+};
+
+// Keep the individual rich-text documents and their actions, while a drag
+// across messages uses one selection in transcript order.
+class ChatTranscript final : public QScrollArea {
+public:
+    explicit ChatTranscript(bool &follow) : follow_(follow) {
+        viewport()->installEventFilter(this);
+        selectionScroll_.setInterval(30);
+        connect(&selectionScroll_, &QTimer::timeout, this, [this] {
+            if (!anchorView_ || !isVisible()) {
+                selectionScroll_.stop();
+                return;
+            }
+            auto *bar = verticalScrollBar();
+            const int y = viewport()->mapFromGlobal(pointer_).y();
+            const int step = qMax(4, bar->singleStep());
+            const int previous = bar->value();
+            bar->setValue(previous + (y < 12 ? -step : step));
+            if (bar->value() != previous)
+                selectThrough(pointer_);
+        });
+    }
+
+    void watch(QAbstractScrollArea *view) {
+        views_.removeIf([](const auto &item) { return item.isNull(); });
+        selection_.removeIf([](const auto &item) { return item.view.isNull(); });
+        views_.append(view);
+        view->installEventFilter(this);
+        view->viewport()->installEventFilter(this);
+    }
+
+    void clearSelection() {
+        clearDecorations();
+        selectionScroll_.stop();
+        anchorView_.clear();
+        anchor_ = {};
+        extending_ = false;
+    }
+
+protected:
+    bool eventFilter(QObject *watched, QEvent *event) override {
+        if (event->type() == QEvent::ShortcutOverride || event->type() == QEvent::KeyPress) {
+            const auto *key = static_cast<QKeyEvent *>(event);
+            if (!selection_.isEmpty() && key->matches(QKeySequence::Copy)) {
+                if (event->type() == QEvent::KeyPress)
+                    copySelection();
+                event->accept();
+                return true;
+            }
+            if (event->type() == QEvent::KeyPress && key->key() == Qt::Key_Escape)
+                clearSelection();
+        } else if (event->type() == QEvent::ContextMenu && !selection_.isEmpty()) {
+            QMenu menu(this);
+            menu.addAction("复制", this, &ChatTranscript::copySelection);
+            menu.exec(static_cast<QContextMenuEvent *>(event)->globalPos());
+            return true;
+        } else if (event->type() == QEvent::MouseButtonPress ||
+                   event->type() == QEvent::MouseButtonDblClick) {
+            const auto *mouse = static_cast<QMouseEvent *>(event);
+            if (mouse->button() == Qt::LeftButton) {
+                clearSelection();
+                const auto view = std::find_if(views_.cbegin(), views_.cend(), [watched](const auto &item) {
+                    return item && (item.data() == watched || item->viewport() == watched);
+                });
+                if (view != views_.cend() && event->type() == QEvent::MouseButtonPress) {
+                    anchorView_ = *view;
+                    press_ = mouse->globalPosition().toPoint();
+                    anchor_ = cursorAt(anchorView_, press_);
+                }
+            }
+        } else if (event->type() == QEvent::MouseMove && anchorView_) {
+            const auto *mouse = static_cast<QMouseEvent *>(event);
+            pointer_ = mouse->globalPosition().toPoint();
+            if (mouse->buttons().testFlag(Qt::LeftButton) &&
+                (pointer_ - press_).manhattanLength() >= QApplication::startDragDistance()) {
+                const int y = viewport()->mapFromGlobal(pointer_).y();
+                const bool atEdge = y < 12 || y >= viewport()->height() - 12;
+                if (atEdge) {
+                    follow_ = false;
+                    if (!selectionScroll_.isActive())
+                        selectionScroll_.start();
+                } else {
+                    selectionScroll_.stop();
+                }
+                const auto *page = anchorView_->viewport();
+                const int localY = page->mapFromGlobal(pointer_).y();
+                if (extending_ || localY < 0 || localY >= page->height()) {
+                    selectThrough(pointer_);
+                    return true;
+                }
+            }
+        } else if (event->type() == QEvent::MouseButtonRelease &&
+                   static_cast<QMouseEvent *>(event)->button() == Qt::LeftButton) {
+            auto *origin = anchorView_.data();
+            const bool consumedDrag = extending_ && origin;
+            if (consumedDrag)
+                selectThrough(static_cast<QMouseEvent *>(event)->globalPosition().toPoint());
+            selectionScroll_.stop();
+            anchorView_.clear();
+            anchor_ = {};
+            extending_ = false;
+            if (consumedDrag) {
+                // End Qt's native drag without activating an inline SQL link.
+                const QSignalBlocker blocker(origin);
+                const auto release = std::unique_ptr<QEvent>(event->clone());
+                QApplication::sendEvent(watched, release.get());
+                return true;
+            }
+        }
+        return QScrollArea::eventFilter(watched, event);
+    }
+
+private:
+    struct Selection {
+        QPointer<QAbstractScrollArea> view;
+        QTextCursor cursor;
+    };
+
+    template <typename F>
+    static auto withEditor(QAbstractScrollArea *view, F apply) {
+        if (auto *rich = qobject_cast<QTextEdit *>(view))
+            return apply(rich);
+        return apply(static_cast<QPlainTextEdit *>(view));
+    }
+
+    static QTextCursor cursorAt(QAbstractScrollArea *view, const QPoint &global) {
+        return withEditor(view, [&](auto *editor) {
+            return editor->cursorForPosition(editor->viewport()->mapFromGlobal(global));
+        });
+    }
+
+    void clearDecorations() {
+        for (const auto &part : selection_)
+            if (part.view)
+                withEditor(part.view, [](auto *editor) { editor->setExtraSelections({}); });
+        selection_.clear();
+    }
+
+    void selectThrough(const QPoint &point) {
+        QList<QAbstractScrollArea *> ordered;
+        for (const auto &view : views_)
+            if (view && view->isVisibleTo(this))
+                ordered.append(view);
+        std::sort(ordered.begin(), ordered.end(), [this](auto *a, auto *b) {
+            return a->mapTo(widget(), QPoint{}).y() < b->mapTo(widget(), QPoint{}).y();
+        });
+        int first = ordered.indexOf(anchorView_.data());
+        if (first < 0 || anchor_.isNull())
+            return;
+
+        if (!extending_) {
+            withEditor(anchorView_, [](auto *editor) {
+                auto cursor = editor->textCursor();
+                cursor.clearSelection();
+                editor->setTextCursor(cursor);
+            });
+            extending_ = true;
+        }
+        follow_ = false;
+        int last = 0;
+        int end = 0;
+        for (; last < ordered.size(); ++last) {
+            auto *page = ordered.at(last)->viewport();
+            const int y = page->mapFromGlobal(point).y();
+            if (y < page->height()) {
+                end = y < 0 ? 0 : cursorAt(ordered.at(last), point).position();
+                break;
+            }
+        }
+        if (last == ordered.size()) {
+            --last;
+            end = withEditor(ordered.at(last), [](auto *editor) {
+                return editor->document()->characterCount() - 1;
+            });
+        }
+        int begin = anchor_.position();
+        if (first > last || (first == last && begin > end)) {
+            std::swap(first, last);
+            std::swap(begin, end);
+        }
+
+        clearDecorations();
+        for (int i = first; i <= last; ++i) {
+            auto *view = ordered.at(i);
+            withEditor(view, [&](auto *editor) {
+                QTextCursor cursor(editor->document());
+                cursor.setPosition(i == first ? begin : 0);
+                cursor.setPosition(i == last ? end : editor->document()->characterCount() - 1,
+                                   QTextCursor::KeepAnchor);
+                if (!cursor.hasSelection())
+                    return;
+                QTextEdit::ExtraSelection mark;
+                mark.cursor = cursor;
+                mark.format.setBackground(editor->palette().highlight());
+                mark.format.setForeground(editor->palette().highlightedText());
+                editor->setExtraSelections({mark});
+                selection_.append({view, cursor});
+            });
+        }
+    }
+
+    void copySelection() const {
+        QStringList text;
+        for (const auto &part : selection_)
+            if (part.view && part.cursor.hasSelection())
+                text.append(part.cursor.selection().toPlainText());
+        if (!text.isEmpty())
+            QApplication::clipboard()->setText(text.join("\n\n"));
+    }
+
+    bool &follow_;
+    QList<QPointer<QAbstractScrollArea>> views_;
+    QList<Selection> selection_;
+    QPointer<QAbstractScrollArea> anchorView_;
+    QTextCursor anchor_;
+    QPoint press_, pointer_;
+    QTimer selectionScroll_;
+    bool extending_ = false;
 };
 
 struct MentionMatches {
@@ -889,7 +1250,7 @@ AiAssistant::AiAssistant(const QString &directory, Context context, Profiles pro
         const auto workspace = localStorePath(directory_);
         models_ = loadAiProfiles(workspace);
         chatPreferences_ = loadAiAssistantPreferences(workspace);
-        applyChatFont();
+        applyChatAppearance();
         setDefaultMode();
         loadHistory();
     } catch (const std::exception &) {
@@ -970,23 +1331,37 @@ bool AiAssistant::isBusy() const {
 }
 
 void AiAssistant::complete(const QString &answer) {
-    finishTurn(answer);
+    if (!pending_)
+        return;
+    if (!answer.isEmpty()) {
+        if (!QStringView(answer).startsWith(QStringView(pending_->answer).left(streamedLength_)))
+            streamedLength_ = 0;
+        pending_->answer = answer;
+    }
+    if (streamedLength_ >= pending_->answer.size()) {
+        finishTurn();
+        return;
+    }
+    // Bound the time between the provider finishing and the completed reply.
+    streamDrainFrames_ = pending_->answer.size() > 24000 ? 6 : 12;
+    if (!renderTimer_->isActive())
+        renderPartialAnswer();
 }
 
-void AiAssistant::finishTurn(const QString &answer, const QString &error) {
+void AiAssistant::finishTurn(const QString &error) {
     if (!pending_)
         return;
     renderTimer_->stop();
-    if (!answer.isEmpty())
-        pending_->answer = answer;
+    streamedLength_ = 0;
+    streamDrainFrames_ = 0;
     pending_->error = error;
     pending_->trace = trace_->toPlainText().left(32000);
     const auto directSql = error.isEmpty() && !pending_->directId.isEmpty() ?
         aiExecutableSql(pending_->answer) : QString{};
     if (!pending_->directId.isEmpty() && directSql.isEmpty()) {
         pending_->directState = "not_run";
-        if (error.isEmpty())
-            pending_->directDetail = "自动执行需要模型单独返回一段完整的 SQL。";
+        if (error.isEmpty() && !aiSqlDraft(pending_->answer).isEmpty())
+            pending_->directDetail = "已生成草稿。打开查询页后可核对并手动运行。";
     }
     turns_.append(std::move(*pending_));
     pending_.reset();
@@ -1027,9 +1402,10 @@ void AiAssistant::finishTurn(const QString &answer, const QString &error) {
         const auto context = turns_.back().context;
         setDirectState(id, "running");
         const QPointer<AiAssistant> self(this);
-        const auto detail = executeDirect_ ? executeDirect_(context, directSql, [self, id](const QString &state) {
+        const auto detail = executeDirect_ ? executeDirect_(context, directSql, [self, id](const QString &state, const QString &error) {
             if (self)
-                self->setDirectState(id, state, state == "blocked" ? QString("执行前的目标范围或授权已变化。") : QString{});
+                self->setDirectState(id, state, state == "blocked" && error.isEmpty() ?
+                                     QStringLiteral("执行前的目标范围或授权已变化。") : error);
         }) : QString("查询执行器暂不可用。");
         if (self && !detail.isEmpty())
             self->setDirectState(id, "blocked", detail);
@@ -1037,7 +1413,7 @@ void AiAssistant::finishTurn(const QString &answer, const QString &error) {
 }
 
 void AiAssistant::fail(const QString &error) {
-    finishTurn({}, error);
+    finishTurn(error);
 }
 
 QString AiAssistant::activeModelName(const AiProfile &profile) const {
@@ -1400,8 +1776,11 @@ void AiAssistant::populateContextScopes(bool schema) {
     }
 
     picker->clear();
-    picker->addItem(schema ? "默认模式" : "连接默认数据库", QString{});
-    const auto scopeIcon = quickActionIcon(schema ? Icon::Tables : Icon::Database, false);
+    const auto scopeIcon = schema ? objectIcon("schema") : quickActionIcon(Icon::Database, false);
+    if (schema)
+        picker->addItem(scopeIcon, "默认模式", QString{});
+    else
+        picker->addItem("连接默认数据库", QString{});
     for (const auto &name : names)
         picker->addItem(scopeIcon, redis ? "db" + name : name, name);
     picker->addItem(quickActionIcon(Icon::Edit, false),
@@ -1700,10 +2079,10 @@ QWidget *AiAssistant::createQuestionPage() {
     page->setStyleSheet(R"(
         QWidget#aiConversation, QScrollArea#aiTranscript, QWidget#aiTranscriptBody,
         QWidget#aiTranscriptTurn, QScrollArea#aiTranscript > QWidget > QWidget { background: palette(base); }
-        QTextBrowser#aiResponse, QTextBrowser#aiPendingResponse { background: transparent; color: #193047; border: 0; padding: 0; }
+        QTextBrowser#aiResponse, QTextBrowser#aiPendingResponse, QTextBrowser#aiAsked { background: transparent; color: #193047; border: 0; padding: 0; }
         QFrame#aiHeader { border-bottom: 1px solid #dbe5ee; }
         QLabel[aiSecondary="true"] { color: #526c81; }
-        QLabel#aiAsked { background: #eaf2f8; color: #18324b; padding: 6px 8px; border-radius: 6px; }
+        QFrame#aiAskedBubble { background: #eaf2f8; border: 0; border-radius: 6px; }
         QFrame#aiSqlAction { background: #f4f8fb; border: 0; border-radius: 8px; }
         QLabel#aiSqlTitle { color: #18324b; font-weight: 600; }
         QPushButton#aiSqlCopy { color: #456079; border: 1px solid transparent; border-radius: 5px;
@@ -1715,7 +2094,10 @@ QWidget *AiAssistant::createQuestionPage() {
         QPushButton#aiSqlConfirm:hover { background: #125984; }
         QPushButton#aiSqlConfirm:focus { border-color: #72b8e6; }
         QPushButton#aiSqlConfirm:disabled { color: #526c81; background: #e5eef5; border-color: #e5eef5; }
-        QPlainTextEdit#aiSqlText { background: #edf4f9; border: 0; border-radius: 5px; padding: 4px; }
+        QPlainTextEdit#aiSqlText { background: #edf4f9; border: 0; border-radius: 5px; padding: 2px; }
+        QWidget#aiSqlResizeHandle { background: transparent; border-radius: 3px; }
+        QWidget#aiSqlResizeHandle:hover, QWidget#aiSqlResizeHandle:focus { background: #e1ecf5; }
+        QFrame#aiSqlGrip { background: #9bb3c8; border-radius: 1px; }
         QPlainTextEdit#aiToolTrace { background: palette(base); border: 0; padding: 3px 6px; }
         QLabel#aiStatus { color: #526c81; padding: 0 4px; }
         QFrame#aiComposer { background: palette(base); border: 1px solid #dbe5ee; border-radius: 10px; }
@@ -1804,7 +2186,7 @@ QWidget *AiAssistant::createQuestionPage() {
     emptyLayout->addWidget(emptyHint);
     emptyLayout->addStretch();
 
-    transcriptScroll_ = new QScrollArea;
+    transcriptScroll_ = new ChatTranscript(followTranscript_);
     transcriptScroll_->setObjectName("aiTranscript");
     transcriptScroll_->setAccessibleName("会话记录");
     transcriptScroll_->setWidgetResizable(true);
@@ -1940,6 +2322,7 @@ QWidget *AiAssistant::createQuestionPage() {
     composerLayout->addLayout(scopeRow);
 
     attachmentsLabel_ = plainLabel();
+    attachmentsLabel_->setObjectName("aiAttachmentSummary");
     attachmentsLabel_->setProperty("aiSecondary", true);
     attachmentsLabel_->hide();
     composerLayout->addWidget(attachmentsLabel_);
@@ -2134,25 +2517,30 @@ QWidget *AiAssistant::createQuestionPage() {
     addMode(Icon::Database, "agent/documents", "浏览集合和查询文档",
             "Use the authorized MongoDB collection and document tools with concise filters and projections.");
     addMode(Icon::Tables, "agent/schema", "查看表结构",
-            "Use authorized read-only metadata tools to inspect the requested table structure.");
+            "Use authorized read-only metadata tools to inspect the requested table structure. "
+            "Where available, use quesail_schemas to verify the current database and exact schema spelling, including empty schemas.");
     addMode(Icon::Run, "agent/execute", "执行并解释",
             "When the current user message explicitly supplies or asks to run a SQL query, use the authorized "
-            "quesail_query tool for one read-only query, then explain its actual result. If the tool or scope "
-            "cannot execute the SQL, explain the limitation without claiming execution.",
-            "执行一条已授权的只读 SQL，并解释实际结果。");
+            "quesail_query tool within its configured read-only statement limit, then explain the actual results. "
+            "If the tool or scope cannot execute the SQL, explain the limitation without claiming execution.",
+            "执行已授权的只读 SQL，并解释实际结果。");
     addMode(Icon::NewQuery, "agent/draft", "生成 SQL 草稿",
             "Generate SQL for the latest request using the provided context. Return a SQL draft without executing it.",
             "使用已附加的上下文生成 SQL 草稿，无需调用数据库工具。");
     addMode(Icon::Protection, "agent/review", "申请写入审核",
             "When the current user explicitly requests a database change, confirm the current target using "
             "quesail_connections, which is bound to the active conversation. Submit related supported changes "
-            "in one ordered script using quesail_propose_sql, up to 12 statements when the permission allows it. "
+            "in one ordered script using quesail_propose_sql, within the configured size and authorization limits. "
             "Report the pending review instead of claiming the script ran.",
             "在当前对话提交 SQL 审核。");
     addMode(Icon::Run, "agent/direct", "直接执行 SQL",
             "For a database change explicitly requested in the latest user message, use the bound database scope "
             "and authorized read tools as needed. Return exactly one fenced sql block with the executable DML or DDL "
             "as the entire final reply, without commentary. Quesail will attempt to run that SQL automatically. "
+            "Use individually scoped statements within the configured limits. With Full Access on PostgreSQL or HighGo, "
+            "use the selected schema to qualify COMMENT ON targets, CREATE MATERIALIZED VIEW and supported ALTER SEQUENCE. "
+            "For a DO block, dynamically generated SQL or a larger "
+            "script, explain that it needs manual execution and put the draft after that explanation. "
             "For a request to explain, preview, or generate an example, or if the target is ambiguous, answer in prose "
             "without a fenced SQL block. Do not create a review or claim that SQL already ran.",
             "发送后自动执行当前库授权的 SQL。高风险语句遵循查询安全设置。");
@@ -2300,7 +2688,7 @@ QWidget *AiAssistant::createQuestionPage() {
         client_->cancel();
         agent_->cancel();
         local_->cancel();
-        finishTurn({}, "已停止本次 AI 请求。");
+        finishTurn("已停止本次 AI 请求。");
     });
     connect(question_, &QPlainTextEdit::textChanged, this, &AiAssistant::refreshSendButton);
     refreshSendButton();
@@ -2632,7 +3020,7 @@ void AiAssistant::refreshContext() {
         const auto scopeName = isCqlFamily(context.driver) ? QStringLiteral("Keyspace") :
             context.driver == DatabaseKind::BigQuery ? QStringLiteral("数据集") : QStringLiteral("Schema");
         const auto schemaName = context.schema.isEmpty() ? scopeName : context.schema;
-        showAiScopeChoice(schemaPicker_, quickActionIcon(Icon::Tables, false), schemaName, context.schema);
+        showAiScopeChoice(schemaPicker_, objectIcon("schema"), schemaName, context.schema);
         schemaPicker_->setAccessibleName("目标 " + scopeName);
         schemaPicker_->setToolTip(context.schema.isEmpty() ? "选择 " + scopeName : context.schema.toHtmlEscaped());
     }
@@ -2680,30 +3068,41 @@ QWidget *AiAssistant::appendTranscriptTurn(const Turn &turn, bool waiting) {
     entry->setObjectName("aiTranscriptTurn");
     auto *layout = new QVBoxLayout(entry);
     layout->setContentsMargins(0, 0, 0, 0);
-    layout->setSpacing(5);
-    auto *asked = plainLabel(turn.question);
+    const auto density = chatPreferences_.density;
+    const auto spacing = chatSpacing(density);
+    layout->setSpacing(spacing.items);
+    auto *asked = new ChatReply(chatFont_, density);
     asked->setObjectName("aiAsked");
-    asked->setTextInteractionFlags(Qt::TextSelectableByMouse);
-    asked->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+    asked->setAccessibleName("提问");
+    asked->setTextInteractionFlags(Qt::TextSelectableByMouse | Qt::TextSelectableByKeyboard);
+    asked->setPlainText(turn.question);
+    auto *transcript = static_cast<ChatTranscript *>(transcriptScroll_);
+    transcript->watch(asked);
+    auto *bubble = new QFrame;
+    bubble->setObjectName("aiAskedBubble");
+    auto *bubbleLayout = new QVBoxLayout(bubble);
+    bubbleLayout->setContentsMargins(7, spacing.bubblePadding, 7, spacing.bubblePadding);
+    bubbleLayout->addWidget(asked);
     auto *questionRow = new QHBoxLayout;
     questionRow->setContentsMargins(12, 0, 0, 0);
-    questionRow->addWidget(asked, 1);
+    questionRow->addWidget(bubble, 1);
     layout->addLayout(questionRow);
 
     const bool displayDirectSql = !waiting && turn.error.isEmpty() && !turn.directId.isEmpty();
     const auto executableSql = displayDirectSql ? aiExecutableSql(turn.answer) : QString{};
     const auto directSql = displayDirectSql && executableSql.isEmpty() ?
-        aiSqlDraft(turn.answer, true) : executableSql;
+        aiSqlDraft(turn.answer) : executableSql;
     if (waiting) {
         streamStatus_ = plainLabel(agentMode() ? "Agent 正在处理" : "正在等待回复");
         streamStatus_->setProperty("aiSecondary", true);
         layout->addWidget(streamStatus_);
-        auto *reply = new ChatReply(chatFont_);
+        auto *reply = new ChatReply(chatFont_, density);
         reply->setObjectName("aiPendingResponse");
         reply->setAccessibleName("正在生成的回复");
         reply->hide();
         pendingReply_ = reply;
         layout->addWidget(reply);
+        transcript->watch(reply);
     } else {
         if (executableSql.isEmpty()) {
             std::function<void(const QString &)> execute;
@@ -2717,7 +3116,10 @@ QWidget *AiAssistant::appendTranscriptTurn(const Turn &turn, bool waiting) {
                         setStatus("当前无法执行此 SQL。可复制代码并在选定的查询页运行。");
                 };
             }
-            auto *reply = new ChatReply(chatFont_, true, std::move(execute));
+            auto *reply = new ChatReply(chatFont_, density, true, std::move(execute), [this, transcript] {
+                followTranscript_ = false;
+                transcript->clearSelection();
+            });
             reply->setObjectName("aiResponse");
             reply->setAccessibleName(turn.error.isEmpty() ? "AI 回复" : "请求未完成");
             if (!turn.answer.isEmpty())
@@ -2725,6 +3127,7 @@ QWidget *AiAssistant::appendTranscriptTurn(const Turn &turn, bool waiting) {
             else
                 reply->setPlainText(turn.error);
             layout->addWidget(reply);
+            transcript->watch(reply);
         }
         if (!turn.answer.isEmpty() && !turn.error.isEmpty()) {
             auto *feedback = plainLabel(turn.error);
@@ -2735,19 +3138,8 @@ QWidget *AiAssistant::appendTranscriptTurn(const Turn &turn, bool waiting) {
         actionRow->setContentsMargins(0, 0, 0, 0);
         actionRow->setSpacing(5);
         const auto sql = turn.error.isEmpty() && directSql.isEmpty() ? aiSqlDraft(turn.answer) : QString{};
-        if (!sql.isEmpty()) {
-            auto *open = new PushButton(quickActionIcon(Icon::NewQuery, false), "打开 SQL 草稿");
-            open->setObjectName("aiOpenDraft");
-            const auto target = contextTitle(turn.context);
-            open->setToolTip(target.isEmpty() ? QStringLiteral("打开未绑定连接的 SQL 草稿") :
-                               QStringLiteral("原查询范围 · %1").arg(target).toHtmlEscaped());
-            open->setEnabled(!isBusy());
-            actionRow->addWidget(open);
-            connect(open, &QPushButton::clicked, this, [this, sql, context = turn.context] {
-                if (!openDraft_(context, sql, chatPreferences_.draftTarget))
-                    setStatus("原连接已更改或不存在。请选择查询连接后粘贴 SQL 草稿。");
-            });
-        }
+        if (!sql.isEmpty())
+            actionRow->addWidget(sqlDraftButton(turn.context, sql));
         if (!turn.trace.isEmpty()) {
             auto *details = iconButton(Icon::Tasks, "查看此轮执行过程");
             details->setObjectName("aiTurnTrace");
@@ -2787,8 +3179,11 @@ QWidget *AiAssistant::appendTranscriptTurn(const Turn &turn, bool waiting) {
             layout->addWidget(createReviewCard(record));
     }
     if (!directSql.isEmpty()) {
-        auto *card = createSqlCard("执行 SQL", contextTitle(turn.context), directSql, turn.context.driver, turn.directId, true);
+        auto *card = createSqlCard(executableSql.isEmpty() ? "SQL 草稿" : "执行 SQL",
+                                   contextTitle(turn.context), directSql, turn.context.driver, turn.directId, true);
         card->setToolTip(turn.context.database.toHtmlEscaped());
+        auto *open = sqlDraftButton(turn.context, directSql, AiDraftTarget::NewQuery);
+        static_cast<QVBoxLayout *>(card->layout())->addWidget(open, 0, Qt::AlignLeft);
         updateSqlCard(card, turn.directState, turn.directDetail);
         layout->addWidget(card);
     } else if (!waiting && !turn.directId.isEmpty() && turn.error.isEmpty()) {
@@ -2801,6 +3196,7 @@ QWidget *AiAssistant::appendTranscriptTurn(const Turn &turn, bool waiting) {
 }
 
 void AiAssistant::rebuildTranscript() {
+    static_cast<ChatTranscript *>(transcriptScroll_)->clearSelection();
     while (transcriptLayout_->count() > 1) {
         auto *item = transcriptLayout_->takeAt(0);
         delete item->widget();
@@ -2837,18 +3233,17 @@ void AiAssistant::scrollTranscriptToEnd() {
 void AiAssistant::appendAnswerDelta(const QString &text) {
     if (!pending_ || text.isEmpty() || pending_->answer.size() + text.size() > 1024 * 1024)
         return;
-    const bool first = pending_->answer.isEmpty();
     pending_->answer += text;
-    if (first)
+    if (!renderTimer_->isActive())
         renderPartialAnswer();
-    else if (!renderTimer_->isActive())
-        renderTimer_->start(pending_->answer.size() < 24000 ? 55 : 225);
 }
 
 void AiAssistant::resetPartialAnswer() {
     if (!pending_ || !pendingReply_)
         return;
     renderTimer_->stop();
+    streamedLength_ = 0;
+    streamDrainFrames_ = 0;
     pending_->answer.clear();
     pendingReply_->hide();
     streamStatus_->setText(agentMode() ? "Agent 正在处理工具结果" : "正在等待回复");
@@ -2856,10 +3251,32 @@ void AiAssistant::resetPartialAnswer() {
 }
 
 void AiAssistant::renderPartialAnswer() {
-    if (!pending_ || !pendingReply_ || pending_->answer.isEmpty())
+    if (!pending_ || !pendingReply_)
         return;
+    const auto remaining = QStringView(pending_->answer).mid(streamedLength_);
+    if (remaining.isEmpty()) {
+        if (streamDrainFrames_)
+            finishTurn();
+        return;
+    }
+    // Show individual graphemes as they arrive. Catch up when a provider
+    // delivers a burst, and drain the final text in a bounded number of frames.
+    const bool draining = streamDrainFrames_ > 0;
+    qsizetype advance = remaining.size();
+    if (streamDrainFrames_ != 1) {
+        const auto frames = draining ? streamDrainFrames_-- : 24;
+        const auto batch = qMax<qsizetype>(1, (remaining.size() + frames - 1) / frames);
+        QTextBoundaryFinder graphemes(QTextBoundaryFinder::Grapheme, remaining);
+        for (qsizetype i = 0; i < batch; ++i) {
+            const auto next = graphemes.toNextBoundary();
+            if (next < 0)
+                break;
+            advance = next;
+        }
+    }
+    streamedLength_ += advance;
     streamStatus_->hide();
-    auto markdown = pending_->answer;
+    auto markdown = pending_->answer.left(streamedLength_);
     // Markdown parsers differ on an open fence. Close it only in the preview.
     static const QRegularExpression fence(QStringLiteral(R"(^[ \t]{0,3}(`{3,}|~{3,})([^\n]*)$)"),
                                          QRegularExpression::MultilineOption);
@@ -2880,6 +3297,8 @@ void AiAssistant::renderPartialAnswer() {
     pendingReply_->show();
     if (followTranscript_)
         scrollTranscriptToEnd();
+    // Pace subsequent deltas too, including those arriving between frames.
+    renderTimer_->start(streamedLength_ < 12000 ? 24 : streamedLength_ < 24000 ? 48 : 150);
 }
 
 void AiAssistant::reloadModelSettings() {
@@ -2898,7 +3317,7 @@ void AiAssistant::reloadModelSettings() {
                 ++it;
         }
         updateAttachmentSummary();
-        applyChatFont();
+        applyChatAppearance();
         refreshModelPicker();
         refreshContext();
     } catch (const std::exception &) {
@@ -2907,7 +3326,7 @@ void AiAssistant::reloadModelSettings() {
     }
 }
 
-void AiAssistant::applyChatFont() {
+void AiAssistant::applyChatAppearance() {
     chatFont_ = QApplication::font();
     if (!chatPreferences_.fontFamily.isEmpty())
         chatFont_.setFamily(chatPreferences_.fontFamily);
@@ -2919,10 +3338,33 @@ void AiAssistant::applyChatFont() {
         QString("QPlainTextEdit#aiQuestion { font-family: \"%1\"; font-size: %2pt; }")
             .arg(family).arg(qMax(8, chatFont_.pointSize())));
     question_->document()->setDefaultFont(chatFont_);
-    for (auto *browser : transcriptScroll_->findChildren<QTextBrowser *>("aiResponse"))
-        static_cast<ChatReply *>(browser)->setChatFont(chatFont_);
-    if (pendingReply_)
-        static_cast<ChatReply *>(pendingReply_)->setChatFont(chatFont_);
+    const auto density = chatPreferences_.density;
+    const auto spacing = chatSpacing(density);
+    transcriptLayout_->setSpacing(spacing.turns);
+    for (auto *turn : transcriptScroll_->findChildren<QWidget *>("aiTranscriptTurn"))
+        turn->layout()->setSpacing(spacing.items);
+    for (auto *bubble : transcriptScroll_->findChildren<QFrame *>("aiAskedBubble"))
+        bubble->layout()->setContentsMargins(7, spacing.bubblePadding, 7, spacing.bubblePadding);
+    for (auto *card : transcriptScroll_->findChildren<QFrame *>("aiSqlAction"))
+        card->layout()->setSpacing(spacing.items);
+    for (const auto *name : {"aiAsked", "aiResponse", "aiPendingResponse"})
+        for (auto *browser : transcriptScroll_->findChildren<QTextBrowser *>(name))
+            static_cast<ChatReply *>(browser)->setAppearance(chatFont_, density);
+}
+
+QPushButton *AiAssistant::sqlDraftButton(const AiQueryContext &context, const QString &sql,
+                                        std::optional<AiDraftTarget> target) {
+    auto *button = new PushButton(quickActionIcon(Icon::NewQuery, false), "打开 SQL 草稿");
+    button->setObjectName("aiOpenDraft");
+    const auto scope = contextTitle(context);
+    button->setToolTip(scope.isEmpty() ? QStringLiteral("打开未绑定连接的 SQL 草稿") :
+                       QStringLiteral("原查询范围 · %1").arg(scope).toHtmlEscaped());
+    button->setEnabled(!isBusy());
+    connect(button, &QPushButton::clicked, this, [this, context, sql, target] {
+        if (!openDraft_(context, sql, target.value_or(chatPreferences_.draftTarget)))
+            setStatus("原连接已更改或不存在。请选择查询连接后粘贴 SQL 草稿。");
+    });
+    return button;
 }
 
 QFrame *AiAssistant::createSqlCard(const QString &title, const QString &target, const QString &sql,
@@ -2931,13 +3373,27 @@ QFrame *AiAssistant::createSqlCard(const QString &title, const QString &target, 
     card->setObjectName("aiSqlAction");
     card->setProperty("sqlId", id);
     card->setProperty("direct", direct);
+    card->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Maximum);
     auto *layout = new QVBoxLayout(card);
-    layout->setContentsMargins(10, 9, 10, 9);
-    layout->setSpacing(6);
+    layout->setContentsMargins(8, 5, 8, 6);
+    layout->setSpacing(chatSpacing(chatPreferences_.density).items);
     auto *header = new QHBoxLayout;
+    header->setSpacing(7);
     auto *heading = plainLabel(title);
     heading->setObjectName("aiSqlTitle");
-    header->addWidget(heading, 1);
+    heading->setWordWrap(false);
+    header->addWidget(heading);
+    if (target.isEmpty()) {
+        header->addStretch();
+    } else {
+        auto *scope = plainLabel(target);
+        scope->setObjectName("aiSqlTarget");
+        scope->setProperty("aiSecondary", true);
+        scope->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+        scope->setTextInteractionFlags(Qt::TextSelectableByMouse);
+        scope->setToolTip(target.toHtmlEscaped());
+        header->addWidget(scope, 1);
+    }
     auto *copy = new PushButton(quickActionIcon(Icon::Copy, false), "复制 SQL");
     copy->setObjectName("aiSqlCopy");
     copy->setAccessibleName("复制完整 SQL");
@@ -2954,10 +3410,8 @@ QFrame *AiAssistant::createSqlCard(const QString &title, const QString &target, 
     });
     header->addWidget(copy);
     layout->addLayout(header);
-    for (const auto &text : {target, reason}) {
-        if (text.isEmpty())
-            continue;
-        auto *detail = plainLabel(text);
+    if (!reason.isEmpty()) {
+        auto *detail = plainLabel(reason);
         detail->setProperty("aiSecondary", true);
         detail->setTextInteractionFlags(Qt::TextSelectableByMouse);
         layout->addWidget(detail);
@@ -2970,20 +3424,61 @@ QFrame *AiAssistant::createSqlCard(const QString &title, const QString &target, 
     script->setFrameShape(QFrame::NoFrame);
     installSqlTextAppearance(*script);
     script->setLineWrapMode(QPlainTextEdit::WidgetWidth);
-    appendSqlToLog(*script, sql, driver);
-    script->moveCursor(QTextCursor::Start);
-    script->setFixedHeight(qBound(55, script->fontMetrics().lineSpacing() * script->blockCount() + 20, 156));
-    layout->addWidget(script);
+    static_cast<ChatTranscript *>(transcriptScroll_)->watch(script);
+    auto *preview = new QVBoxLayout;
+    preview->setSpacing(0);
+    preview->addWidget(script);
+    auto *grip = new SqlCardResizeHandle(*script, [this] { followTranscript_ = false; });
+    preview->addWidget(grip);
+    layout->addLayout(preview);
+    if (isLongChatSql(sql)) {
+        auto *fold = new PushButton(quickActionIcon(Icon::Unfold, false), "展开 SQL");
+        fold->setObjectName("aiSqlFold");
+        fold->setCheckable(true);
+        header->insertWidget(header->count() - 1, fold);
+        const auto collapsed = chatSqlPreview(sql.split('\n'), 5);
+        const auto showSql = [script, grip, fold, sql, collapsed, driver](bool expanded) {
+            script->clear();
+            appendSqlToLog(*script, expanded ? sql : collapsed, driver);
+            script->moveCursor(QTextCursor::Start);
+            const int rows = qMin(script->blockCount(), expanded ? 12 : 5);
+            script->setFixedHeight(qBound(44, script->fontMetrics().lineSpacing() * rows + 12, expanded ? 260 : 124));
+            grip->setVisible(expanded);
+            fold->setIcon(quickActionIcon(expanded ? Icon::Fold : Icon::Unfold, false));
+            fold->setText(expanded ? "折叠 SQL" : "展开 SQL");
+        };
+        connect(fold, &QPushButton::toggled, this, [this, showSql](bool expanded) {
+            followTranscript_ = false;
+            static_cast<ChatTranscript *>(transcriptScroll_)->clearSelection();
+            showSql(expanded);
+        });
+        showSql(false);
+    } else {
+        appendSqlToLog(*script, sql, driver);
+        script->moveCursor(QTextCursor::Start);
+        script->setFixedHeight(qBound(44, script->fontMetrics().lineSpacing() * qMin(script->blockCount(), 6) + 12, 124));
+    }
 
     auto *status = new QHBoxLayout;
     status->setSpacing(5);
     auto *glyph = new QLabel;
     glyph->setObjectName("aiSqlStateIcon");
-    glyph->setFixedSize(15, 15);
+    glyph->setAlignment(Qt::AlignCenter);
     status->addWidget(glyph, 0, Qt::AlignTop);
     auto *state = plainLabel();
     state->setObjectName("aiSqlState");
+    state->setAlignment(Qt::AlignLeading | Qt::AlignTop);
+    state->setTextInteractionFlags(Qt::TextSelectableByMouse | Qt::TextSelectableByKeyboard);
     status->addWidget(state, 1);
+    auto *copyError = iconButton(Icon::Copy, "复制错误");
+    copyError->setObjectName("aiSqlCopyError");
+    copyError->setIconSize(QSize(13, 13));
+    copyError->setFixedSize(21, 20);
+    copyError->hide();
+    status->addWidget(copyError, 0, Qt::AlignTop);
+    connect(copyError, &QPushButton::clicked, state, [state] {
+        QApplication::clipboard()->setText(state->text());
+    });
     layout->addLayout(status);
     if (!direct) {
         auto *actions = new QHBoxLayout;
@@ -3258,15 +3753,20 @@ QJsonArray AiAssistant::messages(const AiQueryContext &context) const {
                      " Only a successful tool result is evidence of execution.");
         messages.replace(0, QJsonObject{{"role", "system"}, {"content", system}});
     }
-    const auto task = mode_->currentData(operationInstructionRole).toString();
+    auto task = mode_->currentData(operationInstructionRole).toString();
+    const auto operation = mode_->currentData().toString();
+    if (operation == "agent/direct" || operation == "agent/review")
+        task += QStringLiteral(" This workspace allows at most %1 SQL statements and %2 UTF-8 bytes per batch.")
+            .arg(chatPreferences_.sqlStatementLimit).arg(chatPreferences_.sqlByteLimit);
     if (includeHistory_->isChecked() || !task.isEmpty() ||
         !chatPreferences_.globalPrompt.isEmpty() || !activeTemplates_.isEmpty()) {
         auto system = messages.first().toObject();
         auto content = system.value("content").toString();
         if (includeHistory_->isChecked())
             content += "\nUse earlier turns as conversational context. A historicalDatabaseContext field describes an earlier target. "
-                       "Quesail desktop SQL status records what happened after an earlier reply. "
-                       "Use only the latest request's database and schema for the current operation.";
+                       "Quesail desktop SQL status records what happened after an earlier reply. The state not_run "
+                       "means no SQL was sent to the database. Describe statuses in the user's language without "
+                       "quoting internal identifiers. Use only the latest request's database and schema for the current operation.";
         if (!task.isEmpty())
             content += "\nSelected operation, subject to the preceding scope and tool rules:\n" + task;
         if (!chatPreferences_.globalPrompt.isEmpty())
@@ -3573,7 +4073,7 @@ void AiAssistant::updateAttachmentSummary() {
     QStringList attached;
     if (!fileName_.isEmpty())
         attached.append(fileName_);
-    const QVector<QPair<QCheckBox *, QString>> options{{includeSelection_, "SQL 选区"}, {includeCurrentSql_, "当前 SQL"}, {includeSchema_, "表结构"},
+    const QVector<QPair<QCheckBox *, QString>> options{{includeSelection_, "SQL 选区"}, {includeCurrentSql_, "当前 SQL"},
         {includeError_, "查询错误"}, {includeResult_, "结果预览"}};
     for (const auto &option : options) {
         if (option.first->isChecked())

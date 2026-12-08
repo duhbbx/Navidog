@@ -796,6 +796,7 @@ ModelDdl lowerDdl(const Compilation &c, StatementKind kind, const DdlSyntax &in,
   if (in.mariaDbSequenceType)
     out.mariaDbSequenceType = std::make_shared<const BasicTypeSpec<std::vector<std::string>>>(
         lowerTypeSpec(c, *in.mariaDbSequenceType));
+  out.postgresSequenceType = in.postgresSequenceType;
   if (in.h2SequenceType)
     out.h2SequenceType = std::make_shared<const BasicTypeSpec<std::vector<std::string>>>(
         lowerTypeSpec(c, *in.h2SequenceType));

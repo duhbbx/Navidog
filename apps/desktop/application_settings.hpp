@@ -1,4 +1,5 @@
 #pragma once
+#include "quesail/sql_file_task.hpp"
 #include "quesail/ai_profiles.hpp"
 #include <QHash>
 #include "workspace_tab_settings.hpp"
@@ -36,6 +37,8 @@ struct ApplicationSettings {
        autoMetadata = true, editorCompletion = true, automaticUpdateCheck = true;
   int completionMinPrefix = 1;
   int editorFontSize = 12, editorIndentWidth = 4, queryRowLimit = 1000;
+  int queryStatementLimit = quesail::sql::defaultQueryStatements;
+  int sqlFileStatementLimit = quesail::defaultSqlFileStatements;
   quesail::QuerySafetyPolicy querySafety;
   DatabaseConsoleSettings databaseConsole;
   ObjectNavigationSettings objectNavigation;

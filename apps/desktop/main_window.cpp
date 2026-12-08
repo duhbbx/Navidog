@@ -332,6 +332,13 @@ MainWindow::MainWindow(const QString &dataDirectory, QWidget *parent,
     editorSqlTools_ = std::make_unique<EditorSqlTools>(
         profiles_, *metadata_, preferences_, quesail::localStorePath(dataDirectory_));
     snippets_ = new QuerySnippetController(quesail::localStorePath(dataDirectory_),*navigation_,this);
+    connect(navigation_, &NavigationPane::queryLibraryRefreshRequested, this, [this] {
+        try {
+            snippets_->reload();
+        } catch (const std::exception &error) {
+            showError("刷新查询库失败", QString::fromUtf8(error.what()));
+        }
+    });
     connect(snippets_,&QuerySnippetController::queryRequested,this,[this](const QString &sql,const QString &profile,const QString &db){newQuery(sql,profile,db);});
     connect(snippets_,&QuerySnippetController::errorOccurred,this,&MainWindow::showError);
     connect(snippets_, &QuerySnippetController::paneRequested, this, [this](QuerySnippetPane *pane) {
@@ -372,7 +379,7 @@ MainWindow::MainWindow(const QString &dataDirectory, QWidget *parent,
          [path = quesail::localStorePath(dataDirectory_)](const QString &profile,const QString &database,const QString &sql) {
              return expandStoredQuerySnippets(path,profile,database,sql);
          }},
-        preferences_.querySafety, this);
+        preferences_.querySafety, preferences_.queryStatementLimit, this);
     connect(querySessions_, &QuerySessionController::activityChanged,
             this, &MainWindow::refreshWorkspaceActivity);
     connect(querySessions_, &QuerySessionController::operationFinished,
@@ -1116,7 +1123,7 @@ void MainWindow::openAiAssistant() {
                 const auto authorized = quesail::authorizeAgentReview(workspace, reviewId, sql, true);
                 if (authorized.isEmpty())
                     return false;
-                const auto finished = [workspace, reviewId](const QString &state) {
+                const auto finished = [workspace, reviewId](const QString &state, const QString &) {
                     try {
                         quesail::updateAgentReviewResult(workspace, reviewId, state == "blocked" ? "cancelled" : state);
                     } catch (const std::exception &) {}
@@ -1126,7 +1133,7 @@ void MainWindow::openAiAssistant() {
                         return quesail::canExecuteAgentReview(workspace, reviewId, sql, profile, database, schema);
                     }, finished))
                     return true;
-                finished("cancelled");
+                finished("cancelled", {});
             } catch (const std::exception &) {}
             return false;
         };
@@ -1195,14 +1202,9 @@ void MainWindow::openAiAssistant() {
                 if (connectionController_->sshEnvironment(*profile) == quesail::SshEnvironment::Production ||
                     quesail::agentIsProtectedConnection(*profile, workspace))
                     return "目标连接受保护。";
-                const auto permission = quesail::agentReviewPermission(quesail::loadAgentPolicy(workspace),
-                                                                       *profile, context.database);
-                if (permission < quesail::AgentPermission::DataWrite)
-                    return "当前库缺少「数据读写」或「完全访问」授权。";
-                if (!quesail::canExecuteAgentDirectSql(workspace, sql, *profile, context.database, context.schema))
-                    return permission == quesail::AgentPermission::DataWrite ?
-                        QString("「数据读写」仅允许受支持的插入和带有效筛选的更新或删除。") :
-                        QString("请检查 SQL 方言、目标范围及脚本的 12 条语句上限。");
+                const auto error = quesail::agentDirectSqlError(workspace, sql, *profile, context.database, context.schema);
+                if (!error.isEmpty())
+                    return error;
                 const auto allowed = [workspace, sameTarget, sql](const auto &live, const auto &database, const auto &schema) {
                     return sameTarget(live, database, schema) &&
                         quesail::canExecuteAgentDirectSql(workspace, sql, live, database, schema);
@@ -1374,13 +1376,21 @@ void MainWindow::newQuery(const QString &sql, const QString &explicitProfile,
                     service_.operationBusy())
                     return;
                 if (source.editableSnapshot) {
-                    auto authenticated = connectionController_->authenticatedProfile(pane->profileId);
-                    if (!authenticated || authenticated->readOnly || !quesail::supportsCachedQueryEditing(authenticated->driver))
-                        return;
-                    const auto& table = source.editableSnapshot->table;
-                    const auto target = quesail::scopeDatabase(std::move(*authenticated), table.node);
-                    if (editCachedQueryRows(pane, service_, target, table, pane->primaryCachedResult(),source.editableSnapshot->versions))
-                        pane->invalidateResultEditing();
+                    if (!quesail::supportsCachedQueryEditing(profile->driver)) return;
+                    const auto resolve = [this, pane, id = profile->id, session = pane->sessionId,
+                                          identity = quesail::agentProfileIdentity(*profile),
+                                          node = source.editableSnapshot->table.node]() -> std::optional<quesail::ConnectionProfile> {
+                        const auto current = std::find_if(profiles_.cbegin(), profiles_.cend(),
+                            [&id](const auto& entry) { return entry.id == id; });
+                        if (current == profiles_.cend() || current->readOnly ||
+                            quesail::agentProfileIdentity(*current) != identity || pane->sessionId != session)
+                            return std::nullopt;
+                        auto authenticated = connectionController_->authenticatedProfile(id);
+                        if (!authenticated || authenticated->readOnly || pane->sessionId != session)
+                            return std::nullopt;
+                        return quesail::scopeDatabase(std::move(*authenticated), node);
+                    };
+                    pane->editResultRows(service_, *profile, *source.editableSnapshot, resolve);
                     return;
                 }
                 quesail::CatalogNode node;
@@ -1390,6 +1400,7 @@ void MainWindow::newQuery(const QString &sql, const QString &explicitProfile,
                 node.name = node.object = source.object;
                 createDataPane(*profile, node)->openSavedView({{"filterExpression", source.filter}});
             });
+    connect(pane, &QueryPane::resultEditActivityChanged, this, &MainWindow::refreshWorkspaceActivity);
     auto profile = std::find_if(profiles_.begin(), profiles_.end(),
                                 [&](const auto &p) { return p.id == id; });
     const auto defaultSql =
@@ -2062,8 +2073,7 @@ bool MainWindow::hasConnectionDrafts(const QString &id) const {
         if (!pane || pane->profileId != id)
             continue;
         if (auto *query = dynamic_cast<QueryPane *>(pane);
-            query &&
-            query->hasActiveTransaction())
+            query && (query->hasActiveTransaction() || query->hasResultEdits() || query->committingResultEdits()))
             return true;
         for (auto *source : sourceEditors(pane))
             if (source->dirty())
@@ -2664,6 +2674,10 @@ void MainWindow::exportCurrent() {
     quesail::ui::ExportContext context;
     auto kind = quesail::DatabaseKind::SQLite;
     if (auto *pane = currentPane()) {
+        if (pane->editingResultRows()) {
+            status_->setText("请先结束查询结果编辑再导出。");
+            return;
+        }
         if (pane->hasQueryPreview()) {
             status_->setText("请等待查询完成后再导出");
             return;
@@ -2766,7 +2780,7 @@ void MainWindow::updateNodeActions() {
         disconnectAction_->setEnabled((idle || ssh) && connection && connected);
     }
     if (refreshAction_)
-        refreshAction_->setEnabled(idle && item && !group && node.expandable);
+        refreshAction_->setEnabled(item && (group || (idle && node.expandable)));
     const bool create =
         item && (node.kind == "schema" || node.kind == "tables" ||
                  node.kind == "tableGroup" || node.kind == "table" ||
@@ -3215,13 +3229,18 @@ void MainWindow::closeEvent(QCloseEvent *event) {
         return;
     }
     bool dirty = false;
-    for (int i = 0; i < tabs_->count(); ++i)
+    for (int i = 0; i < tabs_->count(); ++i) {
         if (auto *pane = dynamic_cast<DataPane *>(tabs_->widget(i));
             pane && pane->dirty())
             dirty = true;
+        if (auto *query = qobject_cast<QueryPane *>(tabs_->widget(i))) {
+            query->finishResultCellEditing();
+            dirty |= query->hasResultEdits();
+        }
+    }
     if (dirty &&
         quesail::ui::MessageDialog::question(this, "未提交数据",
-                              "数据页仍有未提交修改。丢弃这些修改并退出？",
+                              "数据页或查询结果中仍有未提交修改。丢弃这些修改并退出？",
                               QMessageBox::Discard | QMessageBox::Cancel,
                               QMessageBox::Cancel) != QMessageBox::Discard) {
         event->ignore();

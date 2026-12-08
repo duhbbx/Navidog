@@ -473,6 +473,50 @@ void SqlTextView::changeEvent(QEvent *event) {
         updateMargins();
 }
 
+void SqlTextView::paintEvent(QPaintEvent *event) {
+    QPlainTextEdit::paintEvent(event);
+    const auto selection = textCursor();
+    if (!selection.hasSelection())
+        return;
+    const int start = selection.selectionStart();
+    const int end = selection.selectionEnd();
+    const auto context = getPaintContext();
+    if (context.selections.isEmpty() || context.selections.back().cursor != selection)
+        return;
+    const auto &format = context.selections.back().format;
+    const bool fullWidth = format.boolProperty(QTextFormat::FullWidthSelection);
+    QPainter painter(viewport());
+    painter.setClipRegion(event->region());
+
+    for (auto block = firstVisibleBlock(); block.isValid() && block.position() < end;
+         block = nextVisibleBlock(block)) {
+        const auto bounds = blockBoundingGeometry(block).translated(contentOffset());
+        if (bounds.top() > event->rect().bottom()) break;
+        if (block.position() + block.length() <= start || bounds.bottom() < event->rect().top())
+            continue;
+        const auto next = nextVisibleBlock(block);
+        if (!next.isValid() || end <= next.position() || !block.layout() || !block.layout()->lineCount())
+            continue;
+        // Qt paints the selection to the text line's edge. The SQL layout may
+        // reserve extra descent for CJK glyphs, which needs the same fill.
+        const auto line = block.layout()->lineAt(block.layout()->lineCount() - 1);
+        const auto bottom = qCeil(bounds.top() + line.y() + line.height());
+        const auto nextTop = qCeil(bounds.bottom());
+        if (nextTop <= bottom) continue;
+        const auto from = qMax(line.textStart(), start - block.position());
+        const auto caret = bounds.left() + line.cursorToX(from);
+        const auto text = line.naturalTextRect().translated(bounds.topLeft());
+        const bool showsSeparators = block.layout()->textOption().flags().testFlag(QTextOption::ShowLineAndParagraphSeparators);
+        const qreal newlineWidth = showsSeparators ? 0 : line.height() / 4;
+        const bool rtl = block.textDirection() == Qt::RightToLeft;
+        const qreal left = rtl ? (fullWidth ? 0 : text.left()) : caret;
+        const qreal right = rtl && from > line.textStart() ? caret :
+            fullWidth && !rtl ? viewport()->width() : text.right() + newlineWidth;
+        if (right > left)
+            painter.fillRect(QRectF(left, bottom, right - left, nextTop - bottom), format.background());
+    }
+}
+
 void SqlTextView::resizeEvent(QResizeEvent *event) {
     QPlainTextEdit::resizeEvent(event);
     updateMargins();

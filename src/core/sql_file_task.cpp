@@ -11,7 +11,6 @@
 
 namespace quesail {
 namespace {
-constexpr sql::ScriptLimits fileLimits{maxSqlTaskFileBytes, 100000};
 constexpr QueryLimits resultLimits{1, 64 * 1024, 4096};
 
 void check(const QueryResult& result) {
@@ -85,6 +84,8 @@ TaskResult executeSqlFileTask(const ConnectionProfile& profile, const SqlFileTas
     std::unique_ptr<Database> db;
     bool inTransaction = false;
     const auto dialect = connectionScriptDialect(profile);
+    const sql::ScriptLimits fileLimits{maxSqlTaskFileBytes,
+        std::size_t(std::clamp(request.statementLimit, 1, maxSqlFileStatements))};
     for (int current = 0; current < request.files.size() && !task.cancel->load(); ++current) {
         const auto path = request.files.at(current);
         const auto name = QFileInfo(path).fileName();

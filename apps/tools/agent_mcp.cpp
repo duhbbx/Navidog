@@ -216,22 +216,7 @@ private:
                 if (readOnly_ || !scope_.connection.isEmpty()) tools.removeAt(i--);
                 continue;
             }
-            const auto name = tool.value("name").toString();
-            if (name == "quesail_connections" || name.startsWith("quesail_redis_") || name.startsWith("quesail_mongo_"))
-                continue;
-            auto schema = tool.value("inputSchema").toObject();
-            auto properties = schema.value("properties").toObject();
-            properties.insert("session", QJsonObject{{"type", "string"}, {"description", "Optional pinned read-only session ID"}});
-            if (auto required = schema.value("required").toArray(); scope_.connection.isEmpty()) {
-                QJsonArray shortened;
-                for (const auto &key : required)
-                    if (key != "connection")
-                        shortened.append(key);
-                schema.insert("required", shortened);
-            }
-            schema.insert("properties", properties);
-            tool.insert("inputSchema", schema);
-            tools.replace(i, tool);
+            tools.replace(i, agentMcpQueryDefinition(std::move(tool), !scope_.connection.isEmpty()));
         }
         const bool exposesTableReads = std::any_of(tools.cbegin(), tools.cend(), [](const auto &item) {
             return item.toObject().value("name") == "quesail_select";
@@ -254,11 +239,11 @@ private:
             tools.append(tool);
         }
         if (!readOnly_ && scope_.connection.isEmpty())
-            for (const auto &entry : agentReviewTools())
+            for (const auto &entry : agentReviewTools(workspace_))
                 if (!policy.disabledTools.contains(entry.toObject().value("name").toString()))
                     tools.append(entry);
         if (allowReviewRequest_ && !policy.disabledTools.contains("quesail_propose_sql"))
-            tools.append(scopedAgentReviewTool());
+            tools.append(scopedAgentReviewTool(workspace_));
         if (!readOnly_ && scope_.connection.isEmpty() && policy.desktopControls)
             for (const auto &entry : agentDesktopTools())
                 if (!policy.disabledTools.contains(entry.toObject().value("name").toString()))

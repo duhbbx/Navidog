@@ -188,6 +188,53 @@ bool agentSupportsSample(DatabaseKind kind) {
            kind == DatabaseKind::OceanBase;
 }
 
+AgentToolResult readAgentSchemaCatalog(Database &db, DatabaseKind driver, const QString &schema,
+                                       const QString &filter, int limit, const Cancellation &cancel) {
+    const auto context = db.executeBound(
+        "SELECT pg_catalog.current_database(), CASE WHEN pg_catalog.length($1::text) > 0 "
+        "THEN (SELECT n.nspname FROM pg_catalog.pg_namespace n WHERE n.nspname::text = $1::text "
+        "AND pg_catalog.has_schema_privilege(n.oid, 'USAGE')) ELSE pg_catalog.current_schema() END",
+        {schema}, {1, 8192, 1024}, cancel);
+    if (context.cancelled || cancel->load())
+        return {{}, "TIMEOUT", "Schema catalog inspection timed out."};
+    if (!context.error.isEmpty() || context.truncated || context.cellTruncated || context.rows.size() != 1)
+        return {{}, "CATALOG_ERROR", "Could not read the database and schema context."};
+    const auto database = context.rows.front().value(0).toString();
+    const auto currentSchema = context.rows.front().value(1).toString();
+
+    // Allow room for HighGo compatibility schemas excluded by the shared system-schema filter.
+    const auto scanLimit = limit + 32;
+    const auto catalog = db.executeBound(
+        "SELECT n.nspname FROM pg_catalog.pg_namespace n "
+        "WHERE pg_catalog.has_schema_privilege(n.oid, 'USAGE') AND n.nspname <> 'information_schema' "
+        "AND pg_catalog.left(n.nspname::text, 3) <> 'pg_' "
+        "AND (COALESCE(pg_catalog.length($1::text), 0) = 0 OR pg_catalog.lower(n.nspname::text) = pg_catalog.lower($1::text)) "
+        "AND (COALESCE(pg_catalog.length($2::text), 0) = 0 OR pg_catalog.strpos(pg_catalog.lower(n.nspname::text), pg_catalog.lower($2::text)) > 0) "
+        "ORDER BY (n.nspname::text = $1::text) DESC, n.nspname LIMIT $3::int",
+        {schema, filter, scanLimit + 1}, {scanLimit, 64 * 1024, 1024}, cancel);
+    if (catalog.cancelled || cancel->load())
+        return {{}, "TIMEOUT", "Schema catalog inspection timed out."};
+    if (database.isEmpty() || !catalog.error.isEmpty() || catalog.cellTruncated)
+        return {{}, "CATALOG_ERROR", "Could not read schema names from the system catalog."};
+    QJsonArray names;
+    bool truncated = catalog.truncated;
+    for (const auto &row : catalog.rows) {
+        const auto name = row.value(0).toString();
+        if (!agentPostgresUserSchema(driver, name))
+            continue;
+        if (names.size() == limit) {
+            truncated = true;
+            break;
+        }
+        names.append(name);
+    }
+    QJsonObject result{{"database", database}, {"schemas", names}, {"truncated", truncated},
+        {"currentSchema", agentPostgresUserSchema(driver, currentSchema) ? QJsonValue(currentSchema) : QJsonValue::Null}};
+    if (!schema.isEmpty())
+        result.insert("requestedSchema", schema);
+    return {result, {}, {}};
+}
+
 bool verifyAgentBaseTable(Database &db, const ConnectionProfile &profile, const QString &schema,
                           const QString &table, const Cancellation &cancel) {
     const bool postgres = agentUsesPostgresSql(profile.driver);

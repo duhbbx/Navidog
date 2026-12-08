@@ -426,6 +426,7 @@ public:
         working = catalog;
         fontFamily.setCurrentIndex(qMax(0, fontFamily.findData(assistantPrefs.fontFamily)));
         fontSize.setCurrentIndex(qMax(0, fontSize.findData(assistantPrefs.fontSize)));
+        density.setCurrentIndex(density.findData(int(assistantPrefs.density)));
         defaultMode.setCurrentIndex(assistantPrefs.startInAgent ? 1 : 0);
         restoreLast.setChecked(assistantPrefs.restoreLastTurn);
         sendResultPreview.setChecked(assistantPrefs.sendResultPreview);
@@ -436,6 +437,8 @@ public:
         updateSkillDirectory();
         autoSkills.setChecked(assistantPrefs.autoSkills);
         defaultRetries.setValue(assistantPrefs.maxRetries.value_or(-1));
+        sqlStatements.setValue(assistantPrefs.sqlStatementLimit);
+        sqlBytes.setValue(assistantPrefs.sqlByteLimit);
         globalPrompt.setPlainText(assistantPrefs.globalPrompt);
         templates = assistantPrefs.templates;
         refreshTemplates();
@@ -450,6 +453,7 @@ public:
         AiAssistantPreferences updated;
         updated.fontFamily = fontFamily.currentData().toString();
         updated.fontSize = fontSize.currentData().toInt();
+        updated.density = AiChatDensity(density.currentData().toInt());
         updated.startInAgent = defaultMode.currentIndex() == 1;
         updated.restoreLastTurn = restoreLast.isChecked();
         updated.sendResultPreview = sendResultPreview.isChecked();
@@ -462,6 +466,8 @@ public:
             updated.maxRetries = defaultRetries.value();
         updated.globalPrompt = globalPrompt.toPlainText().trimmed();
         updated.templates = templates;
+        updated.sqlStatementLimit = sqlStatements.value();
+        updated.sqlByteLimit = sqlBytes.value();
         if (updated.globalPrompt.size() > 8000) {
             globalPrompt.setFocus();
             return false;
@@ -544,7 +550,7 @@ private:
     QFormLayout form, requestForm, budgetForm;
     QHBoxLayout *executableRow = nullptr;
     int appliedPreset = 0;
-    Select api, model, reasoning, presetChoice, authentication, fontFamily, fontSize, defaultMode;
+    Select api, model, reasoning, presetChoice, authentication, fontFamily, fontSize, density, defaultMode;
     PushButton add{"新增配置"}, edit{"编辑"}, remove{"删除"}, makeCurrent{"设为当前"},
         finishEdit{"保存"}, cancelEdit{"取消"}, discover{"发现模型"}, chooseExecutable{"选择文件"}, probeButton{"测试模型"};
     TextInput name, endpoint, key, executable, proxy;
@@ -554,7 +560,7 @@ private:
     Select targetEditor;
     TextInput skillDirectory;
     PushButton browseSkillDirectory{quickActionIcon(Icon::Folder, false), "选择目录"};
-    NumberInput rounds, retries, defaultRetries;
+    NumberInput rounds, retries, defaultRetries, sqlStatements, sqlBytes;
     TokenBudgetInput contextLimit, outputLimit;
     QLabel headersHelp, contextHelp, outputHelp;
     QTimer discoveryTimer;
@@ -652,14 +658,20 @@ private:
         for (const auto &family : families) fontFamily.addItem(family, family);
         fontSize.addItem("跟随界面", 0);
         for (int size = 10; size <= 24; ++size) fontSize.addItem(QString("%1 pt").arg(size), size);
+        density.addItem("密集", int(AiChatDensity::Dense));
+        density.addItem("紧凑", int(AiChatDensity::Compact));
+        density.addItem("适中", int(AiChatDensity::Medium));
+        density.addItem("宽松", int(AiChatDensity::Relaxed));
         defaultMode.addItem(quickActionIcon(Icon::Message, false), "问答");
         defaultMode.addItem(quickActionIcon(Icon::Database, false), "只读 Agent");
         fontFamily.setObjectName("aiChatFont");
         fontSize.setObjectName("aiChatFontSize");
+        density.setObjectName("aiChatDensity");
         defaultMode.setObjectName("aiDefaultMode");
         restoreLast.setObjectName("aiRestoreLastTurn");
         settings->addRow("AI 对话字体", &fontFamily);
         settings->addRow("AI 对话字号", &fontSize);
+        settings->addRow("AI 对话密度", &density);
         settings->addRow("新对话默认模式", &defaultMode);
         settings->addRow("打开时恢复最近一轮", &restoreLast, "开启保存问答历史后，重启应用也可恢复。");
         buildAssistantOptions(*settings);
@@ -690,6 +702,16 @@ private:
             "开启后，发送时附带当前查询结果的前 5 行。每次发送前可从附件菜单取消。");
         settings.addRow("SQL 草稿的目标编辑器", &targetEditor,
             "仅在点击打开草稿时追加到匹配的编辑器末尾。优先使用当前标签页，找不到匹配项时新建标签页。");
+
+        settings.section("AI 执行与 SQL 审核");
+        sqlStatements.setObjectName("aiSqlStatementLimit");
+        sqlStatements.setRange(1, maxAiSqlStatements);
+        sqlStatements.setSuffix(" 条");
+        settings.addRow("每批语句上限", &sqlStatements, "适用于 AI 自动执行和常规 SQL 审核。旧版审核授权仍限单条。");
+        sqlBytes.setObjectName("aiSqlByteLimit");
+        sqlBytes.setRange(1, maxAiSqlBytes);
+        sqlBytes.setSuffix(" 字节");
+        settings.addRow("每批脚本大小上限", &sqlBytes, "以 UTF-8 编码后的字节数计算。");
 
         settings.section("Skill 与请求");
         customSkillDirectory.setObjectName("aiCustomSkillDirectory");

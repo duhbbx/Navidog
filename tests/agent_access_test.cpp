@@ -198,6 +198,85 @@ private slots:
         QCOMPARE(runAgentTool(f.workspace, "quesail_query", query).code, QString("ACCESS_DENIED"));
     }
 
+    void configurableSqlExecutionLimits() {
+        Fixture f;
+        f.create();
+        f.grant(AgentPermission::FullAccess);
+        const AgentScope scope{f.profile.id, f.profile.database, "main"};
+        auto assistant = loadAiAssistantPreferences(f.workspace);
+        QCOMPARE(assistant.sqlStatementLimit, 12);
+        QCOMPARE(assistant.sqlByteLimit, 12000);
+        assistant.sqlStatementLimit = 1;
+        assistant.sqlByteLimit = 100;
+        saveAiAssistantPreferences(f.workspace, assistant);
+        auto restored = loadAiAssistantPreferences(f.workspace);
+        QVERIFY(restored == assistant);
+        const QString ddl = "CREATE TABLE limit_test (note TEXT);";
+        const auto check = [&](const QString &sql) {
+            return agentDirectSqlError(f.workspace, sql, f.profile, f.profile.database, "main");
+        };
+        const auto review = [&](const QString &sql) {
+            return submitScopedAgentReview(f.workspace, scope, {{"sql", sql}});
+        };
+        QVERIFY(check(ddl + ddl).contains("1 条 SQL"));
+        QVERIFY(review(ddl + ddl).message.contains("1 条 SQL"));
+        const auto utf8 = QStringLiteral("INSERT INTO agent_values(note) VALUES ('%1');")
+            .arg(QString(25, QChar(0x6d4b)));
+        QVERIFY(utf8.size() < assistant.sqlByteLimit);
+        QVERIFY(check(utf8).contains("100 字节"));
+        QVERIFY(review(utf8).message.contains("100 字节"));
+        assistant.sqlStatementLimit = 2;
+        assistant.sqlByteLimit = 1024;
+        saveAiAssistantPreferences(f.workspace, assistant);
+        const auto batch = ddl + "CREATE TABLE limit_second (id INTEGER);";
+        QVERIFY(check(batch).isEmpty());
+        QVERIFY(review(batch));
+        assistant.sqlByteLimit = maxAiSqlBytes;
+        saveAiAssistantPreferences(f.workspace, assistant);
+        const auto longSql = QStringLiteral("INSERT INTO agent_values(note) VALUES ('%1');")
+            .arg(QString(70000, 'a'));
+        const auto longReview = review(longSql);
+        QVERIFY2(longReview, qPrintable(longReview.message));
+        const auto reviewId = longReview.data.value("id").toString();
+        QVERIFY(!authorizeAgentReview(f.workspace, reviewId, longSql, true).isEmpty());
+        QVERIFY(canExecuteAgentReview(f.workspace, reviewId, longSql, f.profile, f.profile.database, "main"));
+
+        const auto reads = [&](const QString &sql) {
+            return runScopedAgentTool(f.workspace, scope, "quesail_query", {{"sql", sql}});
+        };
+        auto settings = loadAgentPreferences(f.workspace);
+        QCOMPARE(settings.queryStatementLimit, 1);
+        QVERIFY(!reads("SELECT 1; SELECT 2"));
+        settings.queryStatementLimit = 2;
+        saveAgentPreferences(f.workspace, settings);
+        QCOMPARE(loadAgentPreferences(f.workspace).queryStatementLimit, 2);
+        const auto result = reads("SELECT 'a;b'; SELECT 2");
+        QVERIFY2(result, qPrintable(result.message));
+        const auto sets = result.data.value("results").toArray();
+        QCOMPARE(sets.size(), 2);
+        QCOMPARE(sets.at(0).toObject().value("rows").toArray().at(0).toArray().at(0).toString(), QString("a;b"));
+        QCOMPARE(sets.at(1).toObject().value("rows").toArray().at(0).toArray().at(0).toVariant().toInt(), 2);
+        QVERIFY(!reads("SELECT 1; SELECT 2; SELECT 3"));
+        QVERIFY(!reads("SELECT 1; DELETE FROM agent_values"));
+        const auto single = reads("SELECT count(*) FROM agent_values");
+        QVERIFY(single);
+        QCOMPARE(single.data.value("rows").toArray().at(0).toArray().at(0).toVariant().toInt(), 2);
+
+        QueryService service;
+        QSignalSpy finished(&service, &QueryService::completed);
+        QueryExecutionOptions options;
+        options.statementLimit = 1;
+        QVERIFY(service.run(f.profile, batch, {}, options));
+        QTRY_COMPARE(finished.size(), 1);
+        const auto rejected = finished.takeFirst().first().value<QueryOutcome>();
+        QCOMPARE(rejected.executedStatements, 0);
+        QVERIFY(rejected.result.error.contains("1 条 SQL"));
+        options.statementLimit = 2;
+        QVERIFY(service.run(f.profile, batch, {}, options));
+        QTRY_COMPARE(finished.size(), 1);
+        QCOMPARE(finished.takeFirst().first().value<QueryOutcome>().executedStatements, 2);
+    }
+
     void mcpLifecycleAndLiveAuthorization() {
         Fixture f;
         f.create();
@@ -817,20 +896,62 @@ private slots:
         QCOMPARE(target.value("reviewPermission").toString(), QString("full-access"));
         const auto tools = QJsonDocument(visibleAgentTools(workspace, scope)).toJson();
         QVERIFY(tools.contains("quesail_objects") && tools.contains("quesail_select") && tools.contains("quesail_query"));
+        QVERIFY(tools.contains("quesail_schemas"));
 
         const QString ddl = "CREATE TABLE app.agent_items (id INTEGER PRIMARY KEY)";
+        const QString sequence = "CREATE SEQUENCE app.agent_id_seq AS bigint START WITH 1000";
+        const QString script = sequence + ";\nCREATE TABLE app.agent_team (team_id integer GENERATED BY DEFAULT AS IDENTITY, name varchar(100));";
+        const auto validationError = [&](const QString &sql) {
+            return agentDirectSqlError(workspace, sql, profile, scope.database, scope.schema);
+        };
+        const QString block = "-- fixture\nDo $demo$ BEGIN EXECUTE 'CREATE TABLE app.do_fixture (id integer)'; END; $demo$;";
+        QVERIFY(validationError(block).startsWith("第 1 条 SQL · DO 匿名块"));
+        QVERIFY(validationError(ddl + ";\n" + block).startsWith("第 2 条 SQL · DO 匿名块"));
+        const auto approved = validationError(script);
+        QVERIFY2(approved.isEmpty(), qPrintable(approved));
+        const QString comment = "COMMENT ON TABLE app.agent_items IS 'A demo; with punctuation'";
+        const QString commentedTable = ddl + ";\n" + comment;
+        const QString alterSequence = "ALTER SEQUENCE app.agent_id_seq INCREMENT BY -2 CACHE 5";
+        const QString materializedView = "CREATE MATERIALIZED VIEW app.agent_view AS SELECT id FROM app.agent_items";
+        for (const auto &scopedSql : QStringList{commentedTable, alterSequence, materializedView,
+                 "COMMENT ON COLUMN app.agent_items.id IS NULL", "COMMENT ON VIEW app.agent_view IS 'View'",
+                 "COMMENT ON MATERIALIZED VIEW app.agent_view IS 'Snapshot'",
+                 "COMMENT ON INDEX app.agent_index IS 'Index'", "COMMENT ON SEQUENCE app.agent_id_seq IS 'Sequence'"}) {
+            const auto error = validationError(scopedSql);
+            QVERIFY2(error.isEmpty(), qPrintable(scopedSql + " · " + error));
+        }
+        QVERIFY(validationError(ddl + "; COMMENT ON TABLE other.agent_items IS 'Outside'").contains("第 2 条 SQL · 对象超出"));
+        QVERIFY(validationError("COMMENT ON COLUMN other.agent_items.id IS NULL").contains("对象超出"));
+        QVERIFY(validationError("COMMENT ON TABLE agent_items IS 'Unqualified'").contains("使用当前模式限定"));
+        QVERIFY(validationError("COMMENT ON SCHEMA app IS 'Schema'").contains("语句类型暂不支持"));
+        QVERIFY(validationError("CREATE MATERIALIZED VIEW app.agent_view AS SELECT id FROM other.agent_items").contains("对象超出"));
+        QVERIFY(validationError("ALTER SEQUENCE other.agent_id_seq INCREMENT BY 2").contains("对象超出"));
+        QVERIFY(validationError("ALTER SEQUENCE app.agent_id_seq CACHE (1 + 2)").contains("必须使用数字常量"));
+        QVERIFY(validationError(ddl + "; CREATE SEQUENCE other.agent_id_seq AS bigint").contains("第 2 条 SQL · 对象超出"));
+        QVERIFY(validationError("CREATE SEQUENCE app.agent_id_seq AS text").contains("第 1 条 SQL · 语法校验未通过"));
+        QString oversizedScript;
+        for (int i = 0; i < 13; ++i)
+            oversizedScript += ddl + ";\n";
+        QVERIFY(validationError(oversizedScript).contains("每次最多运行 12 条 SQL"));
         QVERIFY(canExecuteAgentDirectSql(workspace, ddl, profile, scope.database, scope.schema));
         QVERIFY(!canExecuteAgentDirectSql(workspace, ddl, profile, scope.database, "other"));
         QVERIFY(!canExecuteAgentDirectSql(workspace, "CREATE TABLE hg_audit.agent_items (id INTEGER)",
                                           profile, scope.database, "hg_audit"));
-        const auto review = submitScopedAgentReview(workspace, scope, {{"sql", ddl}});
+        const auto review = submitScopedAgentReview(workspace, scope, {{"sql", commentedTable}});
         QVERIFY2(review, qPrintable(review.code + " " + review.message));
+        QCOMPARE(review.data.value("statements").toInt(), 2);
+        const auto reviewId = review.data.value("id").toString();
+        QVERIFY(!authorizeAgentReview(workspace, reviewId, commentedTable, true).isEmpty());
+        QVERIFY(canExecuteAgentReview(workspace, reviewId, commentedTable, profile, scope.database, scope.schema));
 
         setAgentDatabaseScopes(policy, profile, {{scope.database, "data-write"}});
         saveAgentPolicy(workspace, policy);
         QVERIFY(canExecuteAgentDirectSql(workspace, "UPDATE app.agent_items SET id=2 WHERE id=1",
                                          profile, scope.database, scope.schema));
         QVERIFY(!canExecuteAgentDirectSql(workspace, ddl, profile, scope.database, scope.schema));
+        QVERIFY(validationError(sequence).contains("「数据读写」仅允许"));
+        QVERIFY(validationError(comment).contains("「数据读写」仅允许"));
+        QVERIFY(!canExecuteAgentReview(workspace, reviewId, commentedTable, profile, scope.database, scope.schema));
         QCOMPARE(agentDatabasePermission(policy, profile, profile.database), AgentPermission::Disabled);
         profile.readOnly = true;
         QCOMPARE(agentDatabasePermission(policy, profile, scope.database), AgentPermission::ReadOnly);
@@ -1015,6 +1136,63 @@ private slots:
         QVERIFY(readAiSkillFile(skills.first(), "SKILL.md").contains("name: quesail"));
         QVERIFY(readAiSkillFile(skills.first(), "../../workspace/quesail.sqlite").isEmpty());
         QVERIFY(readAiSkillFile(skills.first(), entry).isEmpty());
+    }
+
+    void schemaCatalogFixture() {
+        const auto kind = databaseKindFromKey(qEnvironmentVariable("QUESAIL_AGENT_FIXTURE_DRIVER"));
+        const auto port = qEnvironmentVariableIntValue("QUESAIL_AGENT_FIXTURE_PORT");
+        if (!port || (kind != DatabaseKind::PostgreSQL && kind != DatabaseKind::HighGo))
+            QSKIP("Set a disposable PostgreSQL or HighGo fixture with an empty CatalogCase schema.");
+        QTemporaryDir root;
+        QVERIFY(root.isValid());
+        const auto workspace = localStorePath(root.path());
+        ConnectionProfile profile;
+        profile.id = "catalog-fixture";
+        profile.name = "Disposable catalog fixture";
+        profile.driver = kind;
+        profile.host = "127.0.0.1";
+        profile.port = port;
+        profile.database = "agentfixture";
+        profile.user = "agentfixture";
+        profile.tls = false;
+        profile.credentialSource = CredentialSource::Passwordless;
+        ProfileStore(workspace).save({profile});
+        QJsonObject policy;
+        setAgentPermission(policy, profile, AgentPermission::Schema);
+        saveAgentPolicy(workspace, policy);
+
+        const AgentScope scope{profile.id, profile.database, "catalogcase"};
+        const auto list = runAgentTool(workspace, "quesail_schemas", {{"connection", profile.id}, {"filter", "CASE"}});
+        QVERIFY2(list, qPrintable(list.code + ": " + list.message));
+        QCOMPARE(list.data.value("database").toString(), profile.database);
+        QCOMPARE(list.data.value("schemas").toArray(), QJsonArray{"CatalogCase"});
+        const auto folded = runScopedAgentTool(workspace, scope, "quesail_schemas", {});
+        QVERIFY2(folded, qPrintable(folded.code + ": " + folded.message));
+        QCOMPARE(folded.data.value("schemas").toArray(), QJsonArray{"CatalogCase"});
+        QVERIFY(folded.data.value("currentSchema").isNull());
+        const AgentScope exact{profile.id, profile.database, "CatalogCase"};
+        const auto matched = runScopedAgentTool(workspace, exact, "quesail_schemas", {{"filter", "%"}});
+        QVERIFY2(matched, qPrintable(matched.code + ": " + matched.message));
+        QCOMPARE(matched.data.value("currentSchema").toString(), exact.schema);
+        QVERIFY(matched.data.value("schemas").toArray().isEmpty());
+        QCOMPARE(runScopedAgentTool(workspace, exact, "quesail_schemas", {{"schema", "public"}}).code,
+                 QString("SCOPE_DENIED"));
+        QCOMPARE(runAgentTool(workspace, "quesail_schemas", {{"connection", profile.id}, {"database", "outside"}}).code,
+                 QString("DATABASE_OUT_OF_SCOPE"));
+        AgentPreferences settings;
+        settings.disabledTools = {"quesail_schemas"};
+        saveAgentPreferences(workspace, settings);
+        QCOMPARE(runScopedAgentTool(workspace, exact, "quesail_schemas", {}).code, QString("TOOL_DISABLED"));
+        QVERIFY(!QJsonDocument(visibleAgentTools(workspace, exact)).toJson().contains("quesail_schemas"));
+        settings.disabledTools.clear();
+        saveAgentPreferences(workspace, settings);
+        setAgentPermission(policy, profile, AgentPermission::ReadOnly);
+        setAgentRemoteSql(policy, profile, true);
+        saveAgentPolicy(workspace, policy);
+        const auto raw = runScopedAgentTool(workspace, exact, "quesail_query",
+            {{"sql", "SELECT nspname FROM pg_catalog.pg_namespace"}});
+        QCOMPARE(raw.code, QString("UNSAFE_SELECT"));
+        QVERIFY(raw.message.contains("quesail_schemas"));
     }
 
     void remoteSamplingFixture() {

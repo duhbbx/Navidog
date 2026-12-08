@@ -43,7 +43,7 @@ public:
     using Credentials = std::function<std::optional<quesail::ConnectionProfile>(const QString &)>;
     using ExecuteReview = std::function<bool(const QJsonObject &)>;
     using ExecuteDirect = std::function<QString(const AiQueryContext &, const QString &,
-                                             std::function<void(const QString &)>)>;
+                                             std::function<void(const QString &, const QString &)>)>;
 
     AiAssistant(const QString &directory, Context context, Profiles profiles, OpenDraft openDraft,
                 ExecuteReview executeReview, Credentials credentials,
@@ -92,6 +92,8 @@ private:
     void attachReview(const QString &id);
     void refreshReviewCards();
     void setDirectState(const QString &id, const QString &state, const QString &detail = {});
+    QPushButton *sqlDraftButton(const AiQueryContext &context, const QString &sql,
+                                std::optional<quesail::AiDraftTarget> target = std::nullopt);
     QFrame *createReviewCard(const QJsonObject &record);
     QFrame *createSqlCard(const QString &title, const QString &target, const QString &sql,
                           quesail::DatabaseKind driver, const QString &id, bool direct, const QString &reason = {});
@@ -114,11 +116,11 @@ private:
     bool isBusy() const;
     void complete(const QString &answer);
     void fail(const QString &error);
-    void finishTurn(const QString &answer, const QString &error = {});
+    void finishTurn(const QString &error = {});
     void removeEditorAttachment();
     void removeFileAndSkill();
     void refreshModelPicker();
-    void applyChatFont();
+    void applyChatAppearance();
     void loadHistory();
     void saveHistory();
     void attachFile();
@@ -180,6 +182,8 @@ private:
     QTextBrowser *pendingReply_ = nullptr;
     QLabel *streamStatus_ = nullptr;
     QTimer *renderTimer_;
+    qsizetype streamedLength_ = 0;
+    int streamDrainFrames_ = 0;
     QCheckBox *includeSelection_, *includeCurrentSql_, *includeSchema_, *includeHistory_, *includeError_, *includeResult_, *keepHistory_;
     quesail::ui::Select *mode_;
     quesail::ui::ContextSelect *modelPicker_, *contextPicker_, *databasePicker_, *schemaPicker_;

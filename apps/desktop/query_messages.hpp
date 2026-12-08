@@ -20,6 +20,7 @@ public:
     void setDatabaseKind(quesail::DatabaseKind kind) { kind_ = kind; }
     void appendSql(const QString& heading, const QString& displaySql,
                    const QueryMessageSource& = {}, int begin = 0, int end = 0);
+    void appendOutcome(const QString &summary, bool failed);
     std::function<void(const QString&)> statusChanged;
     std::function<bool()> hasAiError;
     std::function<void()> fixWithAi;

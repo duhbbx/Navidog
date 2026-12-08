@@ -133,9 +133,13 @@ AgentToolResult queryAgentServer(Database &db, const ConnectionProfile &profile,
     if (bytes.endsWith(';'))
         bytes.chop(1);
     const auto verified = inspectSelect(bytes, profile, scope);
-    if (!verified)
-        return {{}, "UNSAFE_SELECT", "Use one supported SELECT over authorized base tables with built-in functions, or use quesail_select."};
     const bool postgres = agentUsesPostgresSql(profile.driver);
+    if (!verified) {
+        auto message = QStringLiteral("Use one supported SELECT over authorized base tables with built-in functions, or use quesail_select.");
+        if (postgres)
+            message += QStringLiteral(" Use quesail_schemas for database context and exact schema names.");
+        return {{}, "UNSAFE_SELECT", message};
+    }
     if (!inSession) {
         const auto begin = db.execute(postgres ? "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY" :
             "START TRANSACTION READ ONLY", {}, cancel);

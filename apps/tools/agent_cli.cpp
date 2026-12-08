@@ -186,7 +186,7 @@ int main(int argc, char **argv) {
     parser.addOption({"object", "Exact object name for describe.", "name"});
     parser.addOption({"limit", "Maximum number of objects or query rows.", "count"});
     parser.addOption({"skills-dir", "Parent directory for the Quesail Skill.", "path"});
-    parser.addPositionalArgument("command", "connections, objects, describe, sample, select, query, ask, doctor, capabilities, context, open, open-sql, mcp, serve, config, agent setup, agent status, or agent http-token.");
+    parser.addPositionalArgument("command", "connections, schemas, objects, describe, sample, select, query, ask, doctor, capabilities, context, open, open-sql, mcp, serve, config, agent setup, agent status, or agent http-token.");
     parser.process(app);
 
     const auto words = parser.positionalArguments();
@@ -223,7 +223,7 @@ int main(int argc, char **argv) {
             writeAgentJson(stdout, {{"skill", path}, {"mcp", agentClientConfig(executable, directory)}});
             return 0;
         }
-        if (words.size() != 1 || !QStringList{"mcp", "config", "connections", "objects", "describe", "sample", "select", "query", "ask", "doctor", "capabilities", "context", "serve", "open", "open-sql"}.contains(command))
+        if (words.size() != 1 || !QStringList{"mcp", "config", "connections", "schemas", "objects", "describe", "sample", "select", "query", "ask", "doctor", "capabilities", "context", "serve", "open", "open-sql"}.contains(command))
             return fail("INVALID_COMMAND", "Run quesail-cli --help for supported commands.");
         const AgentScope scope{parser.value("connection"), parser.value("database"), parser.value("schema")};
         const bool readOnly = parser.isSet("read-only");

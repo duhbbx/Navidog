@@ -16,6 +16,7 @@ void installSqlTextAppearance(QWidget &);
 void refreshSqlTextAppearances(QWidget &);
 void appendSqlToLog(QPlainTextEdit &, const QString &, quesail::DatabaseKind, const QString &prefix = {},
                     const std::shared_ptr<const QString> &copyText = {});
+void appendQueryFailureToLog(QPlainTextEdit &, const QString &timestamp, const QString &summary);
 void appendColoredLogText(QPlainTextEdit &, const QString &, const QColor &,
                           const std::shared_ptr<const QString> &copyText = {});
 class QTextEdit;

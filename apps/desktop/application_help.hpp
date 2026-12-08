@@ -24,8 +24,9 @@ class ReleaseChecker final : public QObject {
     Q_OBJECT
 
   public:
-    ReleaseChecker(QString currentVersion, QUrl endpoint,
-                   QString cooldownStore = {}, QObject *parent = nullptr);
+    enum class Source { Api, PublicPage };
+    ReleaseChecker(QString currentVersion, QUrl endpoint, QString cooldownStore = {},
+                   Source source = Source::Api, QObject *parent = nullptr);
     ~ReleaseChecker() override;
     void check();
 
@@ -36,6 +37,7 @@ class ReleaseChecker final : public QObject {
     QString currentVersion_;
     QUrl endpoint_;
     QString cooldownStore_;
+    Source source_;
     qint64 retryAt_ = 0;
     bool loadedCooldown_ = false;
     bool readingCooldown_ = false;

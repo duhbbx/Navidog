@@ -16,6 +16,7 @@ struct SqlEditorDiagnostic {
   bool error = true;
   bool metadata = false;
   bool safety = false;
+  bool warning = false;
 };
 struct SqlCheckResult {
   QVector<SqlEditorDiagnostic> diagnostics;

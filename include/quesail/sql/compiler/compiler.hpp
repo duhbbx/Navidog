@@ -5484,6 +5484,7 @@ template <class Name, class Qualified> struct BasicDdl {
   std::shared_ptr<const BasicVirtualTable<Name>> virtualTable;
   std::shared_ptr<const SqlServerAlterIndex> sqlServerAlterIndex;
   SequenceOptions sequenceOptions;
+  std::string postgresSequenceType;
   std::shared_ptr<const BasicAuroraDsqlSequence<Qualified>> auroraDsqlSequence;
   std::optional<SourceRange> cubridSerial;
   std::optional<Name> cubridSerialOwner;

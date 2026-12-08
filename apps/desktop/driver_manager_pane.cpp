@@ -413,9 +413,16 @@ class DriverManagerPane final : public WorkspacePane {
             reply_ = nullptr;
             reply->deleteLater();
             if (reply->error() != QNetworkReply::NoError) {
-                reset(reply->error() == QNetworkReply::ContentNotFoundError
-                    ? "此版本的托管组件尚未发布。可以选择系统 Java 或自定义路径。"
-                    : "无法读取此版本的 GitHub Release。请检查网络或稍后重试。");
+                const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+                if (status == 404) {
+                    reset(package_ == DriverPackage::Redis
+                        ? "此版本没有对应的 Redis 驱动发布。请使用包含原生组件的安装包。"
+                        : "此版本的托管 Java 组件尚未发布。可以使用系统 Java 或自定义路径。");
+                } else if (status == 429 || (status == 403 && reply->rawHeader("X-RateLimit-Remaining") == "0")) {
+                    reset("GitHub 暂时限制了组件下载请求。请稍后再试。");
+                } else {
+                    reset("无法读取此版本的 GitHub Release。请检查网络后重试。");
+                }
                 return;
             }
             auto asset = quesail::githubDriverAsset(download_, *metadata);
