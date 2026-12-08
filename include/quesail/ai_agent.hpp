@@ -37,6 +37,7 @@ signals:
 private:
     void receive(const QJsonObject &message);
     void sendNext();
+    void compactToolExchange(int end);
     void appendToolResult(const QString &id, const QString &name, const AgentToolResult &result);
     void fail(const QString &message);
     void finish();
@@ -46,6 +47,8 @@ private:
     AgentScope scope_;
     AiModelRequest model_;
     QJsonArray messages_, tools_;
+    QJsonArray toolMemory_;
+    QJsonObject executionMemory_;
     QVector<AiSkill> skills_;
     std::optional<ConnectionProfile> runtime_;
     QSet<QString> loadedSkills_;

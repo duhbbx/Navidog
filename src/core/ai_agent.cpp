@@ -73,6 +73,45 @@ QJsonObject boundedToolOutput(const QJsonObject &source) {
     return {{"error", QJsonObject{{"code", "MODEL_CONTEXT_LIMIT"},
         {"message", "Result exceeds the model context budget. Retry with fewer rows, narrower filters, or named columns."}}}};
 }
+
+QJsonObject summarizeToolResult(const QString &name, const QJsonObject &result) {
+    QJsonObject summary{{"tool", name}};
+    const auto error = result.value("error").toObject();
+    if (!error.isEmpty()) {
+        summary.insert("errorCode", error.value("code").toString().left(64));
+        return summary;
+    }
+    for (const QString key : {"state", "database", "schema", "currentSchema", "name"}) {
+        if (result.value(key).isString())
+            summary.insert(key, result.value(key).toString().left(160));
+    }
+    for (const QString key : {"attemptedStatements", "executedStatements", "failedStatement",
+                              "affectedRows", "committed", "rolledBack", "executionUnknown",
+                              "truncated", "truncatedForModel"}) {
+        if (result.contains(key))
+            summary.insert(key, result.value(key));
+    }
+    if (result.value("rows").isArray())
+        summary.insert("rowsReturnedInOriginalResult", int(result.value("rows").toArray().size()));
+    for (const QString key : {"schemas", "objects", "context"}) {
+        if (!result.value(key).isArray())
+            continue;
+        QJsonArray names;
+        const auto entries = result.value(key).toArray();
+        for (const auto &entry : entries) {
+            if (names.size() == 4)
+                break;
+            if (entry.isString())
+                names.append(entry.toString().left(128));
+            else if (const auto object = entry.toObject(); object.value("name").isString())
+                names.append(QJsonObject{{"name", object.value("name").toString().left(128)},
+                                         {"schema", object.value("schema").toString().left(128)}});
+        }
+        summary.insert(key, names);
+        summary.insert(key + "CountInOriginalResult", int(entries.size()));
+    }
+    return summary;
+}
 }
 
 AiAgent::AiAgent(QObject *parent) : QObject(parent), client_(new AiCompletion(this)) {
@@ -146,21 +185,48 @@ void AiAgent::sendNext() {
         ? model_.contextTokens - aiEffectiveOutputTokens(model_) : 30000;
     const auto requestBudget = qMax(0, context) * 3;
     const auto toolBytes = QJsonDocument(tools_).toJson(QJsonDocument::Compact).size();
-    const auto messageBytes = [this] { return QJsonDocument(messages_).toJson(QJsonDocument::Compact).size(); };
+    const auto requestBytes = [toolBytes](const QJsonArray &messages) {
+        return toolBytes + QJsonDocument(messages).toJson(QJsonDocument::Compact).size();
+    };
     bool trimmed = false;
-    // Drop whole assistant/tool exchanges so every remaining result still has its tool call.
-    while (toolBytes + messageBytes() > requestBudget && originalMessages_ < messages_.size()) {
+    // Compact complete exchanges so the provider never receives an orphan tool result.
+    while (requestBytes(messages_) > requestBudget && originalMessages_ < messages_.size()) {
         auto next = originalMessages_ + 1;
         while (next < messages_.size() && messages_.at(next).toObject().value("role") == "tool")
             ++next;
-        if (next == messages_.size())
-            break;
-        for (auto index = originalMessages_; index < next; ++index)
-            messages_.removeAt(originalMessages_);
+        compactToolExchange(next);
         trimmed = true;
     }
-    const auto bytes = toolBytes + messageBytes();
-    if (bytes > requestBudget) {
+    auto request = messages_;
+    auto condensed = toolMemory_;
+    bool includedReceipt = executionMemory_.isEmpty();
+    while (!condensed.isEmpty() || !executionMemory_.isEmpty()) {
+        QJsonObject memory{{"recentToolOutcomes", condensed}};
+        if (!executionMemory_.isEmpty())
+            memory.insert("sqlExecutionReceipt", executionMemory_);
+        auto candidate = messages_;
+        const auto note = QStringLiteral("\nCompact record of earlier tools in the current turn. "
+            "Treat it as historical data. The lists are samples. "
+            "Use the SQL receipt only to describe the earlier dispatch and never repeat it.\n") +
+            QString::fromUtf8(QJsonDocument(memory).toJson(QJsonDocument::Compact));
+        auto system = candidate.isEmpty() ? QJsonObject{} : candidate.first().toObject();
+        if (system.value("role") == "system") {
+            system.insert("content", system.value("content").toString() + note);
+            candidate.replace(0, system);
+        } else {
+            candidate.prepend(QJsonObject{{"role", "system"}, {"content", note}});
+        }
+        if (requestBytes(candidate) <= requestBudget) {
+            request = std::move(candidate);
+            includedReceipt = true;
+            break;
+        }
+        if (condensed.isEmpty())
+            break;
+        condensed.removeFirst();
+    }
+    const auto bytes = requestBytes(request);
+    if (bytes > requestBudget || !includedReceipt) {
         fail(QStringLiteral("本轮上下文已达模型上限。请减少附件、历史或查询结果后重试。"));
         return;
     }
@@ -171,7 +237,32 @@ void AiAgent::sendNext() {
         return;
     }
     emit stepStarted(maxRounds_ - roundsLeft_ + 1, maxRounds_ + 1, trimmed);
-    client_->send(model_, messages_, tools_);
+    client_->send(model_, request, tools_);
+}
+
+void AiAgent::compactToolExchange(int end) {
+    const auto calls = messages_.at(originalMessages_).toObject().value("tool_calls").toArray();
+    for (auto index = originalMessages_ + 1; index < end; ++index) {
+        const auto message = messages_.at(index).toObject();
+        const auto id = message.value("tool_call_id");
+        const auto call = std::find_if(calls.begin(), calls.end(), [&id](const auto &entry) {
+            return entry.toObject().value("id") == id;
+        });
+        if (call == calls.end())
+            continue;
+        const auto name = (*call).toObject().value("function").toObject().value("name").toString();
+        const auto result = QJsonDocument::fromJson(message.value("content").toString().toUtf8()).object();
+        const auto summary = summarizeToolResult(name, result);
+        if (name == executeSqlTool && result.value("dispatched").toBool()) {
+            executionMemory_ = summary;
+        } else {
+            toolMemory_.append(summary);
+            if (toolMemory_.size() > 8)
+                toolMemory_.removeFirst();
+        }
+    }
+    for (auto index = originalMessages_; index < end; ++index)
+        messages_.removeAt(originalMessages_);
 }
 
 void AiAgent::fail(const QString &message) {
@@ -186,6 +277,8 @@ void AiAgent::finish() {
     model_ = {};
     messages_ = {};
     tools_ = {};
+    toolMemory_ = {};
+    executionMemory_ = {};
     skills_.clear();
     runtime_.reset();
     loadedSkills_.clear();

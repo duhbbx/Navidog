@@ -560,6 +560,143 @@ private slots:
         QCOMPARE(fresh->editor->toPlainText(), QString("SELECT 52;"));
     }
 
+    void aiScopeMemoryOrganizesThenRequiresSavingAndMatchesExactScope() {
+        using namespace quesail;
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        const auto workspace = localStorePath(directory.path());
+        ConnectionProfile profile;
+        profile.id = "memory-profile";
+        profile.name = "Memory fixture";
+        profile.driver = DatabaseKind::PostgreSQL;
+        profile.database = "analytics";
+        ProfileStore(workspace).save({profile});
+        const QString original = "金额单位按万元呈现";
+        const QString proposed = "月活使用有效账单口径";
+        int automaticRequests = 0;
+        QJsonObject automaticBody;
+        QTcpServer server;
+        QVERIFY(server.listen(QHostAddress::LocalHost));
+        connect(&server, &QTcpServer::newConnection, &server, [&] {
+            auto *socket = server.nextPendingConnection();
+            const auto bytes = std::make_shared<QByteArray>();
+            connect(socket, &QTcpSocket::readyRead, socket, [&, socket, bytes] {
+                *bytes += socket->readAll();
+                const auto start = bytes->indexOf("\r\n\r\n");
+                if (start < 0)
+                    return;
+                static const QRegularExpression lengthHeader("Content-Length: (\\d+)",
+                                                           QRegularExpression::CaseInsensitiveOption);
+                const auto length = lengthHeader.match(QString::fromLatin1(bytes->left(start))).captured(1).toInt();
+                if (length <= 0 || bytes->size() < start + 4 + length)
+                    return;
+                const auto request = QJsonDocument::fromJson(bytes->mid(start + 4, length)).object();
+                const auto message = request.value("messages").toArray().last().toObject().value("content").toString();
+                const auto input = QJsonDocument::fromJson(message.toUtf8()).object();
+                if (input.contains("recentConversation")) {
+                    ++automaticRequests;
+                    automaticBody = input;
+                }
+                const auto answer = input.contains("recentConversation") ? proposed :
+                    QStringLiteral("收到。") + input.value("scopeMemory").toString();
+                const auto response = QJsonDocument(QJsonObject{{"choices", QJsonArray{
+                    QJsonObject{{"message", QJsonObject{{"content", answer}}}}}}}).toJson(QJsonDocument::Compact);
+                socket->write("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: " +
+                              QByteArray::number(response.size()) + "\r\n\r\n" + response);
+                socket->disconnectFromHost();
+            });
+        });
+        AiProfile model;
+        model.id = "memory-model";
+        model.name = "Memory fixture";
+        model.model = "fixture";
+        model.sendApiKey = false;
+        model.endpoint = QString("http://127.0.0.1:%1/v1/chat/completions").arg(server.serverPort());
+        saveAiProfiles(workspace, {{model}, model.id});
+
+        AiQueryContext context;
+        context.profileId = profile.id;
+        context.profileName = profile.name;
+        context.executionIdentity = "memory-fixture-connection";
+        context.database = profile.database;
+        context.driver = profile.driver;
+        context.schema = "billing";
+        QHash<QString, AiProfileSecrets> sessionSecrets;
+        AiAssistant assistant(directory.path(), [&](bool) { return context; }, [&] { return QVector<ConnectionProfile>{profile}; },
+            [](const auto &, const auto &, auto) { return false; }, [](const auto &) { return false; },
+            [](const auto &) { return std::optional<ConnectionProfile>{}; }, sessionSecrets, [] {}, [] {}, nullptr);
+        assistant.resize(580, 720);
+        assistant.show();
+        auto *mode = assistant.findChild<QComboBox *>("aiMode");
+        mode->setCurrentIndex(mode->findData("ask"));
+        auto *memoryAction = assistant.findChild<QAction *>("aiEditScopeMemory");
+        QVERIFY(memoryAction);
+        const auto edit = [&](const std::function<void(QDialog &)> &update) {
+            QTimer::singleShot(0, &assistant, [&] {
+                auto *dialog = assistant.findChild<QDialog *>("aiScopeMemoryDialog");
+                QVERIFY(dialog);
+                const auto close = qScopeGuard([dialog] { if (dialog->isVisible()) dialog->reject(); });
+                update(*dialog);
+            });
+            memoryAction->trigger();
+        };
+        const auto preview = [&] {
+            QString text;
+            QTimer::singleShot(0, &assistant, [&] {
+                auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+                QVERIFY(dialog);
+                const auto close = qScopeGuard([dialog] { dialog->reject(); });
+                text = dialog->findChild<QPlainTextEdit *>()->toPlainText();
+            });
+            assistant.findChild<QPushButton *>("aiPreview")->click();
+            return text;
+        };
+        edit([&](QDialog &dialog) {
+            dialog.findChild<QPlainTextEdit *>("aiScopeMemoryText")->setPlainText(original);
+            dialog.findChild<QCheckBox *>("aiScopeMemoryAutomatic")->setChecked(true);
+            dialog.findChild<QPushButton *>("aiSaveScopeMemory")->click();
+        });
+        QVERIFY(preview().contains(original));
+        auto *question = assistant.findChild<QPlainTextEdit *>("aiQuestion");
+        auto *send = assistant.findChild<QPushButton *>("aiSend");
+        for (int index = 0; index < 3; ++index) {
+            question->setPlainText(QString("术语示例 %1").arg(index));
+            send->click();
+            QTRY_VERIFY(send->isVisible());
+        }
+        QTRY_COMPARE(automaticRequests, 1);
+        QTRY_VERIFY(assistant.findChild<QLabel *>("aiStatus")->text().contains("已整理记忆建议"));
+        QCOMPARE(automaticBody.value("recentConversation").toArray().size(), 3);
+        QVERIFY(preview().contains(original));
+        QVERIFY(!preview().contains(proposed));
+        context.schema = "BILLING";
+        QVERIFY(!preview().contains(original));
+        context.schema = "billing";
+        edit([&](QDialog &dialog) {
+            auto *proposal = dialog.findChild<QPushButton *>("aiApplyScopeMemorySuggestion");
+            QVERIFY(proposal->isVisible());
+            proposal->click();
+            QCOMPARE(dialog.findChild<QPlainTextEdit *>("aiScopeMemoryText")->toPlainText(), proposed);
+            dialog.findChild<QPushButton *>("aiSaveScopeMemory")->click();
+        });
+        assistant.findChild<QPushButton *>("aiNewChat")->click();
+        QVERIFY(preview().contains(proposed));
+        context.schema = "BILLING";
+        QVERIFY(!preview().contains(proposed));
+        context.schema = "billing";
+        context.database = "another";
+        QVERIFY(!preview().contains(proposed));
+        context.database = profile.database;
+        context.executionIdentity = "different-connection";
+        QVERIFY(!preview().contains(proposed));
+        context.executionIdentity = "memory-fixture-connection";
+        edit([&](QDialog &dialog) {
+            dialog.findChild<QPlainTextEdit *>("aiScopeMemoryText")->clear();
+            dialog.findChild<QPushButton *>("aiSaveScopeMemory")->click();
+        });
+        QVERIFY(!preview().contains(proposed));
+    }
+
     void aiContextFollowsTabsAndPinsManualDatabase() {
         using namespace quesail;
         QTemporaryDir dir;

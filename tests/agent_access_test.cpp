@@ -1454,6 +1454,55 @@ private slots:
         QVERIFY(interrupted.message().isEmpty());
     }
 
+    void scopedAgentCompactsOversizedToolExchangeWithReceipt() {
+        Fixture f;
+        f.create();
+        f.grant(AgentPermission::FullAccess);
+        const AgentScope scope{f.profile.id, f.profile.database, "main"};
+        QTcpServer model;
+        QVERIFY(model.listen(QHostAddress::LocalHost));
+        QVector<QJsonObject> requests;
+        installModelFixture(model, [&](const QByteArray &, const QJsonObject &body) -> QJsonObject {
+            requests.append(body);
+            const QJsonObject function{{"name", AiAgent::executeSqlTool}, {"arguments", R"({"sql":"SELECT 1"})"}};
+            const QJsonObject call{{"id", "one-execution"}, {"type", "function"}, {"function", function}};
+            const auto message = requests.size() == 1 ? QJsonObject{{"tool_calls", QJsonArray{call}}} :
+                QJsonObject{{"content", "The earlier execution was rolled back."}};
+            return {{"choices", QJsonArray{QJsonObject{{"message", message}}}}};
+        });
+        auto messages = aiAssistantMessages({{"question", QString(8000, 'q')}}, true);
+        AiModelRequest request;
+        request.endpoint = aiCompletionEndpoint(QString("http://127.0.0.1:%1/v1").arg(model.serverPort()));
+        request.model = "fixture";
+        request.outputTokens = 256;
+        const auto budget = QJsonDocument(messages).toJson(QJsonDocument::Compact).size() +
+            QJsonDocument(visibleAgentTools(f.workspace, scope)).toJson(QJsonDocument::Compact).size() + 2400;
+        request.contextTokens = int((budget + 2) / 3) + request.outputTokens;
+        AiAgent agent;
+        QSignalSpy completed(&agent, &AiAgent::completed);
+        QSignalSpy steps(&agent, &AiAgent::stepStarted);
+        int executions = 0;
+        agent.start(f.workspace, scope, request, messages, 8, {}, {}, false,
+            [&executions](const QString &, AiAgent::SqlCompletion complete) {
+                ++executions;
+                complete({{{"state", "failed"}, {"dispatched", true}, {"rolledBack", true},
+                           {"failedStatement", 2}, {"rows", QJsonArray{"private-row-fixture"}},
+                           {"detail", QString(7000, 'v')}}, {}, {}}, true);
+            });
+        QTRY_COMPARE(completed.size(), 1);
+        QCOMPARE(requests.size(), 2);
+        QCOMPARE(executions, 1);
+        QCOMPARE(steps.last().at(2).toBool(), true);
+        const auto nextMessages = requests.last().value("messages").toArray();
+        QCOMPARE(nextMessages.size(), 2);
+        const auto summary = nextMessages.first().toObject().value("content").toString();
+        QVERIFY(summary.contains("sqlExecutionReceipt"));
+        QVERIFY(summary.contains("\"rolledBack\":true"));
+        QVERIFY(summary.contains("\"failedStatement\":2"));
+        QVERIFY(!summary.contains("private-row-fixture"));
+        QVERIFY(!summary.contains(QString(100, 'v')));
+    }
+
     void scopedAgentStopsRepeatedToolCalls() {
         Fixture f;
         f.create();

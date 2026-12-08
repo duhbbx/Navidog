@@ -100,6 +100,11 @@ private:
     QFrame *createSqlCard(const QString &title, const QString &target, const QString &sql,
                           quesail::DatabaseKind driver, const QString &id, bool direct, const QString &reason = {});
     void showRequestPreview();
+    void editScopeMemory();
+    QJsonArray scopeMemoryConversation(const QString &key, const QJsonObject &memory) const;
+    QString startMemorySuggestion(const QJsonArray &recent, const QString &existing,
+                                  quesail::AiCompletion &, quesail::AiLocalCli &);
+    void organizeScopeMemory(const AiQueryContext &context);
     void populateContextConnections();
     void populateContextScopes(bool schema);
     void applyContextTarget(const QString &connection, const QString &database, const QString &schema);
@@ -129,10 +134,10 @@ private:
     void chooseSkill();
     void exportTurn();
     QJsonArray conversationHistory(const AiQueryContext &context, const quesail::AiProfile &profile,
-                                   int byteBudget) const;
+                                   int byteBudget, const QString &memoryFingerprint) const;
     AiQueryContext requestContext(bool includeCurrentSql = false) const;
     bool hasEditorAttachment() const;
-    QJsonArray messages(const AiQueryContext &context) const;
+    QJsonArray messages(const AiQueryContext &context, QString *memoryFingerprint = nullptr) const;
 
     QString directory_, visibleContext_, sessionId_, fileName_, fileBody_;
     QString skillName_, skillBody_;
@@ -148,6 +153,9 @@ private:
     Namespaces namespaces_;
     RequestObjects requestObjects_;
     QHash<QString, AiQueryContext> manualContexts_;
+    QHash<QString, int> memoryTurnCounts_;
+    QHash<QString, QString> memorySuggestions_;
+    bool organizingMemory_ = false;
     Profiles profiles_;
     OpenDraft openDraft_;
     ExecuteReview executeReview_;
@@ -161,7 +169,7 @@ private:
         AiQueryContext context;
         QString modelId, modelName, modelTarget, session, title, question, answer, timestamp, error, trace;
         QStringList reviews;
-        QString directId, directState, directDetail, submittedSql, traceSummary;
+        QString directId, directState, directDetail, submittedSql, traceSummary, memoryFingerprint;
         bool requestReview = false;
         bool structuredDirect = false;
         bool pinned = false;
