@@ -661,7 +661,14 @@ printf '%s\n' '{"type":"item.completed","item":{"type":"agent_message","text":"C
                   "  test \"$i\" -lt 150 || exit 1\n"
                   "  i=$((i + 1)); sleep 0.05\n"
                   "done\n"
-                  "if grep -q risk_fixture_only \"$dir/last-prompt\"; then cat <<'RISK'\n";
+                  "if grep -q recover_fixture_only \"$dir/last-prompt\"; then cat <<'RECOVER'\n";
+        script += packet({{"type", "agent_message"}, {"text", "```sql\nINSERT INTO main.chat_direct VALUES (10);\n```\n"}});
+        script += "RECOVER\nelif grep -q fail_batch_fixture_only \"$dir/last-prompt\"; then cat <<'FAIL_BATCH'\n";
+        script += packet({{"type", "agent_message"}, {"text", "```sql\nINSERT INTO main.chat_direct VALUES (8);\n"
+            "INSERT INTO main.chat_missing VALUES (5);\nINSERT INTO main.chat_direct VALUES (9);\n```\n"}});
+        script += "FAIL_BATCH\nelif grep -q fail_single_fixture_only \"$dir/last-prompt\"; then cat <<'FAIL_SINGLE'\n";
+        script += packet({{"type", "agent_message"}, {"text", "```sql\nINSERT INTO main.chat_missing VALUES (5);\n```\n"}});
+        script += "FAIL_SINGLE\nelif grep -q risk_fixture_only \"$dir/last-prompt\"; then cat <<'RISK'\n";
         script += packet({{"type", "agent_message"}, {"text", "```sql\nDELETE FROM main.chat_direct;\n```\n"}});
         script += "RISK\nelif grep -q explain_fixture_only \"$dir/last-prompt\"; then cat <<'SAMPLE'\n";
         script += packet({{"type", "agent_message"}, {"text", "这是草稿。\n\n```sql\n" + sampleSql + "\n```\n"}});
@@ -858,6 +865,64 @@ printf '%s\n' '{"type":"item.completed","item":{"type":"agent_message","text":"C
         const auto rejectedIcon = statusImage(rejectedCard);
         QVERIFY(!rejectedIcon.isNull() && rejectedIcon != pendingIcon && rejectedIcon != executedIcon);
         QVERIFY(!tableExists(second, "chat_rejected"));
+
+        auto *queryService = window.findChild<QueryService *>();
+        auto *queryController = window.findChild<QuerySessionController *>();
+        QVERIFY(queryService && queryController);
+        QSignalSpy executions(queryService, &QueryService::completed);
+        QSignalSpy popupErrors(queryController, &QuerySessionController::errorOccurred);
+        const auto readIds = [&first] {
+            return connectDatabase(first)->execute("SELECT id FROM chat_direct ORDER BY id", {}, cancellation());
+        };
+
+        question->setPlainText("执行故意失败的单条语句 fail_single_fixture_only");
+        send->click();
+        QTRY_COMPARE(executions.size(), 1);
+        const auto singleFailure = executions.at(0).first().value<QueryOutcome>();
+        QCOMPARE(singleFailure.failedStatement, 0);
+        QCOMPARE(singleFailure.attemptedStatements, 1);
+        QVERIFY(singleFailure.result.error.contains("no such table"));
+        auto *singleCard = assistant->findChildren<QFrame *>("aiSqlAction").last();
+        QTRY_COMPARE(singleCard->findChild<QLabel *>("aiSqlState")->text(), QString("执行失败 · 详情见查询页"));
+        auto *failedTab = qobject_cast<QueryPane *>(tabs->currentWidget());
+        QVERIFY(failedTab);
+        QVERIFY(failedTab->messages->toPlainText().contains("第 1 条语句失败"));
+        QVERIFY(failedTab->messages->toPlainText().contains("chat_missing"));
+        QCOMPARE(readIds().rows.size(), 1);
+
+        question->setPlainText("执行第二条会失败的脚本 fail_batch_fixture_only");
+        send->click();
+        QTRY_COMPARE(executions.size(), 2);
+        const auto batchFailure = executions.at(1).first().value<QueryOutcome>();
+        QCOMPARE(batchFailure.failedStatement, 1);
+        QCOMPARE(batchFailure.attemptedStatements, 2);
+        QCOMPARE(batchFailure.transactionState, TransactionState::Idle);
+        auto *batchCard = assistant->findChildren<QFrame *>("aiSqlAction").last();
+        QTRY_COMPARE(batchCard->findChild<QLabel *>("aiSqlState")->text(), QString("执行失败 · 详情见查询页"));
+        auto *batchTab = qobject_cast<QueryPane *>(tabs->currentWidget());
+        QVERIFY(batchTab && batchTab->autoCommit->isChecked());
+        QVERIFY(batchTab->messages->toPlainText().contains("第 2 条语句失败"));
+        const auto afterBatch = readIds();
+        QVERIFY2(afterBatch.error.isEmpty(), qPrintable(afterBatch.error));
+        QCOMPARE(afterBatch.rows.size(), 2);
+        QCOMPARE(afterBatch.rows.at(0).at(0).toInt(), 7);
+        QCOMPARE(afterBatch.rows.at(1).at(0).toInt(), 8);
+
+        question->setPlainText("在本会话继续执行新语句 recover_fixture_only");
+        send->click();
+        QTRY_COMPARE(executions.size(), 3);
+        const auto finished = executions.at(2).first().value<QueryOutcome>();
+        QVERIFY2(finished.result.error.isEmpty(), qPrintable(finished.result.error));
+        auto *recoveryCard = assistant->findChildren<QFrame *>("aiSqlAction").last();
+        QTRY_COMPARE(recoveryCard->findChild<QLabel *>("aiSqlState")->text(), QString("已执行"));
+        const auto afterRecovery = readIds();
+        QCOMPARE(afterRecovery.rows.size(), 3);
+        QCOMPARE(afterRecovery.rows.at(2).at(0).toInt(), 10);
+        QFile recoveryPrompt(directory.filePath("last-prompt"));
+        QVERIFY(recoveryPrompt.open(QIODevice::ReadOnly));
+        QVERIFY(recoveryPrompt.readAll().contains(R"({"action":"direct_execution","state":"failed"})"));
+        QCOMPARE(popupErrors.size(), 0);
+        QCOMPARE(agentReviews(workspace).size(), 2);
     }
 
     void aiComposerUsesScopedMentionsAndSavedPreferences() {
