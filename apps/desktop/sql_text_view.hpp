@@ -24,6 +24,7 @@ public:
 
 protected:
     void changeEvent(QEvent *) override;
+    void paintEvent(QPaintEvent *) override;
     void resizeEvent(QResizeEvent *) override;
     void showEvent(QShowEvent *) override;
     void updateMargins();

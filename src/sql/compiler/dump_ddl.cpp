@@ -4012,6 +4012,10 @@ public:
       key("partition");
       mysqlPartition(*d.partition);
     }
+    if (!d.postgresSequenceType.empty()) {
+      key("postgresSequenceType");
+      value(d.postgresSequenceType);
+    }
     if (d.h2SequenceType) {
       key("h2SequenceType");
       type(*d.h2SequenceType);

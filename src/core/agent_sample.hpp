@@ -5,7 +5,14 @@
 namespace quesail {
 class Database;
 
+constexpr bool agentUsesPostgresSql(DatabaseKind kind) {
+    return kind == DatabaseKind::PostgreSQL || kind == DatabaseKind::HighGo;
+}
+
+bool agentPostgresUserSchema(DatabaseKind kind, const QString &schema);
 bool agentSupportsSample(DatabaseKind kind);
+AgentToolResult readAgentSchemaCatalog(Database &db, DatabaseKind driver, const QString &schema,
+                                       const QString &filter, int limit, const Cancellation &cancel);
 AgentToolResult sampleAgentTable(Database &database, const ConnectionProfile &profile,
                                  const QJsonObject &arguments, const Cancellation &cancel,
                                  bool inSession = false);

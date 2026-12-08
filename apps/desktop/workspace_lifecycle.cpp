@@ -55,6 +55,12 @@ bool MainWindow::prepareWorkspaceClose(WorkspacePane* pane,bool transactionConfi
             QMessageBox::Yes | QMessageBox::Cancel, QMessageBox::Cancel) == QMessageBox::Yes;
     }
     if(auto* query=dynamic_cast<QueryPane*>(pane)) {
+        query->finishResultCellEditing();
+        if (query->hasResultEdits()) {
+            tabs_->setCurrentWidget(pane);
+            if (!discardChanges(this, "关闭查询结果", QString("“%1”中有尚未提交的数据修改。放弃修改并关闭？").arg(title)))
+                return false;
+        }
         if(query->kind==quesail::WorkspaceTabKind::Query && query->dirty()) {
             tabs_->setCurrentWidget(pane);
             quesail::ui::MessageDialog box(QMessageBox::Question,"保存 SQL 草稿",QString("“%1”的 SQL 有未保存修改。关闭前是否保存到文件？").arg(title),QMessageBox::Save|QMessageBox::Discard|QMessageBox::Cancel,this);
@@ -132,6 +138,11 @@ void MainWindow::closeWorkspacePanes(const QVector<QPointer<WorkspacePane>>& tar
     workspaceCloseFlow_=true;
     const auto restoreControls=qScopeGuard([this]{workspaceCloseFlow_=false;refreshWorkspaceActivity();});
     for(const auto& ptr:targets)if(ptr && tabs_->indexOf(ptr)>=0) {
+        if (auto* query = qobject_cast<QueryPane*>(ptr.data()); query && query->committingResultEdits()) {
+            tabs_->setCurrentWidget(ptr);
+            status_->setText("请等待查询结果的提交完成，或先停止提交。");
+            return;
+        }
         if (auto *query = qobject_cast<QueryPane *>(ptr.data()); query && query->savingScript()) {
             status_->setText("请等待 SQL 文件保存完成再关闭标签");
             return;

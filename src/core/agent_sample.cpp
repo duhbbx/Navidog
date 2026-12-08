@@ -1,6 +1,7 @@
 #include "agent_sample.hpp"
 #include "quesail/catalog.hpp"
 #include "quesail/database.hpp"
+#include "quesail/database_tools.hpp"
 #include <QJsonArray>
 #include <QSet>
 #include <stdexcept>
@@ -73,7 +74,7 @@ bool fields(const QJsonObject &entry, const QStringList &allowed) {
 }
 
 QString marker(DatabaseKind kind, int index) {
-    return kind == DatabaseKind::PostgreSQL ? QString("$%1").arg(index) : QString("?");
+    return agentUsesPostgresSql(kind) ? QString("$%1").arg(index) : QString("?");
 }
 
 bool buildSelect(const QJsonObject &args, DatabaseKind kind, TableSelect &out) {
@@ -113,7 +114,7 @@ bool buildSelect(const QJsonObject &args, DatabaseKind kind, TableSelect &out) {
         if (!identifier(name) || aliases.contains(name))
             return false;
         const auto expression = transform == "identity" ? col :
-            kind == DatabaseKind::PostgreSQL ? "CAST(" + col + " AS date)" : "DATE(" + col + ")";
+            agentUsesPostgresSql(kind) ? "CAST(" + col + " AS date)" : "DATE(" + col + ")";
         aliases.insert(name);
         out.select.append(expression + " AS " + quoteIdentifier(name, kind));
         out.grouping.append(expression);
@@ -129,7 +130,7 @@ bool buildSelect(const QJsonObject &args, DatabaseKind kind, TableSelect &out) {
         if (!identifier(name) || aliases.contains(name))
             return false;
         aliases.insert(name);
-        const auto qualifier = kind == DatabaseKind::PostgreSQL ? QString("pg_catalog.") : QString();
+        const auto qualifier = agentUsesPostgresSql(kind) ? QString("pg_catalog.") : QString();
         out.select.append(qualifier + function.toUpper() + "(" + col + ") AS " + quoteIdentifier(name, kind));
     }
     if (out.select.isEmpty())
@@ -176,14 +177,67 @@ bool buildSelect(const QJsonObject &args, DatabaseKind kind, TableSelect &out) {
 
 }
 
+bool agentPostgresUserSchema(DatabaseKind kind, const QString &schema) {
+    return !schema.isEmpty() && !schema.startsWith("pg_") && schema != "information_schema" &&
+        (kind != DatabaseKind::HighGo || !isSystemCatalogNode(kind, {"schema", schema, {}, schema}));
+}
+
 bool agentSupportsSample(DatabaseKind kind) {
     return kind == DatabaseKind::SQLite || kind == DatabaseKind::MySQL ||
-           kind == DatabaseKind::MariaDB || kind == DatabaseKind::PostgreSQL;
+           kind == DatabaseKind::MariaDB || agentUsesPostgresSql(kind) ||
+           kind == DatabaseKind::OceanBase;
+}
+
+AgentToolResult readAgentSchemaCatalog(Database &db, DatabaseKind driver, const QString &schema,
+                                       const QString &filter, int limit, const Cancellation &cancel) {
+    const auto context = db.executeBound(
+        "SELECT pg_catalog.current_database(), CASE WHEN pg_catalog.length($1::text) > 0 "
+        "THEN (SELECT n.nspname FROM pg_catalog.pg_namespace n WHERE n.nspname::text = $1::text "
+        "AND pg_catalog.has_schema_privilege(n.oid, 'USAGE')) ELSE pg_catalog.current_schema() END",
+        {schema}, {1, 8192, 1024}, cancel);
+    if (context.cancelled || cancel->load())
+        return {{}, "TIMEOUT", "Schema catalog inspection timed out."};
+    if (!context.error.isEmpty() || context.truncated || context.cellTruncated || context.rows.size() != 1)
+        return {{}, "CATALOG_ERROR", "Could not read the database and schema context."};
+    const auto database = context.rows.front().value(0).toString();
+    const auto currentSchema = context.rows.front().value(1).toString();
+
+    // Allow room for HighGo compatibility schemas excluded by the shared system-schema filter.
+    const auto scanLimit = limit + 32;
+    const auto catalog = db.executeBound(
+        "SELECT n.nspname FROM pg_catalog.pg_namespace n "
+        "WHERE pg_catalog.has_schema_privilege(n.oid, 'USAGE') AND n.nspname <> 'information_schema' "
+        "AND pg_catalog.left(n.nspname::text, 3) <> 'pg_' "
+        "AND (COALESCE(pg_catalog.length($1::text), 0) = 0 OR pg_catalog.lower(n.nspname::text) = pg_catalog.lower($1::text)) "
+        "AND (COALESCE(pg_catalog.length($2::text), 0) = 0 OR pg_catalog.strpos(pg_catalog.lower(n.nspname::text), pg_catalog.lower($2::text)) > 0) "
+        "ORDER BY (n.nspname::text = $1::text) DESC, n.nspname LIMIT $3::int",
+        {schema, filter, scanLimit + 1}, {scanLimit, 64 * 1024, 1024}, cancel);
+    if (catalog.cancelled || cancel->load())
+        return {{}, "TIMEOUT", "Schema catalog inspection timed out."};
+    if (database.isEmpty() || !catalog.error.isEmpty() || catalog.cellTruncated)
+        return {{}, "CATALOG_ERROR", "Could not read schema names from the system catalog."};
+    QJsonArray names;
+    bool truncated = catalog.truncated;
+    for (const auto &row : catalog.rows) {
+        const auto name = row.value(0).toString();
+        if (!agentPostgresUserSchema(driver, name))
+            continue;
+        if (names.size() == limit) {
+            truncated = true;
+            break;
+        }
+        names.append(name);
+    }
+    QJsonObject result{{"database", database}, {"schemas", names}, {"truncated", truncated},
+        {"currentSchema", agentPostgresUserSchema(driver, currentSchema) ? QJsonValue(currentSchema) : QJsonValue::Null}};
+    if (!schema.isEmpty())
+        result.insert("requestedSchema", schema);
+    return {result, {}, {}};
 }
 
 bool verifyAgentBaseTable(Database &db, const ConnectionProfile &profile, const QString &schema,
                           const QString &table, const Cancellation &cancel) {
-    const bool postgres = profile.driver == DatabaseKind::PostgreSQL;
+    const bool postgres = agentUsesPostgresSql(profile.driver);
     const auto eligible = postgres ? postgresColumns(db, schema, table, cancel) : mysqlColumns(db, schema, table, cancel);
     if (eligible.isEmpty())
         return false;
@@ -227,13 +281,13 @@ AgentToolResult sampleAgentTable(Database &db, const ConnectionProfile &profile,
                                  const QJsonObject &args, const Cancellation &cancel, bool inSession) {
     const auto kind = profile.driver;
     const bool sqlite = kind == DatabaseKind::SQLite;
-    const bool postgres = kind == DatabaseKind::PostgreSQL;
+    const bool postgres = agentUsesPostgresSql(kind);
     const QString table = args.value("object").toString();
     QString schema = args.value("schema").toString();
     if (schema.isEmpty())
         schema = sqlite ? QString("main") : postgres ? QString("public") : profile.database;
     if ((sqlite && schema != "main") || (!sqlite && !postgres && schema != profile.database) ||
-        (postgres && (schema.startsWith("pg_") || schema == "information_schema")))
+        (postgres && !agentPostgresUserSchema(kind, schema)))
         return error("SCOPE_DENIED", "Select a user schema in the authorized database.");
 
     TableSelect select;

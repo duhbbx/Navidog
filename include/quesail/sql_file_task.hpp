@@ -7,6 +7,8 @@ namespace quesail {
 
 inline constexpr int maxSqlTaskFileBytes = 16 * 1024 * 1024;
 inline constexpr int maxSqlTaskFiles = 32;
+inline constexpr int defaultSqlFileStatements = 100000;
+inline constexpr int maxSqlFileStatements = 1000000;
 
 struct SqlFileTask {
     QStringList files;
@@ -16,6 +18,7 @@ struct SqlFileTask {
     bool continueOnError = false;
     bool disableForeignKeys = false;
     std::function<QString(const QString&)> expandReferences;
+    int statementLimit = defaultSqlFileStatements;
 };
 
 inline bool supportsSqlFileTasks(DatabaseKind kind) {

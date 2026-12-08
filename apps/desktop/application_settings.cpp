@@ -121,6 +121,8 @@ ApplicationSettings loadApplicationSettings(const QString &path) {
     console.retainedLines = number("consoleRetainedLines", console.retainedLines, 1, Console::maxRetainedLines);
     s.editorIndentWidth = number("editorIndentWidth", 4, 1, 8);
     s.queryRowLimit = number("queryRowLimit", 1000, 1000, 10000);
+    s.queryStatementLimit = number("queryStatementLimit", s.queryStatementLimit, 1, quesail::sql::maxQueryStatements);
+    s.sqlFileStatementLimit = number("sqlFileStatementLimit", s.sqlFileStatementLimit, 1, quesail::maxSqlFileStatements);
     auto &safety = s.querySafety;
     safety.enabled = flag("sqlSafetyEnabled", safety.enabled);
     safety.confirm = flag("sqlSafetyConfirm", safety.confirm);
@@ -172,6 +174,9 @@ void saveApplicationSettings(const QString &path,
                              const ApplicationSettings &s) {
     auto format = quesail::sql::compiler::dumpFormatStyle(s.formatting);
     quesail::sql::compiler::parseFormatStyle(format);
+    if (s.queryStatementLimit < 1 || s.queryStatementLimit > quesail::sql::maxQueryStatements ||
+        s.sqlFileStatementLimit < 1 || s.sqlFileStatementLimit > quesail::maxSqlFileStatements)
+        throw std::runtime_error("SQL 语句数量上限超出范围");
     if (!validFontFamily(s.editorFontFamily))
         throw std::runtime_error("SQL 字体设置无效");
     if (s.completionMinPrefix < 1 || s.completionMinPrefix > 4 ||
@@ -251,6 +256,8 @@ void saveApplicationSettings(const QString &path,
                      {"consoleResultRows", console.resultRows},
                      {"consoleRetainedLines", console.retainedLines},
                      {"queryRowLimit", s.queryRowLimit},
+                     {"queryStatementLimit", s.queryStatementLimit},
+                     {"sqlFileStatementLimit", s.sqlFileStatementLimit},
                      {"sqlSafetyEnabled", safety.enabled},
                      {"sqlSafetyConfirm", safety.confirm},
                      {"sqlSafetyWarnings", safety.warnings},

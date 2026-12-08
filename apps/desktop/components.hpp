@@ -490,7 +490,19 @@ public:
 protected:
     bool eventFilter(QObject* watched, QEvent* event) override;
     void paintEvent(QPaintEvent* event)override{
-        QComboBox::paintEvent(event);QStyleOptionComboBox option;initStyleOption(&option);
+        QStyleOptionComboBox option;
+        initStyleOption(&option);
+        if (property("elideCurrentText").toBool() && !isEditable()) {
+            QPainter painter(this);
+            style()->drawComplexControl(QStyle::CC_ComboBox, &option, &painter, this);
+            const auto label = style()->subControlRect(QStyle::CC_ComboBox, &option, QStyle::SC_ComboBoxEditField, this);
+            const int iconWidth = option.currentIcon.isNull() ? 0 : option.iconSize.width() + 4;
+            option.currentText = fontMetrics().elidedText(option.currentText, Qt::ElideRight,
+                                                         qMax(0, label.width() - iconWidth - 2));
+            style()->drawControl(QStyle::CE_ComboBoxLabel, &option, &painter, this);
+        } else {
+            QComboBox::paintEvent(event);
+        }
         const auto rect=style()->subControlRect(QStyle::CC_ComboBox,&option,QStyle::SC_ComboBoxArrow,this);
         QPainter painter(this);painter.setRenderHint(QPainter::Antialiasing);painter.setPen(QPen(isEnabled()?QColor("#52677d"):QColor("#a1adba"),1.5,Qt::SolidLine,Qt::RoundCap,Qt::RoundJoin));
         auto c=QRectF(rect).center();QPolygonF points;points<<QPointF(c.x()-3.5,c.y()-1.5)<<QPointF(c.x(),c.y()+2)<<QPointF(c.x()+3.5,c.y()-1.5);painter.drawPolyline(points);
@@ -505,7 +517,8 @@ public:
     void setSearchPlaceholder(const QString& text);
     void setNamesCopyable(bool copyable);
     void addTreeItem(const QIcon&, const QString& label, const QString& path,
-                     const QString& id, const QString& parentId);
+                     const QString& id, const QString& parentId, const QString& detail = {}, bool showIcon = true);
+    void setGroupedPopupFooter(QWidget* footer);
     QSize sizeHint() const override;
     void refreshDisplay();
     void showPopup() override;
@@ -527,6 +540,7 @@ private:
     QStandardItemModel* treeModel_;
     QLabel* empty_;
     QSortFilterProxyModel* filter_;
+    QWidget* footer_ = nullptr;
 };
 class DecimalInput : public QDoubleSpinBox { public: using QDoubleSpinBox::QDoubleSpinBox; };
 class NumberInput : public QSpinBox { public: using QSpinBox::QSpinBox; };

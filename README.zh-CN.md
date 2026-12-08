@@ -6,6 +6,34 @@
 
 Quesail 是使用 C++ 和 Qt Widgets 开发的原生数据库工作台。可以在一个桌面应用里管理数据库连接、编写和执行 SQL、查看执行计划，以及设计关系数据库结构。
 
+[0.59.12 MCP 工具详情和驱动覆盖](docs/release-0.59.12.md)
+
+[0.59.11 AI SQL 校验和错误复制](docs/release-0.59.11.md)
+
+[0.59.10 搜索和自动发现 AI 模型](docs/release-0.59.10.md)
+
+[0.59.9 MCP 连接授权布局](docs/release-0.59.9.md)
+
+[0.59.8 AI 回复中的 SQL 操作与对话历史](docs/release-0.59.8.md)
+
+[0.59.7 紧凑 AI 工作区与模型凭据保存](docs/release-0.59.7.md)
+
+[0.59.6 模型配置窗口与按数据源选择 AI 任务](docs/release-0.59.6.md)
+
+[0.59.5 更新检查、AI 目标菜单和内置 Redis 组件](docs/release-0.59.5.md)
+
+[0.59.4 AI 对话排版和输入框拖动](docs/release-0.59.4.md)
+
+[0.59.3 MCP 工具集和聊天操作菜单](docs/release-0.59.3.md)
+
+[0.59.2 MCP 数据和连接管理权限](docs/release-0.59.2.md)
+
+[0.59.1 OceanBase MCP 数据访问与权限说明](docs/release-0.59.1.md)
+
+[0.59.0 首选项窗口复用](docs/release-0.59.0.md)
+
+[0.58.99 AI 对话跳转连接授权](docs/release-0.58.99.md)
+
 [0.58.98 AI 直接执行 SQL 与 SQLite 默认范围修复](docs/release-0.58.98.md)
 
 [0.58.97 SQL 卡片状态图标、高亮和复制](docs/release-0.58.97.md)

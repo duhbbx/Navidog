@@ -198,6 +198,16 @@ fi
 if [[ "$(sed -n 's/^QUESAIL_WITH_SERVICEBUS_AMQP:BOOL=//p' "$build_dir/CMakeCache.txt")" == ON ]]; then
   install_go_worker quesail-servicebus-worker apps/tools/servicebus_worker ServiceBus-Worker
 fi
+if [[ "$(sed -n 's/^QUESAIL_BUNDLE_HIREDIS:BOOL=//p' "$build_dir/CMakeCache.txt")" == ON &&
+      "$(sed -n 's/^QUESAIL_WITH_REDIS:BOOL=//p' "$build_dir/CMakeCache.txt")" == ON ]]; then
+  redis_source="$build_dir/driver-runtime/redis"
+  redis_bundle="$stage_dir/Contents/Frameworks"
+  mkdir -p "$redis_bundle"
+  ditto "$redis_source/libquesail-hiredis.dylib" "$redis_bundle/libquesail-hiredis.dylib"
+  mkdir -p "$stage_dir/Contents/Resources/licenses"
+  ditto "$redis_source/COPYING" "$stage_dir/Contents/Resources/licenses/hiredis-COPYING"
+  codesign --force --sign - "$redis_bundle/libquesail-hiredis.dylib"
+fi
 codesign --force --deep --sign - "$stage_dir"
 codesign --verify --deep --strict "$stage_dir"
 if [[ "${QUESAIL_PACKAGE_SMOKE_TEST:-1}" == 1 ]]; then

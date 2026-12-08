@@ -15,13 +15,22 @@ struct AiProfile {
     int contextTokens = 0;
     int outputTokens = 0;
     bool sendApiKey = true;
+    int discoveredContextTokens = 0;
+    QString providerPreset;
 };
 
 enum class AiDraftTarget { NewQuery, MatchingEditor };
+enum class AiChatDensity { Dense, Compact, Medium, Relaxed };
+
+inline constexpr int defaultAiSqlStatements = 12;
+inline constexpr int maxAiSqlStatements = 128;
+inline constexpr int defaultAiSqlBytes = 12000;
+inline constexpr int maxAiSqlBytes = 128 * 1024;
 
 struct AiAssistantPreferences {
     QString fontFamily;
     int fontSize = 0;
+    AiChatDensity density = AiChatDensity::Compact;
     bool startInAgent = false;
     bool restoreLastTurn = true;
     bool sendResultPreview = false;
@@ -33,6 +42,8 @@ struct AiAssistantPreferences {
     std::optional<int> maxRetries;
     QString globalPrompt;
     QJsonObject templates;
+    int sqlStatementLimit = defaultAiSqlStatements;
+    int sqlByteLimit = defaultAiSqlBytes;
 
     bool operator==(const AiAssistantPreferences &other) const;
 
@@ -56,6 +67,7 @@ void saveAiProfiles(const QString &workspace, const AiProfileCatalog &catalog);
 const AiProfile *activeAiProfile(const AiProfileCatalog &catalog);
 AiProfileSecrets loadAiProfileSecrets(const QString &workspace, const AiProfile &profile);
 void saveAiProfileSecrets(const QString &workspace, const AiProfile &profile, const AiProfileSecrets &secrets);
+int aiContextBudget(const AiProfile &profile);
 AiModelRequest aiModelRequest(const AiProfile &profile, const AiProfileSecrets &secrets);
 AiCliKind aiCliKind(AiProviderKind provider);
 

@@ -28,7 +28,9 @@ constexpr Dialect statementLexicalDialect(Dialect dialect, StatementSpan stateme
 // (required by MERGE). Never invents a missing terminator or rewrites SQL.
 std::string_view statementSource(std::string_view,StatementSpan,Dialect);
 // Splits client scripts, preserving quoted bodies; the server validates syntax.
-struct ScriptLimits { std::size_t bytes = 4 * 1024 * 1024, statements = 200; };
+inline constexpr int defaultQueryStatements = 200;
+inline constexpr int maxQueryStatements = 256;
+struct ScriptLimits { std::size_t bytes = 4 * 1024 * 1024, statements = defaultQueryStatements; };
 std::vector<StatementSpan> splitStatements(std::string_view,Dialect,ScriptLimits = {});
 bool isSingleStatement(std::string_view, Dialect, std::string& error);
 // Whitespace-only lexical formatter; token spelling and comments are preserved.

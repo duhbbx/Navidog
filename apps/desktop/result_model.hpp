@@ -23,6 +23,7 @@ public:
     void finishPreview(const quesail::QueryResult &);
     void setResult(quesail::QueryResult result);
     const quesail::QueryResult& result() const { return result_; }
+    int sourceRow(int row) const { return hasView() ? displayRows_.at(row) : row; }
     quesail::QueryResult displayedResult() const;
     const QVector<SortColumn>& sortColumns() const { return sort_; }
     const std::optional<Filter>& filter() const { return filter_; }

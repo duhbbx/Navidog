@@ -1626,11 +1626,30 @@ NavigationPane::addCatalogItem(QTreeWidgetItem *parent, const QString &id,
 }
 void NavigationPane::expandCatalog(QTreeWidgetItem *item, bool refresh,
                                    bool isolated) {
-    if (!item || dialogOpen_ || !item->data(0, GroupRole).toString().isEmpty())
+    if (!item || dialogOpen_)
         return;
+    if (isConnectionGroup(item)) {
+        if (refresh) {
+            bool queued = false;
+            for (int i = 0; i < item->childCount(); ++i) {
+                const auto *connection = item->child(i);
+                if (!connection->data(0, LoadedRole).toBool())
+                    continue;
+                queueCatalogRefresh(connection->data(0, ProfileRole).toString(), true);
+                queued = true;
+            }
+            emit statusChanged(queued ? "已安排刷新分组中的对象" : "此分组没有已加载的对象");
+        }
+        return;
+    }
     auto node = item->data(0, CatalogRole).value<quesail::CatalogNode>();
-    if (node.kind == "queryLibrary" || node.kind == "querySnippets" ||
-        node.kind == "snippetGroup" || node.kind == "querySnippet") return;
+    if (node.kind == "querySnippets" || node.kind == "snippetGroup") {
+        if (refresh)
+            emit queryLibraryRefreshRequested();
+        return;
+    }
+    if (node.kind == "queryLibrary" || node.kind == "querySnippet")
+        return;
     if (node.kind == "tableGroup") {
         if (refresh)
             expandCatalog(item->parent(), true, isolated);
@@ -1796,6 +1815,10 @@ void NavigationPane::reconcileCatalogChildren(
 }
 
 void NavigationPane::queueRefresh(const QString &profileId) {
+    queueCatalogRefresh(profileId, false);
+}
+
+void NavigationPane::queueCatalogRefresh(const QString &profileId, bool includeSqliteRoot) {
     const auto profile =
         std::find_if(profiles_.cbegin(), profiles_.cend(),
                      [&](const auto &p) { return p.id == profileId; });
@@ -1820,7 +1843,7 @@ void NavigationPane::queueRefresh(const QString &profileId) {
             item->data(0, CatalogRole).value<quesail::CatalogNode>();
         if (!folders.contains(node.kind) &&
             !(node.kind == "connection" &&
-              profile->driver != quesail::DatabaseKind::SQLite) &&
+              (includeSqliteRoot || profile->driver != quesail::DatabaseKind::SQLite)) &&
             !(node.kind == "database" && schemaList))
             continue;
         const QPersistentModelIndex index(tree_->indexFromItem(item));

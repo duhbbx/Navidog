@@ -10,6 +10,7 @@
 #include <QLockFile>
 #include <QMessageAuthenticationCode>
 #include <QSaveFile>
+#include <algorithm>
 #include <stdexcept>
 #ifdef Q_OS_WIN
 #include <windows.h>
@@ -183,7 +184,7 @@ QByteArray readWorkspaceSecret(const QString &workspace, const QString &name) {
   return value && !value->isEmpty() ? crypt(*value, owner, false, store) : QByteArray{};
 }
 void mutateWorkspaceSecret(const QString &workspace, const QString &name,
-                           const std::function<QByteArray (const QByteArray &)> &update) {
+                           const std::function<QByteArray (const QByteArray &)> &update, int maxBytes) {
   LocalStore store(workspace);
   ConnectionProfile owner;
   owner.id = "ai-vault:" + QString::fromLatin1(QCryptographicHash::hash(name.toUtf8(), QCryptographicHash::Sha256).toHex());
@@ -193,7 +194,7 @@ void mutateWorkspaceSecret(const QString &workspace, const QString &name,
     auto plain = saved && !saved->isEmpty() ? crypt(*saved, owner, false, store) : QByteArray{};
     auto value = update(plain);
     plain.fill('\0');
-    if (value.size() > 60000)
+    if (value.size() > std::clamp(maxBytes, 1, 4 * 1024 * 1024))
       fail();
     store.putDocument(owner.id, value.isEmpty() ? QByteArray("") : crypt(value, owner, true, store));
     value.fill('\0');

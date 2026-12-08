@@ -1682,9 +1682,13 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
       added = nullptr;
       break;
     case A::Refresh:
-      added = menu.addAction("刷新", this, [this, item, refreshSearch, driver, id, node] {
+      added = menu.addAction("刷新", this, [this, item, refreshSearch, driver, id, node, group] {
         if (refreshSearch) {
           refreshSearch();
+          return;
+        }
+        if (group || node.kind == "snippetGroup" || node.kind == "querySnippets") {
+          navigation_->expandCatalog(item, true);
           return;
         }
         auto *target = item;

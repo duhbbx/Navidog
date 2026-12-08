@@ -4,6 +4,7 @@
 #include "quesail/snowflake_catalog.hpp"
 #include "quesail/databricks_catalog.hpp"
 #include "quesail/hive_catalog.hpp"
+#include "quesail/ivorysql_identifiers.hpp"
 #include "quesail/transwarp_catalog.hpp"
 #include <QCryptographicHash>
 #include <QJsonArray>
@@ -13,8 +14,13 @@ namespace quesail {
 using namespace design;
 QString tableObjectKindKey(TableObjectKind kind){switch(kind){case TableObjectKind::Index:return "index";case TableObjectKind::ForeignKey:return "foreignKey";case TableObjectKind::Check:return "check";case TableObjectKind::Trigger:return "trigger";}return {};}
 QString tableObjectKindName(TableObjectKind kind){switch(kind){case TableObjectKind::Index:return "索引";case TableObjectKind::ForeignKey:return "外键";case TableObjectKind::Check:return "检查";case TableObjectKind::Trigger:return "触发器";}return {};}
-QString formatIdentifierList(const QStringList& values,DatabaseKind k){QStringList out;for(auto s:values)out<<quoteIdentifier(s,k);return out.join(", ");}
-QStringList parseIdentifierList(const QString& source,DatabaseKind kind){auto ts=tokens(source,kind);QStringList out;bool expect=true;for(const auto& t:ts){if(t.kind==sql::TokenKind::Comment)fail("字段列表不能包含注释");if(expect){if(t.kind!=sql::TokenKind::Word && t.kind!=sql::TokenKind::Identifier)fail("字段列表请使用名称，多个字段用逗号分隔");out<<unquote(t.text);expect=false;}else{if(t.text!=",")fail("字段列表请用逗号分隔");expect=true;}}if(expect && !out.isEmpty())fail("字段列表末尾不能是逗号");return out;}
+static QString unquoteTableIdentifier(const QString& token, K kind) {
+    if (kind == K::HighGo && token.startsWith("U&\"", Qt::CaseInsensitive))
+        return decodeIvorySqlIdentifier(token);
+    return unquote(token);
+}
+QString formatIdentifierList(const QStringList& values,DatabaseKind k){QStringList out;for(auto s:values)out<<tableDdlIdentifier(s,k);return out.join(", ");}
+QStringList parseIdentifierList(const QString& source,DatabaseKind kind){auto ts=tokens(source,kind);QStringList out;bool expect=true;for(const auto& t:ts){if(t.kind==sql::TokenKind::Comment)fail("字段列表不能包含注释");if(expect){if(t.kind!=sql::TokenKind::Word && t.kind!=sql::TokenKind::Identifier)fail("字段列表请使用名称，多个字段用逗号分隔");out<<unquoteTableIdentifier(t.text,kind);expect=false;}else{if(t.text!=",")fail("字段列表请用逗号分隔");expect=true;}}if(expect && !out.isEmpty())fail("字段列表末尾不能是逗号");return out;}
 bool sameTableStructure(const TableDefinition& a,const TableDefinition& b){auto left=a.objects,right=b.objects;auto order=[](const auto& x,const auto& y){return std::tie(x.kind,x.name)<std::tie(y.kind,y.name);};std::sort(left.begin(),left.end(),order);std::sort(right.begin(),right.end(),order);return a.columns==b.columns && left==right &&
     a.node.tableProperties.value("partitionedTable").toBool()==b.node.tableProperties.value("partitionedTable").toBool() &&
     a.node.tableProperties.value("tiDbPrimaryKeyType")==b.node.tableProperties.value("tiDbPrimaryKeyType") &&
@@ -31,7 +37,7 @@ QString storageIdentifier(const QString& name, K kind) {
         std::any_of(name.cbegin(), name.cend(), [](QChar c) { return c.unicode() < 32 || c.unicode() == 127; }) ||
         (usesStandardMySqlDialect(kind) && (name.contains('/') || name.contains(QChar(92)))))
         fail("请填写有效的表空间名称");
-    return quoteIdentifier(name, kind);
+    return tableDdlIdentifier(name, kind);
 }
 QString action(const QString& s){auto value=s.trimmed().toUpper();if(!QStringList{"NO ACTION","RESTRICT","CASCADE","SET NULL","SET DEFAULT"}.contains(value))fail("外键操作不支持："+s);return value;}
 QString teradataForeignKey(const ConnectionProfile& p,const CatalogNode& table,const TableObject& object,bool dropping) {
@@ -45,12 +51,12 @@ QString teradataForeignKey(const ConnectionProfile& p,const CatalogNode& table,c
     CatalogNode parent;
     parent.database=object.referenceSchema.isEmpty()?table.database:object.referenceSchema;
     parent.object=object.referenceTable;
-    return "CONSTRAINT "+quoteIdentifier(object.name,p.driver)+" FOREIGN KEY ("+
+    return "CONSTRAINT "+tableDdlIdentifier(object.name,p.driver)+" FOREIGN KEY ("+
         formatIdentifierList(object.columns,p.driver)+") REFERENCES "+
-        (dropping || object.method.isEmpty()?QString{}:object.method+" ")+tableQualifiedName(p,parent)+
+        (dropping || object.method.isEmpty()?QString{}:object.method+" ")+tableDdlName(p,parent)+
         " ("+formatIdentifierList(object.referenceColumns,p.driver)+")";
 }
-QString constraintSql(const ConnectionProfile& p,const CatalogNode& table,const TableObject& o){const auto k=p.driver;name(o.name);if(k==K::Inceptor && o.kind==TableObjectKind::Check)fail("Inceptor 不支持 CHECK 约束。");if(!o.tablespace.isEmpty())fail("唯一约束的索引表空间请通过专用 SQL 指定");if(k==K::Dameng && damengSystemConstraintName(o.name))fail("修改达梦系统命名的约束时，请填写新的约束名称");if(!o.sql.trimmed().isEmpty()){expression(o.sql,k);return o.sql;}QString out="CONSTRAINT "+quoteIdentifier(o.name,k)+" ";
+QString constraintSql(const ConnectionProfile& p,const CatalogNode& table,const TableObject& o){const auto k=p.driver;name(o.name);if(k==K::Inceptor && o.kind==TableObjectKind::Check)fail("Inceptor 不支持 CHECK 约束。");if(!o.tablespace.isEmpty())fail("唯一约束的索引表空间请通过专用 SQL 指定");if(k==K::Dameng && damengSystemConstraintName(o.name))fail("修改达梦系统命名的约束时，请填写新的约束名称");if(!o.sql.trimmed().isEmpty()){expression(o.sql,k);return o.sql;}QString out="CONSTRAINT "+tableDdlIdentifier(o.name,k)+" ";
     if (k==K::Teradata && o.kind==TableObjectKind::ForeignKey) return teradataForeignKey(p,table,o,false);
     if ((k==K::Vertica || k==K::Exasol) && o.kind==TableObjectKind::ForeignKey) {
         if (o.columns.isEmpty() || o.columns.size()!=o.referenceColumns.size() ||
@@ -59,7 +65,7 @@ QString constraintSql(const ConnectionProfile& p,const CatalogNode& table,const 
         CatalogNode target;
         target.schema=o.referenceSchema.isEmpty()?table.schema:o.referenceSchema;
         target.object=o.referenceTable;
-        return out+"FOREIGN KEY ("+formatIdentifierList(o.columns,k)+") REFERENCES "+tableQualifiedName(p,target)+
+        return out+"FOREIGN KEY ("+formatIdentifierList(o.columns,k)+") REFERENCES "+tableDdlName(p,target)+
             " ("+formatIdentifierList(o.referenceColumns,k)+")";
     }
     if(o.kind==TableObjectKind::ForeignKey){if(o.columns.isEmpty() || o.columns.size()!=o.referenceColumns.size())fail("外键本地字段与引用字段数量必须相同");name(o.referenceTable);auto n=CatalogNode{};n.object=o.referenceTable;if(mysql(k))n.database=o.referenceSchema.isEmpty() ? table.database : o.referenceSchema;else if(k!=K::SQLite && k!=K::Firebird)n.schema=o.referenceSchema;
@@ -77,7 +83,7 @@ QString constraintSql(const ConnectionProfile& p,const CatalogNode& table,const 
             if (!n.schema.isEmpty() && n.schema.compare(table.schema, Qt::CaseInsensitive)!=0)
                 fail("DuckDB 外键必须引用同一 Schema 中的表");
             n.schema=table.schema;
-        }out+="FOREIGN KEY ("+formatIdentifierList(o.columns,k)+") REFERENCES "+tableQualifiedName(p,n)+" ("+formatIdentifierList(o.referenceColumns,k)+")";
+        }out+="FOREIGN KEY ("+formatIdentifierList(o.columns,k)+") REFERENCES "+tableDdlName(p,n)+" ("+formatIdentifierList(o.referenceColumns,k)+")";
         auto del=action(o.onDelete),upd=action(o.onUpdate);
         if (usesHiveFieldDdl(k)) {
             if (del!="NO ACTION" || upd!="NO ACTION" || o.deferrable)
@@ -121,7 +127,7 @@ void validateObjectSql(const ConnectionProfile& p,const TableDefinition& d,const
             if (ts[i].kind == sql::TokenKind::Symbol && ts[i].text == ";")
                 fail("请填写单条达梦索引定义。");
     }
-    auto identity=[&](int i){QStringList parts;if(i+2<ts.size() && ts[i].text.compare("IF",Qt::CaseInsensitive)==0)i+=3;if(i<ts.size() && ts[i].text.compare("ONLY",Qt::CaseInsensitive)==0)++i;while(i<ts.size()){if(ts[i].kind!=sql::TokenKind::Word && ts[i].kind!=sql::TokenKind::Identifier)break;parts<<unquote(ts[i++].text);if(i>=ts.size() || ts[i].text!=".")break;++i;}return parts;};auto name=identity(start),table=identity(on);if(name.isEmpty() || name.last()!=o.name)fail("完整定义中的对象名称必须与名称列一致："+o.name);if(table.isEmpty() || table.last()!=d.node.object)fail("完整定义的 ON 目标必须是当前表："+d.node.object);auto schema=mysql(p.driver)?d.node.database:d.node.schema;if(table.size()>1 && !schema.isEmpty() && table[table.size()-2]!=schema)fail("完整定义的数据库 / Schema 与当前表不一致");if((usesGaussJdbc(p.driver) || usesPostgresTableDesignJdbc(p.driver) || p.driver==K::OceanBaseOracle || p.driver==K::Db2) && !schema.isEmpty() && table.size()!=2)
+    auto identity=[&](int i){QStringList parts;if(i+2<ts.size() && ts[i].text.compare("IF",Qt::CaseInsensitive)==0)i+=3;if(i<ts.size() && ts[i].text.compare("ONLY",Qt::CaseInsensitive)==0)++i;while(i<ts.size()){if(ts[i].kind!=sql::TokenKind::Word && ts[i].kind!=sql::TokenKind::Identifier)break;parts<<unquoteTableIdentifier(ts[i++].text,p.driver);if(i>=ts.size() || ts[i].text!=".")break;++i;}return parts;};auto name=identity(start),table=identity(on);if(name.isEmpty() || name.last()!=o.name)fail("完整定义中的对象名称必须与名称列一致："+o.name);if(table.isEmpty() || table.last()!=d.node.object)fail("完整定义的 ON 目标必须是当前表："+d.node.object);auto schema=mysql(p.driver)?d.node.database:d.node.schema;if(table.size()>1 && !schema.isEmpty() && table[table.size()-2]!=schema)fail("完整定义的数据库 / Schema 与当前表不一致");if((usesGaussJdbc(p.driver) || usesPostgresTableDesignJdbc(p.driver) || p.driver==K::OceanBaseOracle || p.driver==K::Db2) && !schema.isEmpty() && table.size()!=2)
         fail("完整定义中的目标表名需要带 Schema");
     if ((isDistributedPostgres(p.driver) || p.driver==K::KwDb) && table.size()>2) {
         const auto database=d.node.database.isEmpty() ? p.database : d.node.database;
@@ -181,8 +187,8 @@ QString snowflakeIndexSql(const ConnectionProfile& p,const TableDefinition& d,co
         })) fail("索引与 INCLUDE 列必须是不同的现有字段。");
         seen.insert(field);
     }
-    return QString(replace ? "CREATE OR REPLACE INDEX " : "CREATE INDEX ")+quoteIdentifier(o.name,kind)+
-        " ON "+tableQualifiedName(p,d.node)+" ("+formatIdentifierList(fields,kind)+")"+
+    return QString(replace ? "CREATE OR REPLACE INDEX " : "CREATE INDEX ")+tableDdlIdentifier(o.name,kind)+
+        " ON "+tableDdlName(p,d.node)+" ("+formatIdentifierList(fields,kind)+")"+
         (o.referenceColumns.isEmpty() ? QString{} : " INCLUDE ("+formatIdentifierList(o.referenceColumns,kind)+")");
 }
 QString indexSql(const ConnectionProfile& p,const TableDefinition& d,const TableObject& o){auto k=p.driver;name(o.name);
@@ -194,8 +200,8 @@ QString indexSql(const ConnectionProfile& p,const TableDefinition& d,const Table
         const auto names=columnOrder(d);
         for (const auto& column:columns)
             if (!names.contains(column,Qt::CaseInsensitive)) fail("索引字段不存在："+column);
-        return QString(o.unique?"CREATE UNIQUE INDEX ":"CREATE INDEX ")+quoteIdentifier(o.name,k)+
-            " ("+formatIdentifierList(columns,k)+") ON "+tableQualifiedName(p,d.node);
+        return QString(o.unique?"CREATE UNIQUE INDEX ":"CREATE INDEX ")+tableDdlIdentifier(o.name,k)+
+            " ("+formatIdentifierList(columns,k)+") ON "+tableDdlName(p,d.node);
     }
     if (k==K::ArgoDb) {
         if (d.engine!="HOLODESK" || !argoRowKey(d).isEmpty() ||
@@ -210,7 +216,7 @@ QString indexSql(const ConnectionProfile& p,const TableDefinition& d,const Table
         });
         if (field==d.columns.cend() || QStringList{"BLOB","CLOB"}.contains(field->type.toUpper()))
             fail("请选择支持细粒度索引的现有字段。");
-        return "ALTER TABLE "+tableQualifiedName(p,d.node)+" ADD FINE-GRAINED INDEX ("+quoteIdentifier(field->name,k)+")";
+        return "ALTER TABLE "+tableDdlName(p,d.node)+" ADD FINE-GRAINED INDEX ("+tableDdlIdentifier(field->name,k)+")";
     }
     if (k==K::Inceptor) {
         if (!QStringList{"HYPERBASE","HYPERDRIVE"}.contains(d.engine))
@@ -233,7 +239,7 @@ QString indexSql(const ConnectionProfile& p,const TableDefinition& d,const Table
             });
             if (found==d.columns.cend() || found==d.columns.cbegin())
                 fail("全局索引需要现有非行键字段。");
-            const auto quoted=quoteIdentifier(found->name,k);
+            const auto quoted=tableDdlIdentifier(found->name,k);
             const auto length=match.captured(2).toInt();
             if (d.engine=="HYPERBASE" || found->type.toUpper().startsWith("STRING") || !match.captured(2).isEmpty()) {
                 if (length<1 || length>65535) fail("请为该索引字段指定有效的段长度。");
@@ -244,7 +250,7 @@ QString indexSql(const ConnectionProfile& p,const TableDefinition& d,const Table
             fields<<quoted+(length>0 ? '('+QString::number(length)+')' : QString{});
         }
         if (fields.isEmpty()) fail("请选择至少一个索引字段。");
-        return "CREATE GLOBAL INDEX "+quoteIdentifier(o.name,k)+" ON "+tableQualifiedName(p,d.node)+
+        return "CREATE GLOBAL INDEX "+tableDdlIdentifier(o.name,k)+" ON "+tableDdlName(p,d.node)+
             " ("+fields.join(", ")+")";
     }
     if (k==K::HsqlDb && o.sql.trimmed().isEmpty()) {
@@ -255,7 +261,7 @@ QString indexSql(const ConnectionProfile& p,const TableDefinition& d,const Table
             return std::none_of(d.columns.cbegin(),d.columns.cend(),[&](const auto& field) { return field.name==name; });
         })) fail("请选择 HyperSQL 表中的字段。");
         return QString(o.unique ? "CREATE UNIQUE INDEX " : "CREATE INDEX ")+qualifiedObject(p,d.node,o.name)+
-            " ON "+tableQualifiedName(p,d.node)+" ("+formatIdentifierList(fields,k)+")";
+            " ON "+tableDdlName(p,d.node)+" ("+formatIdentifierList(fields,k)+")";
     }
     if (k==K::Hive) fail("Hive 3 及以上没有独立关系索引。");
     if (k==K::DatabricksSql) fail("Databricks 通过液态聚簇或 ZORDER 组织表数据。");
@@ -264,7 +270,7 @@ QString indexSql(const ConnectionProfile& p,const TableDefinition& d,const Table
         if (!o.predicate.isEmpty() || !o.sql.isEmpty())
             fail("请输入 SAP HANA 普通索引的字段列表。");
         QStringList fields;
-        for (const auto& field : parseIdentifierList(o.expression,k)) fields<<quoteIdentifier(field,k);
+        for (const auto& field : parseIdentifierList(o.expression,k)) fields<<tableDdlIdentifier(field,k);
         if (fields.isEmpty()) fail("请选择索引字段。");
         const auto method=o.method.trimmed().toUpper();
         const QStringList allowed{"","BTREE","BTREE_UNIQUE","INVERTED VALUE","INVERTED VALUE UNIQUE"};
@@ -272,7 +278,7 @@ QString indexSql(const ConnectionProfile& p,const TableDefinition& d,const Table
         const auto renderedMethod=method.startsWith("BTREE")?" BTREE":
             method.startsWith("INVERTED")?" INVERTED VALUE":"";
         return QString(o.unique?"CREATE UNIQUE":"CREATE")+renderedMethod+" INDEX "+qualifiedObject(p,d.node,o.name)+
-            " ON "+tableQualifiedName(p,d.node)+" ("+fields.join(", ")+")";
+            " ON "+tableDdlName(p,d.node)+" ("+fields.join(", ")+")";
     }
     if(!o.sql.trimmed().isEmpty()){
         if (o.originalName.isEmpty() && !o.tablespace.isEmpty())
@@ -281,14 +287,14 @@ QString indexSql(const ConnectionProfile& p,const TableDefinition& d,const Table
     }if(o.expression.trimmed().isEmpty())fail("请填写索引字段或表达式");expression("("+o.expression+")",k);if(k!=K::TiDB && !o.predicate.trimmed().isEmpty())expression(o.predicate,k);
     auto method=o.method.trimmed().toUpper();
     if(k==K::DuckDb && method=="ART")method.clear();if(k==K::Dameng && method=="FUNCTION-BASED NORMAL")method.clear();if(!method.isEmpty() && !QRegularExpression("^[A-Z][A-Z0-9_]*$").match(method).hasMatch())fail("索引方法格式无效");
-    auto index=quoteIdentifier(o.name,k);if(k==K::SQLite || usesOracleSql(k) || usesSchemaOnlyJdbc(k) || isH2Family(k) || k==K::Db2 || k==K::Derby)index=qualifiedObject(p,d.node,o.name);
-    auto table=tableQualifiedName(p,d.node);if(k==K::SQLite)table=quoteIdentifier(d.node.object,k);
+    auto index=tableDdlIdentifier(o.name,k);if(k==K::SQLite || usesOracleSql(k) || usesSchemaOnlyJdbc(k) || isH2Family(k) || k==K::Db2 || k==K::Derby)index=qualifiedObject(p,d.node,o.name);
+    auto table=tableDdlName(p,d.node);if(k==K::SQLite)table=tableDdlIdentifier(d.node.object,k);
     if (k == K::Dameng && method == "FULLTEXT") {
         const auto fields = parseIdentifierList(o.expression);
         if (fields.size() != 1 || o.unique || !o.predicate.isEmpty())
             fail("达梦全文索引需要一个文本字段。");
         return "CREATE CONTEXT INDEX " + index + " ON " + table + " (" +
-               quoteIdentifier(fields.front(), k) + ") SYNC";
+               tableDdlIdentifier(fields.front(), k) + ") SYNC";
     }
     QString out="CREATE "+QString(o.unique?"UNIQUE ":"");
     if(k==K::CockroachDb && (method=="GIN" || method=="INVERTED")) {
@@ -335,7 +341,7 @@ QString indexSql(const ConnectionProfile& p,const TableDefinition& d,const Table
     if (k == K::TiDB) validateTiDbIndexSql(p, d, out);
     return out;
 }
-QString dropObject(const ConnectionProfile& p,const TableDefinition& d,const TableObject& o){auto k=p.driver;auto table=tableQualifiedName(p,d.node);auto n=quoteIdentifier(o.name,k);
+QString dropObject(const ConnectionProfile& p,const TableDefinition& d,const TableObject& o){auto k=p.driver;auto table=tableDdlName(p,d.node);auto n=tableDdlIdentifier(o.name,k);
     if (k==K::Teradata && o.kind==TableObjectKind::ForeignKey)
         return "ALTER TABLE "+table+" DROP "+teradataForeignKey(p,d.node,o,true);
     if(o.kind==TableObjectKind::Index && !o.constraint){
@@ -345,7 +351,7 @@ QString dropObject(const ConnectionProfile& p,const TableDefinition& d,const Tab
         if (k==K::ArgoDb) {
             if (o.method!="FINE-GRAINED" || o.columns.size()!=1)
                 fail("请重新读取 ArgoDB 细粒度索引的字段身份。");
-            return "ALTER TABLE "+table+" DROP FINE-GRAINED INDEX ("+quoteIdentifier(o.columns.front(),k)+")";
+            return "ALTER TABLE "+table+" DROP FINE-GRAINED INDEX ("+tableDdlIdentifier(o.columns.front(),k)+")";
         }
         if (k == K::Dameng && o.method == "FULLTEXT")
             return "DROP CONTEXT INDEX " + qualifiedObject(p,d.node,o.name) + " ON " + table;
@@ -365,10 +371,10 @@ bool canStageTiDbIndex(const TableObject &old, const TableObject &replacement) {
 }
 QStringList stageTiDbIndex(const ConnectionProfile &profile, const TableDefinition &definition,
                            const TableObject &old, const TableObject &replacement) {
-    const auto table = tableQualifiedName(profile, definition.node);
+    const auto table = tableDdlName(profile, definition.node);
     const auto rename = [&](const QString &from, const QString &to) {
-        return "ALTER TABLE " + table + " RENAME INDEX " + quoteIdentifier(from, K::TiDB) +
-            " TO " + quoteIdentifier(to, K::TiDB);
+        return "ALTER TABLE " + table + " RENAME INDEX " + tableDdlIdentifier(from, K::TiDB) +
+            " TO " + tableDdlIdentifier(to, K::TiDB);
     };
     auto sameDefinition = replacement;
     sameDefinition.name = old.name;
@@ -393,7 +399,7 @@ bool canStageTiDbConstraint(const TableObject &old, const TableObject &replaceme
 
 QStringList stageTiDbConstraint(const ConnectionProfile &profile, const TableDefinition &definition,
                                 const TableObject &old, const TableObject &replacement) {
-    const auto table = tableQualifiedName(profile, definition.node);
+    const auto table = tableDdlName(profile, definition.node);
     const auto prefix = "ALTER TABLE " + table + " ";
     const auto add = [&](const TableObject &constraint) {
         return "ADD " + constraintSql(profile,definition.node,constraint);
@@ -415,7 +421,7 @@ QStringList stageTiDbConstraint(const ConnectionProfile &profile, const TableDef
     temporary.name = "quesail_constraint_" + QString::fromLatin1(suffix);
     return replace(old,temporary) + replace(temporary,replacement);
 }
-QString stateSql(const ConnectionProfile& p,const TableDefinition& d,const TableObject& o){auto k=p.driver;auto table=tableQualifiedName(p,d.node),name=quoteIdentifier(o.name,k);if(o.kind==TableObjectKind::Trigger){if(quesail::usesNativePostgres(k))return "ALTER TABLE "+table+(o.enabled?" ENABLE TRIGGER ":" DISABLE TRIGGER ")+name;if(usesOracleSql(k) || usesSchemaOnlyJdbc(k))return "ALTER TRIGGER "+qualifiedObject(p,d.node,o.name)+(o.enabled?" ENABLE":" DISABLE");if(k==K::SQLServer)return QString(o.enabled?"ENABLE":"DISABLE")+" TRIGGER "+qualifiedObject(p,d.node,o.name)+" ON "+table;
+QString stateSql(const ConnectionProfile& p,const TableDefinition& d,const TableObject& o){auto k=p.driver;auto table=tableDdlName(p,d.node),name=tableDdlIdentifier(o.name,k);if(o.kind==TableObjectKind::Trigger){if(quesail::usesNativePostgres(k))return "ALTER TABLE "+table+(o.enabled?" ENABLE TRIGGER ":" DISABLE TRIGGER ")+name;if(usesOracleSql(k) || usesSchemaOnlyJdbc(k))return "ALTER TRIGGER "+qualifiedObject(p,d.node,o.name)+(o.enabled?" ENABLE":" DISABLE");if(k==K::SQLServer)return QString(o.enabled?"ENABLE":"DISABLE")+" TRIGGER "+qualifiedObject(p,d.node,o.name)+" ON "+table;
         if(k==K::GreatSql)return "ALTER TRIGGER "+qualifiedObject(p,d.node,o.name)+(o.enabled?" ENABLE":" DISABLE");
         if(k==K::Firebird)return "ALTER TRIGGER "+name+(o.enabled?" ACTIVE":" INACTIVE");
     }
@@ -445,7 +451,7 @@ bool canStageDistributedObject(const TableObject& old,const TableObject& current
 
 QString qualifiedIndex(const ConnectionProfile& profile,const CatalogNode& node,const QString& name) {
     return profile.driver==K::CockroachDb
-        ? tableQualifiedName(profile,node)+"@"+quoteIdentifier(name,profile.driver)
+        ? tableDdlName(profile,node)+"@"+tableDdlIdentifier(name,profile.driver)
         : qualifiedObject(profile,node,name);
 }
 
@@ -453,7 +459,7 @@ QString qualifiedIndex(const ConnectionProfile& profile,const CatalogNode& node,
 QStringList stageDistributedObject(const ConnectionProfile& profile,const TableDefinition& definition,
                                    const TableObject& old,const TableObject& replacement) {
     const auto k=profile.driver;
-    const auto table=tableQualifiedName(profile,definition.node);
+    const auto table=tableDdlName(profile,definition.node);
     const bool index=replacement.kind==TableObjectKind::Index && !replacement.constraint;
     const auto create=[&](const TableObject& object) -> QStringList {
         if (!index) return {"ALTER TABLE "+table+" ADD "+constraintSql(profile,definition.node,object)};
@@ -465,8 +471,8 @@ QStringList stageDistributedObject(const ConnectionProfile& profile,const TableD
     const auto rename=[&](const QString& from,const QString& to) {
         const bool renameIndex=index || (k==K::CockroachDb && replacement.constraint);
         const auto prefix=renameIndex ? "ALTER INDEX "+qualifiedIndex(profile,definition.node,from)
-            : "ALTER TABLE "+table+" RENAME CONSTRAINT "+quoteIdentifier(from,k);
-        return prefix+(renameIndex?" RENAME TO ":" TO ")+quoteIdentifier(to,k);
+            : "ALTER TABLE "+table+" RENAME CONSTRAINT "+tableDdlIdentifier(from,k);
+        return prefix+(renameIndex?" RENAME TO ":" TO ")+tableDdlIdentifier(to,k);
     };
     auto renamed=replacement;
     renamed.name=old.name;
@@ -550,7 +556,7 @@ QStringList tableObjectDrops(const ConnectionProfile& p,const TableDefinition& b
     }
     return out;
 }
-QStringList tableObjectCreates(const ConnectionProfile& p,const TableDefinition& before,const TableDefinition& after){QStringList out;auto k=p.driver;auto table=tableQualifiedName(p,after.node);QSet<QString> names;
+QStringList tableObjectCreates(const ConnectionProfile& p,const TableDefinition& before,const TableDefinition& after){QStringList out;auto k=p.driver;auto table=tableDdlName(p,after.node);QSet<QString> names;
     auto objects = after.objects;
     if (usesPostgresTableDesignJdbc(k) || k==K::Db2 || k==K::Firebird || k==K::OceanBaseOracle)
         std::stable_partition(objects.begin(), objects.end(), [](const auto& o){return o.constraint;});
@@ -565,11 +571,11 @@ QStringList tableObjectCreates(const ConnectionProfile& p,const TableDefinition&
         }
         if (old!=before.objects.end() && renamedOceanBaseIndex(*old,o,k)) {
             if (isMySqlFamily(k))
-                out << "ALTER TABLE " + table + " RENAME INDEX " + quoteIdentifier(old->name,k) +
-                    " TO " + quoteIdentifier(o.name,k);
+                out << "ALTER TABLE " + table + " RENAME INDEX " + tableDdlIdentifier(old->name,k) +
+                    " TO " + tableDdlIdentifier(o.name,k);
             else
                 out << "ALTER INDEX " + qualifiedObject(p,after.node,old->name) + " RENAME TO " +
-                    quoteIdentifier(o.name,k);
+                    tableDdlIdentifier(o.name,k);
             continue;
         }
         if (old!=before.objects.end() && commentOnly(*old,o,k)) {
@@ -581,12 +587,12 @@ QStringList tableObjectCreates(const ConnectionProfile& p,const TableDefinition&
         if (k==K::Teradata && old!=before.objects.end() && o.kind==TableObjectKind::Check && old->name==o.name) {
             if (o.expression.trimmed().isEmpty()) fail("请填写检查表达式。");
             expression(o.expression,k);
-            out<<"ALTER TABLE "+table+" MODIFY CONSTRAINT "+quoteIdentifier(o.name,k)+" CHECK ("+o.expression+")";
+            out<<"ALTER TABLE "+table+" MODIFY CONSTRAINT "+tableDdlIdentifier(o.name,k)+" CHECK ("+o.expression+")";
             continue;
         }
         if (k==K::Snowflake && old!=before.objects.end() && snowflakeReplacesObject(*old,o)) {
             if (o.kind==TableObjectKind::Index && !o.constraint) out<<snowflakeIndexSql(p,after,o,true);
-            else out<<"ALTER TABLE "+table+" RENAME CONSTRAINT "+quoteIdentifier(old->name,k)+" TO "+quoteIdentifier(o.name,k);
+            else out<<"ALTER TABLE "+table+" RENAME CONSTRAINT "+tableDdlIdentifier(old->name,k)+" TO "+tableDdlIdentifier(o.name,k);
             continue;
         }
         if (k==K::Snowflake && o.kind==TableObjectKind::Check && before.exists &&
@@ -625,10 +631,10 @@ QStringList tableObjectCreates(const ConnectionProfile& p,const TableDefinition&
                 out<<"COMMENT ON INDEX "+qualifiedIndex(p,after.node,o.name)+" IS "+ddlLiteral(o.comment,k);
             if(k==K::Firebird && !o.enabled)out<<stateSql(p,after,o);
         }
-        else if(o.kind==TableObjectKind::Trigger){if(k==K::DuckDb)fail("DuckDB 无表触发器");if(o.sql.trimmed().isEmpty())fail("请填写完整 CREATE TRIGGER 定义");validateObjectSql(p,after,o);auto ts=tokens(o.sql,k);int i=0;while(i<ts.size() && ts[i].kind==sql::TokenKind::Comment)++i;QString prefix;for(int j=i;j<qMin(int(ts.size()),i+40);++j)prefix+=ts[j].text.toUpper()+" ";if(!prefix.startsWith("CREATE ") || !prefix.contains("TRIGGER "))fail("触发器需要完整的 CREATE TRIGGER 定义");out<<(k==K::OceanBase ? normalizeOceanBaseTriggerDefiner(o.sql) : o.sql);if(k==K::Firebird && !o.enabled)out<<stateSql(p,after,o);if(!o.enabled && (quesail::usesNativePostgres(k) || k==K::SQLServer || usesOracleSql(k) || usesSchemaOnlyJdbc(k)))out<<(quesail::usesNativePostgres(k)?"ALTER TABLE "+table+" DISABLE TRIGGER "+quoteIdentifier(o.name,k):k==K::SQLServer?"DISABLE TRIGGER "+qualifiedObject(p,after.node,o.name)+" ON "+table:"ALTER TRIGGER "+qualifiedObject(p,after.node,o.name)+" DISABLE");}
+        else if(o.kind==TableObjectKind::Trigger){if(k==K::DuckDb)fail("DuckDB 无表触发器");if(o.sql.trimmed().isEmpty())fail("请填写完整 CREATE TRIGGER 定义");validateObjectSql(p,after,o);auto ts=tokens(o.sql,k);int i=0;while(i<ts.size() && ts[i].kind==sql::TokenKind::Comment)++i;QString prefix;for(int j=i;j<qMin(int(ts.size()),i+40);++j)prefix+=ts[j].text.toUpper()+" ";if(!prefix.startsWith("CREATE ") || !prefix.contains("TRIGGER "))fail("触发器需要完整的 CREATE TRIGGER 定义");out<<(k==K::OceanBase ? normalizeOceanBaseTriggerDefiner(o.sql) : o.sql);if(k==K::Firebird && !o.enabled)out<<stateSql(p,after,o);if(!o.enabled && (quesail::usesNativePostgres(k) || k==K::SQLServer || usesOracleSql(k) || usesSchemaOnlyJdbc(k)))out<<(quesail::usesNativePostgres(k)?"ALTER TABLE "+table+" DISABLE TRIGGER "+tableDdlIdentifier(o.name,k):k==K::SQLServer?"DISABLE TRIGGER "+qualifiedObject(p,after.node,o.name)+" ON "+table:"ALTER TRIGGER "+qualifiedObject(p,after.node,o.name)+" DISABLE");}
         else if((before.exists || (!o.enabled && k!=K::Dameng && k!=K::Vertica && k!=K::Exasol && k!=K::Teradata) || ((k==K::DatabricksSql || usesSparkObjectDialect(k)) && o.kind==TableObjectKind::Check)) && k!=K::SQLite){if(k==K::DuckDb)fail("DuckDB 请在新建表时定义唯一、外键及检查约束");auto definition=constraintSql(p,after.node,o);if (k==K::Exasol && o.kind==TableObjectKind::ForeignKey) definition+=o.enabled?" ENABLE":" DISABLE";if (k==K::Vertica && o.kind==TableObjectKind::Check) definition+=o.enabled?" ENABLED":" DISABLED";if(quesail::usesNativePostgres(k) && !o.enabled)definition+=" NOT VALID";
             if (k==K::Snowflake && o.kind==TableObjectKind::Check) definition+=" ENABLE NOVALIDATE";
-            out<<"ALTER TABLE "+table+(k==K::SQLServer && !o.enabled?" WITH NOCHECK ADD ":" ADD ")+definition;if(k==K::SQLServer && !o.enabled)out<<"ALTER TABLE "+table+" NOCHECK CONSTRAINT "+quoteIdentifier(o.name,k);}
+            out<<"ALTER TABLE "+table+(k==K::SQLServer && !o.enabled?" WITH NOCHECK ADD ":" ADD ")+definition;if(k==K::SQLServer && !o.enabled)out<<"ALTER TABLE "+table+" NOCHECK CONSTRAINT "+tableDdlIdentifier(o.name,k);}
     }return out;}
 bool supportsIndexTablespace(DatabaseKind kind) {
     return usesPostgresCatalogDdl(kind) || kind == K::YugabyteDb ||
@@ -660,7 +666,7 @@ QString tableOptionsSql(const ConnectionProfile& p,const TableDefinition& d){QSt
         if (format=="KUDU") {
             QStringList keys;
             for (const auto& column:d.columns)
-                if (column.primaryKey) keys<<quoteIdentifier(column.name,p.driver);
+                if (column.primaryKey) keys<<tableDdlIdentifier(column.name,p.driver);
             if (keys.isEmpty()) fail("Kudu 托管表需要主键。");
             out+=" PARTITION BY HASH ("+keys.join(", ")+") PARTITIONS 8";
         }
@@ -687,7 +693,7 @@ QString tableOptionsSql(const ConnectionProfile& p,const TableDefinition& d){QSt
         if (!d.comment.isEmpty()) out+=" COMMENT "+transwarpSqlLiteral(d.comment);
         if (format=="TORC") {
             QStringList buckets;
-            for (const auto& field:d.columns) if (field.primaryKey>0) buckets<<quoteIdentifier(field.name,p.driver);
+            for (const auto& field:d.columns) if (field.primaryKey>0) buckets<<tableDdlIdentifier(field.name,p.driver);
             if (buckets.isEmpty()) fail("请选择至少一个 TORC 主键字段作为分桶键。");
             const auto count=d.node.tableProperties.value("inceptorBuckets",4).toInt();
             if (count<1 || count>4096) fail("请输入有效的 TORC 分桶数。");
@@ -707,7 +713,7 @@ QString tableOptionsSql(const ConnectionProfile& p,const TableDefinition& d){QSt
                 if (field.name.contains(',') || field.name.trimmed()!=field.name)
                     fail("Holodesk Rowkey 字段名不能包含逗号或首尾空格。");
                 keys<<field.name;
-                buckets<<quoteIdentifier(field.name,p.driver);
+                buckets<<tableDdlIdentifier(field.name,p.driver);
             }
             if (!buckets.isEmpty()) out+=" CLUSTERED BY ("+buckets.join(", ")+")";
         }
@@ -747,7 +753,7 @@ QString tableOptionsSql(const ConnectionProfile& p,const TableDefinition& d){QSt
     }
     return out;
 }
-QStringList tablePropertySql(const ConnectionProfile& p,const TableDefinition& before,const TableDefinition& after){QStringList out;auto k=p.driver;auto table=tableQualifiedName(p,after.node);
+QStringList tablePropertySql(const ConnectionProfile& p,const TableDefinition& before,const TableDefinition& after){QStringList out;auto k=p.driver;auto table=tableDdlName(p,after.node);
     if (k==K::Doltgres || k==K::Derby) {
         if (before.comment!=after.comment || std::any_of(after.columns.cbegin(),after.columns.cend(),[&](const auto& column) {
                 const auto old=std::find_if(before.columns.cbegin(),before.columns.cend(),[&](const auto& field) {
@@ -795,7 +801,7 @@ QStringList tablePropertySql(const ConnectionProfile& p,const TableDefinition& b
                  isOceanBase(k) ? " TABLESPACE " : " SET TABLESPACE ") + space;
         }
     }
-    for(const auto& c:after.columns){auto old=std::find_if(before.columns.begin(),before.columns.end(),[&](const auto& a){return a.name==c.originalName;});auto comment=old==before.columns.end()?QString{}:old->comment;if(comment==c.comment)continue;if(quesail::usesNativePostgres(k) || usesOracleSql(k) || usesSchemaOnlyJdbc(k) || k==K::DuckDb || k==K::Firebird || k==K::SapHana || hasJdbcTableObjects(k))out<<"COMMENT ON COLUMN "+table+"."+quoteIdentifier(c.name,k)+" IS "+lit(c.comment,k);}
+    for(const auto& c:after.columns){auto old=std::find_if(before.columns.begin(),before.columns.end(),[&](const auto& a){return a.name==c.originalName;});auto comment=old==before.columns.end()?QString{}:old->comment;if(comment==c.comment)continue;if(quesail::usesNativePostgres(k) || usesOracleSql(k) || usesSchemaOnlyJdbc(k) || k==K::DuckDb || k==K::Firebird || k==K::SapHana || hasJdbcTableObjects(k))out<<"COMMENT ON COLUMN "+table+"."+tableDdlIdentifier(c.name,k)+" IS "+lit(c.comment,k);}
     if(k==K::SQLServer){auto property=[&](QString old,QString value,QString column){if(old==value)return;auto prefix="EXEC sys."+QString(old.isEmpty()?"sp_addextendedproperty":"sp_updateextendedproperty")+" @name=N'MS_Description', @value="+lit(value,k)+", @level0type=N'SCHEMA', @level0name="+lit(after.node.schema,k)+", @level1type=N'TABLE', @level1name="+lit(after.node.object,k);if(!column.isEmpty())prefix+=", @level2type=N'COLUMN', @level2name="+lit(column,k);out<<prefix;};property(before.comment,after.comment,{});for(const auto& c:after.columns){auto old=std::find_if(before.columns.begin(),before.columns.end(),[&](const auto& a){return a.name==c.originalName;});property(old==before.columns.end()?QString{}:old->comment,c.comment,c.name);}}
     return out;
 }

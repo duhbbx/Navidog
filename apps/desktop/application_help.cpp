@@ -28,16 +28,15 @@
 
 namespace {
 
-// github发布的release的API的地址
-const auto latestReleaseApi =
-    "https://api.github.com/repos/duhbbx/Quesail/releases/latest";
+const auto latestReleaseUrl =
+    "https://github.com/duhbbx/Quesail/releases/latest";
 
 // 发布页的地址
 const auto releasesPage = "https://github.com/duhbbx/Quesail/releases";
 // tag
 const auto releasePages = "https://github.com/duhbbx/Quesail/releases/tag/";
-// cooldownKey是干啥的
-const auto cooldownKey = "github-update-retry-after";
+const auto apiCooldownKey = "github-update-retry-after";
+const auto pageCooldownKey = "github-release-page-retry-after";
 constexpr int maxReleaseBytes = 512 * 1024;
 constexpr int maxLogBytes = 128 * 1024;
 
@@ -84,7 +83,7 @@ void copyDesktopInfo(const std::array<DesktopInfoField, 4> &details) {
 // 访问github拉取最新的版本信息进行了限流
 QString rateLimitMessage(qint64 retryAt) {
     const auto localTime = QDateTime::fromSecsSinceEpoch(retryAt);
-    return QString("GitHub API 请求已达上限。可在 %1 "
+    return QString("GitHub 暂时限制了请求。可在 %1 "
                    "后重新检查，或直接打开发布页。")
         .arg(localTime.toString("yyyy-MM-dd HH:mm:ss"));
 }
@@ -218,9 +217,9 @@ class TimingLogDialog final : public quesail::ui::Dialog {
 } // namespace
 
 ReleaseChecker::ReleaseChecker(QString currentVersion, QUrl endpoint,
-                               QString cooldownStore, QObject *parent)
+                               QString cooldownStore, Source source, QObject *parent)
     : QObject(parent), currentVersion_(std::move(currentVersion)),
-      endpoint_(std::move(endpoint)), cooldownStore_(std::move(cooldownStore)) {
+      endpoint_(std::move(endpoint)), cooldownStore_(std::move(cooldownStore)), source_(source) {
     storage_.setMaxThreadCount(1);
 }
 
@@ -229,9 +228,11 @@ ReleaseChecker::~ReleaseChecker() { storage_.waitForDone(); }
 void ReleaseChecker::check() {
     if (reply_ || readingCooldown_)
         return;
+    const bool releasesPageLookup = source_ == Source::PublicPage;
+    const auto cooldownKey = releasesPageLookup ? pageCooldownKey : apiCooldownKey;
     if (!loadedCooldown_ && !cooldownStore_.isEmpty()) {
         readingCooldown_ = true;
-        storage_.start(QRunnable::create([this, path = cooldownStore_] {
+        storage_.start(QRunnable::create([this, path = cooldownStore_, cooldownKey] {
             qint64 retryAt = 0;
             try {
                 const auto stored =
@@ -263,9 +264,10 @@ void ReleaseChecker::check() {
     QNetworkRequest request(endpoint_);
     request.setAttribute(QNetworkRequest::RedirectPolicyAttribute,
                          QNetworkRequest::ManualRedirectPolicy);
-    request.setRawHeader("Accept", "application/vnd.github+json");
+    if (!releasesPageLookup)
+        request.setRawHeader("Accept", "application/vnd.github+json");
     request.setRawHeader("User-Agent", "Quesail-UpdateChecker");
-    auto *reply = reply_ = network_->get(request);
+    auto *reply = reply_ = releasesPageLookup ? network_->head(request) : network_->get(request);
     reply->setReadBufferSize(maxReleaseBytes + 1);
     connect(reply, &QIODevice::readyRead, this, [reply] {
         if (reply->bytesAvailable() > maxReleaseBytes)
@@ -277,7 +279,7 @@ void ReleaseChecker::check() {
             reply->abort();
         }
     });
-    connect(reply, &QNetworkReply::finished, this, [this, reply] {
+    connect(reply, &QNetworkReply::finished, this, [this, reply, cooldownKey] {
         reply_ = nullptr;
         reply->deleteLater();
         ReleaseCheckResult result;
@@ -294,7 +296,7 @@ void ReleaseChecker::check() {
                 retryAt_ = retryAt;
                 if (!cooldownStore_.isEmpty()) {
                     storage_.start(
-                        QRunnable::create([path = cooldownStore_, retryAt] {
+                        QRunnable::create([path = cooldownStore_, retryAt, cooldownKey] {
                             try {
                                 quesail::LocalStore(path).putDocument(
                                     cooldownKey, QByteArray::number(retryAt));
@@ -306,6 +308,20 @@ void ReleaseChecker::check() {
                 result.error = rateLimitMessage(retryAt_);
             } else if (status == 404) {
                 result.error = "GitHub 发布信息暂不可用，请在发布页查看。";
+            } else if (const auto location = reply->attribute(QNetworkRequest::RedirectionTargetAttribute).toUrl();
+                       status >= 300 && status < 400 && reply->error() == QNetworkReply::NoError && !location.isEmpty()) {
+                // GitHub's public latest-release URL points directly at the latest stable tag.
+                const auto tag = location.path().section('/', -1);
+                const auto latest = stableVersion(tag);
+                const auto current = stableVersion(currentVersion_);
+                if (latest.isNull() || current.isNull() ||
+                    location != QUrl(QString::fromLatin1(releasePages) + tag)) {
+                    result.error = "无法识别 GitHub 发布页返回的正式版本。";
+                } else {
+                    result.latestVersion = latest.toString();
+                    if (latest > current)
+                        result.releasePage = location;
+                }
             } else if (status != 200 ||
                        reply->error() != QNetworkReply::NoError) {
                 result.error =
@@ -337,8 +353,8 @@ ApplicationHelp::ApplicationHelp(QMenu *menu, QWidget *owner,
                                  const StartupTiming *startupTiming)
     : QObject(owner), owner_(owner), dataDirectory_(dataDirectory),
       startupTiming_(startupTiming),
-      checker_(QCoreApplication::applicationVersion(), QUrl(latestReleaseApi),
-               quesail::localStorePath(dataDirectory_)) {
+      checker_(QCoreApplication::applicationVersion(), QUrl(latestReleaseUrl),
+               quesail::localStorePath(dataDirectory_), ReleaseChecker::Source::PublicPage) {
     checkAction_ = quesail::ui::addIconAction(
         *menu, quesail::ui::QuickActionIcon::Refresh, "检查更新", this,
         [this] { checkForUpdates(true); });

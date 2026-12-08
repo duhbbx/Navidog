@@ -31,5 +31,9 @@ private:
 };
 
 QWidget *createAgentMcpSettings(AgentMcpRuntime &runtime, const QVector<quesail::ConnectionProfile> &profiles,
-                               std::function<bool()> &save, QWidget *parent = nullptr);
-bool editAgentDatabaseScopes(QWidget *parent, const QString &initial, quesail::AgentPermission permission, QJsonObject &scopes);
+                               std::function<bool()> &save, const QString &connection = {}, const QString &database = {},
+                               QWidget *parent = nullptr);
+bool reuseAgentMcpSettings(QWidget *page, const QVector<quesail::ConnectionProfile> &profiles, bool checkStore,
+                           const QString &connection, const QString &database);
+
+QString agentAccessLimitText(quesail::AgentAccessLimit limit);

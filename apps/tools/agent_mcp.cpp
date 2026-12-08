@@ -212,23 +212,16 @@ private:
         try { policy = loadAgentPreferences(workspace_); } catch (const std::exception &) { return {}; }
         for (int i = 0; i < tools.size(); ++i) {
             auto tool = tools.at(i).toObject();
-            if (tool.value("name") == "quesail_connections")
+            if (isAgentDocumentWriteTool(tool.value("name").toString())) {
+                if (readOnly_ || !scope_.connection.isEmpty()) tools.removeAt(i--);
                 continue;
-            auto schema = tool.value("inputSchema").toObject();
-            auto properties = schema.value("properties").toObject();
-            properties.insert("session", QJsonObject{{"type", "string"}, {"description", "Optional pinned read-only session ID"}});
-            if (auto required = schema.value("required").toArray(); scope_.connection.isEmpty()) {
-                QJsonArray shortened;
-                for (const auto &key : required)
-                    if (key != "connection")
-                        shortened.append(key);
-                schema.insert("required", shortened);
             }
-            schema.insert("properties", properties);
-            tool.insert("inputSchema", schema);
-            tools.replace(i, tool);
+            tools.replace(i, agentMcpQueryDefinition(std::move(tool), !scope_.connection.isEmpty()));
         }
-        for (const auto &entry : agentSessionTools()) {
+        const bool exposesTableReads = std::any_of(tools.cbegin(), tools.cend(), [](const auto &item) {
+            return item.toObject().value("name") == "quesail_select";
+        });
+        for (const auto &entry : exposesTableReads ? agentSessionTools() : QJsonArray{}) {
             auto tool = entry.toObject();
             if (policy.disabledTools.contains(tool.value("name").toString()))
                 continue;
@@ -246,15 +239,25 @@ private:
             tools.append(tool);
         }
         if (!readOnly_ && scope_.connection.isEmpty())
-            for (const auto &entry : agentReviewTools())
+            for (const auto &entry : agentReviewTools(workspace_))
                 if (!policy.disabledTools.contains(entry.toObject().value("name").toString()))
                     tools.append(entry);
         if (allowReviewRequest_ && !policy.disabledTools.contains("quesail_propose_sql"))
-            tools.append(scopedAgentReviewTool());
+            tools.append(scopedAgentReviewTool(workspace_));
         if (!readOnly_ && scope_.connection.isEmpty() && policy.desktopControls)
             for (const auto &entry : agentDesktopTools())
                 if (!policy.disabledTools.contains(entry.toObject().value("name").toString()))
                     tools.append(entry);
+        if (!readOnly_ && scope_.connection.isEmpty() && policy.desktopControls) {
+            try {
+                const auto permission = agentDefaultPermission(loadAgentPolicy(workspace_));
+                for (const auto &entry : agentConnectionTools()) {
+                    const auto name = entry.toObject().value("name").toString();
+                    if (permission >= agentConnectionToolPermission(name) && !policy.disabledTools.contains(name))
+                        tools.append(entry);
+                }
+            } catch (const std::exception &) {}
+        }
         return tools;
     }
 
@@ -272,8 +275,9 @@ private:
             else
                 ++it;
         }
-        if (call.name == "quesail_open_object" || call.name == "quesail_open_sql_draft") {
-            if (readOnly_ || !scope_.connection.isEmpty())
+        const bool manageConnection = agentConnectionToolPermission(call.name) != AgentPermission::Disabled;
+        if (manageConnection || call.name == "quesail_open_object" || call.name == "quesail_open_sql_draft") {
+            if (readOnly_ || !scope_.connection.isEmpty() || (manageConnection && call.arguments.contains("session")))
                 return {{}, "ACCESS_DENIED", "Desktop actions are unavailable to this scoped client."};
             return requestAgentDesktop(workspace_, call.name, call.arguments, call.state->token);
         }
@@ -291,6 +295,9 @@ private:
                 return {{}, "ACCESS_DENIED", "SQL review tools are unavailable to this read-only scoped client."};
             return runAgentReviewTool(workspace_, call.name, call.arguments);
         }
+        if (isAgentDocumentWriteTool(call.name) &&
+            (readOnly_ || !scope_.connection.isEmpty() || call.arguments.contains("session")))
+            return {{}, "ACCESS_DENIED", "Writes are unavailable from a read-only, scoped or pinned MCP client."};
         auto args = call.arguments;
         const auto handle = args.take("session").toString();
         if (call.name == "quesail_close_session") {

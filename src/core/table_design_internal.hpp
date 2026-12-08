@@ -16,6 +16,16 @@ void readFirebirdTableDetails(Database&, TableDefinition&, const Cancellation&);
 void readDb2TableDetails(Database&, TableDefinition&, const Cancellation&);
 [[noreturn]] inline void fail(const QString& s){throw std::runtime_error(s.toStdString());}
 inline bool mysql(K k){return quesail::isMySqlFamily(k);}
+inline QString tableDdlIdentifier(const QString& name, K kind) {
+    // HighGo Oracle mode can reverse the case of ordinary quoted identifiers.
+    // Unicode-delimited identifiers preserve the catalog spelling in both modes.
+    return quoteIdentifier(name, kind == K::HighGo ? K::IvorySql : kind);
+}
+inline QString tableDdlName(const ConnectionProfile& profile, const CatalogNode& node) {
+    if (profile.driver != K::HighGo) return tableQualifiedName(profile, node);
+    const auto object = tableDdlIdentifier(node.object, profile.driver);
+    return node.schema.isEmpty() ? object : tableDdlIdentifier(node.schema, profile.driver) + '.' + object;
+}
 inline QString lit(QString s,K k){if(mysql(k))return s.isEmpty()?"''":"CONVERT(0x"+QString::fromLatin1(s.toUtf8().toHex())+" USING utf8mb4)";if(usesPostgresCompatibleSql(k))s.replace("\\","\\\\");s.replace("'","''");return (usesPostgresCompatibleSql(k)?"E'":k==K::SQLServer?"N'":"'")+s+"'";}
 inline QString ddlLiteral(QString s,K k){if(mysql(k)){s.replace("'","''");return "'"+s+"'";}return lit(s,k);}
 struct Token {QString text;sql::TokenKind kind;int begin,end;};
@@ -32,6 +42,6 @@ inline bool damengSystemConstraintName(const QString& name) {
     const auto number = name.mid(4).toInt();
     return number >= 134217728 && number <= 150994943;
 }
-inline QString qualifiedObject(const ConnectionProfile& p,const CatalogNode& node,const QString& object){auto n=node;n.object=object;return tableQualifiedName(p,n);}
+inline QString qualifiedObject(const ConnectionProfile& p,const CatalogNode& node,const QString& object){auto n=node;n.object=object;return tableDdlName(p,n);}
 inline QueryResult read(Database& db,const QString& query,const Cancellation& cancel){QueryLimits limits;limits.maxRows=10000;limits.maxBytes=16*1024*1024;limits.maxCellBytes=1024*1024;auto r=db.execute(query,limits,cancel);if(r.cancelled)fail("读取已停止");if(!r.error.isEmpty())fail(r.error);if(r.truncated || r.cellTruncated)fail("对象定义超过读取上限，未加载不完整结构");return r;}
 }

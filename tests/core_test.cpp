@@ -142,6 +142,23 @@ private slots:
         }
     }
 
+    void highGoCompatibilitySchemasAreSystemObjects() {
+        using namespace quesail;
+        using K = DatabaseKind;
+        for (const auto &name : QStringList{"dbms_alert", "dbms_assert", "dbms_output", "dbms_pipe",
+                "dbms_random", "dbms_utility", "mysql", "oracle", "oracle_catalog", "plunit", "plvchr",
+                "plvdate", "plvlex", "plvstr", "plvsubst", "utl_file", "wmsys"}) {
+            QVERIFY2(isSystemCatalogNode(K::HighGo, {"schema", name, "business", name}), qPrintable(name));
+            QVERIFY2(isSystemCatalogNode(K::HighGo, {"function", "fixture", "business", name, "fixture"}),
+                     qPrintable(name));
+            QVERIFY2(!isSystemCatalogNode(K::PostgreSQL, {"schema", name, "business", name}), qPrintable(name));
+        }
+        for (const auto &name : QStringList{"public", "business", "dbms_application", "oracle_app", "MYSQL"})
+            QVERIFY2(!isSystemCatalogNode(K::HighGo, {"schema", name, "business", name}), qPrintable(name));
+        QVERIFY(isSystemCatalogNode(K::HighGo, {"schema", "pg_catalog", "business", "pg_catalog"}));
+        QVERIFY(isSystemCatalogNode(K::HighGo, {"schema", "hg_audit", "business", "hg_audit"}));
+    }
+
     void oceanBaseNamespaceVisibilityAndDeletionAreIndependent() {
         using namespace quesail;
         using K = DatabaseKind;
@@ -4858,6 +4875,11 @@ private slots:
         script.files = QStringList{path, failing};
         script.encoding = ScriptEncoding::Utf8; // The first file's BOM takes precedence.
         script.transaction = true;
+        script.statementLimit = 205;
+        const auto rejected = executeSqlFileTask(profile, script, {token, {}});
+        QVERIFY(rejected.error.contains("205 条 SQL"));
+        QCOMPARE(db->execute("SELECT name FROM sqlite_master WHERE name='task_owned'", {}, token).rows.size(), 0);
+        script.statementLimit = 206;
         const auto rolledBack = executeSqlFileTask(profile, script, {token, {}});
         QVERIFY(rolledBack.error.contains("continue.sql 第 1 行"));
         QVERIFY(rolledBack.detail.contains("已回滚当前事务"));
@@ -5272,6 +5294,32 @@ private slots:
         for(auto kind:{K::MySQL,K::OceanBase,K::PostgreSQL,K::Oracle,K::SQLServer}) {
             auto p=profile_;p.driver=kind;quesail::TableDefinition before;before.exists=true;before.node.object="owned";quesail::TableColumn c;c.name=c.originalName="n";c.type="INTEGER";before.columns={c};auto after=before;after.columns[0].type="BIGINT";auto sql=quesail::tableChangeSql(p,before,after);QVERIFY(!sql.isEmpty());QVERIFY(sql.join(' ').contains("BIGINT"));
         }
+    }
+    void highGoTableDesignerPreservesQuotedNames() {
+        using namespace quesail;
+        auto profile = profile_;
+        profile.driver = DatabaseKind::HighGo;
+        TableDefinition draft;
+        draft.node.kind = "table";
+        draft.node.schema = "quesail";
+        draft.node.object = "test";
+        draft.comment = "table comment";
+        draft.primaryKeyName = "test_pk";
+        TableColumn column;
+        column.name = "id";
+        column.type = "INTEGER";
+        column.primaryKey = 1;
+        column.comment = "column comment";
+        draft.columns = {column};
+        const auto sql = tableChangeSql(profile, {}, draft);
+        QCOMPARE(sql.size(), 3);
+        QVERIFY(sql[0].startsWith(R"(CREATE TABLE U&"quesail".U&"test")"));
+        QVERIFY(sql[0].contains(R"(U&"id" INTEGER NOT NULL)"));
+        QVERIFY(sql[0].contains(R"sql(CONSTRAINT U&"test_pk" PRIMARY KEY (U&"id"))sql"));
+        QVERIFY(sql[1].startsWith(R"(COMMENT ON TABLE U&"quesail".U&"test" IS )"));
+        QVERIFY(sql[2].startsWith(R"(COMMENT ON COLUMN U&"quesail".U&"test".U&"id" IS )"));
+        const QStringList names{"a\"b", "Dir\\Part"};
+        QCOMPARE(parseIdentifierList(formatIdentifierList(names, profile.driver), profile.driver), names);
     }
     void vendorTableDesignerPlansAndMenus() {
         using namespace quesail;

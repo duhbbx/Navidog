@@ -53,6 +53,14 @@ void QueryMessages::appendSql(const QString& heading, const QString& displaySql,
     appendSqlToLog(*this, displaySql, kind_);
 }
 
+void QueryMessages::appendOutcome(const QString &summary, bool failed) {
+    const auto timestamp = QDateTime::currentDateTime().toString("yyyy-MM-dd HH:mm:ss") + "  ";
+    if (failed)
+        appendQueryFailureToLog(*this, timestamp, summary);
+    else
+        appendPlainText(timestamp + summary);
+}
+
 bool QueryMessages::locate(const QTextBlock& block) {
     const auto* location = dynamic_cast<const Location*>(block.userData());
     if (!location) return false;

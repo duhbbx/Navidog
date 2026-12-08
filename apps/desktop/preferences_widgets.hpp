@@ -158,7 +158,7 @@ inline void applyPreferencesTheme(QDialog& dialog) {
         QWidget#aiModelPreferences, QStackedWidget#aiSettingsStack { background:#fbfcfe; }
         QLabel#preferenceSection { font-size:13px; font-weight:650; color:#35516b; padding:1px 2px; }
         QLabel#preferenceLabel { font-weight:500; }
-        QLabel#preferenceHelp { font-size:11px; color:#586e83; }
+        QLabel#preferenceHelp, QLabel#mcpEffectivePermission { font-size:11px; color:#586e83; }
         QLabel#aiEmptyProfiles { background:#f3f7fb; color:#586e83; border:1px dashed #bdcedd; border-radius:7px; padding:10px; }
         QTreeWidget#aiProfileList, QTreeWidget#mcpToolList { background:#fff; border:1px solid #dbe5ee; border-radius:6px; }
         QTreeWidget#aiProfileList::item, QTreeWidget#mcpToolList::item { padding:3px 5px; }
@@ -167,6 +167,8 @@ inline void applyPreferencesTheme(QDialog& dialog) {
         QPlainTextEdit#mcpConfigPreview { background:#f3f7fb; color:#18324b; }
         QLabel#preferenceHelp:disabled, QLabel#preferenceLabel:disabled { color:#8495a5; }
         QFrame#preferenceGroup, QFrame#settingsPreviewCard { background:#fff; border:1px solid #dbe5ed; border-radius:8px; }
+        QFrame#preferenceGroup[authorizationTarget="true"] { border-color:#6094c3; }
+        QLabel#mcpAuthorizationTarget { color:#194c7c; font-weight:500; }
         QWidget#preferenceNextRow { border-top:1px solid #edf1f6; }
         QFrame#settingsFooter { background:#f5f8fb; border-top:1px solid #dbe5ed; }
         QDialog#applicationSettings QSpinBox, QDialog#applicationSettings QDoubleSpinBox, QDialog#applicationSettings QComboBox { border:1px solid #cfdce8; border-radius:5px; min-height:20px; padding-left:8px; }

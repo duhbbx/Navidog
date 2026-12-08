@@ -113,8 +113,11 @@ int main(int argc, char** argv) {
                 if (!peer->canReadLine())
                     return;
                 const auto request = QJsonDocument::fromJson(peer->readLine(96 * 1024)).object();
-                const bool opened = window.openAgentTarget(request);
-                peer->write(opened ? "{\"opened\":true}\n" : "{\"opened\":false}\n");
+                const auto action = request.value("action").toString();
+                const auto result = quesail::agentConnectionToolPermission(action) != quesail::AgentPermission::Disabled
+                    ? window.runAgentConnectionAction(action, request.value("arguments").toObject())
+                    : QJsonObject{{"opened", window.openAgentTarget(request)}};
+                peer->write(QJsonDocument(result).toJson(QJsonDocument::Compact) + '\n');
                 peer->disconnectFromServer();
             };
             QObject::connect(peer, &QLocalSocket::readyRead, peer, process);

@@ -242,13 +242,15 @@ bool applySqlBlockColors(const QString &text, quesail::DatabaseKind kind, bool i
 namespace {
 struct SqlLogBlock final : QTextBlockUserData {
   SqlLogBlock(quesail::DatabaseKind kind, int prefixLength, bool first,
-              const QColor &color, const std::shared_ptr<const QString> &copyText)
-      : kind(kind), prefixLength(prefixLength), first(first), color(color), copyText(copyText) {}
+              const QColor &color, const std::shared_ptr<const QString> &copyText, bool queryFailure)
+      : kind(kind), prefixLength(prefixLength), first(first), color(color), copyText(copyText),
+        queryFailure(queryFailure) {}
   quesail::DatabaseKind kind;
   int prefixLength;
   bool first;
   QColor color;
   std::weak_ptr<const QString> copyText;
+  bool queryFailure;
 };
 }
 
@@ -281,6 +283,22 @@ protected:
     if (log_) {
       const auto *info = dynamic_cast<const SqlLogBlock *>(currentBlockUserData());
       if (!info) {
+        setCurrentBlockState(0);
+        return;
+      }
+      if (info->queryFailure) {
+        const QColor red("#bd303d");
+        const auto heading = QStringLiteral("执行失败：");
+        const auto serverPrefix = QStringLiteral("ERROR:");
+        const auto text = QStringView(line);
+        int marker = info->prefixLength;
+        if (info->first && text.mid(marker).startsWith(heading)) {
+          setFormat(marker, heading.size(), red);
+          marker += heading.size();
+        }
+        while (marker < text.size() && text.at(marker).isSpace()) ++marker;
+        if (text.mid(marker).startsWith(serverPrefix, Qt::CaseInsensitive))
+          setFormat(marker, serverPrefix.size(), red);
         setCurrentBlockState(0);
         return;
       }
@@ -358,7 +376,7 @@ namespace {
 template <typename View>
 void appendHighlightedLog(View &view, QString text,
                           quesail::DatabaseKind kind, int prefixLength, const QColor &color,
-                          const std::shared_ptr<const QString> &copyText) {
+                          const std::shared_ptr<const QString> &copyText, bool queryFailure = false) {
   auto *document = view.document();
   SqlHighlighter *highlighter = nullptr;
   for (auto *child : document->children())
@@ -378,7 +396,7 @@ void appendHighlightedLog(View &view, QString text,
   auto block = document->findBlockByNumber(qMax(0, firstLine));
   for (; block.isValid(); block = block.next()) {
     const bool first = block.blockNumber() == firstLine;
-    block.setUserData(new SqlLogBlock(kind, first ? prefixLength : 0, first, color, copyText));
+    block.setUserData(new SqlLogBlock(kind, first ? prefixLength : 0, first, color, copyText, queryFailure));
     highlighter->rehighlightBlock(block);
   }
 }
@@ -388,6 +406,10 @@ void appendSqlToLog(QPlainTextEdit &view, const QString &sql,
                     quesail::DatabaseKind kind, const QString &prefix,
                     const std::shared_ptr<const QString> &copyText) {
   appendHighlightedLog(view, prefix + sql, kind, int(prefix.size()), {}, copyText);
+}
+
+void appendQueryFailureToLog(QPlainTextEdit &view, const QString &timestamp, const QString &summary) {
+  appendHighlightedLog(view, timestamp + summary, quesail::DatabaseKind::Unknown, int(timestamp.size()), {}, {}, true);
 }
 
 void appendColoredLogText(QPlainTextEdit &view, const QString &text, const QColor &color,
@@ -685,7 +707,7 @@ QString SqlEditor::markerTooltip(const QTextBlock &block) const {
 void SqlEditor::paintEvent(QPaintEvent *event) {
   if (largeDocument_)
     highlightVisibleSql();
-  QPlainTextEdit::paintEvent(event);
+  SqlTextView::paintEvent(event);
   if(debugLine_>0 && !debugError_.isEmpty()){
     auto block=document()->findBlockByNumber(debugLine_-1);
     if(block.isValid()){QPainter hint(viewport());const auto rect=blockBoundingGeometry(block).translated(contentOffset());hint.fillRect(QRectF(0,rect.bottom(),viewport()->width(),fontMetrics().height()+4),QColor("#fff0f2"));hint.setPen(QColor("#b33142"));hint.drawText(QPointF(8,rect.bottom()+fontMetrics().ascent()+2),debugError_.left(150));}
@@ -695,8 +717,6 @@ void SqlEditor::paintEvent(QPaintEvent *event) {
   QPainter painter(viewport());
   painter.setClipRect(event->rect());
   painter.setRenderHint(QPainter::Antialiasing);
-  painter.setPen(
-      QPen(QColor("#d00020"), 2.0, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
   for (auto block = firstVisibleBlock(); block.isValid();
        block = nextVisibleBlock(block)) {
     const auto geometry =
@@ -709,9 +729,12 @@ void SqlEditor::paintEvent(QPaintEvent *event) {
       if (mark.end <= block.position() ||
           mark.begin >= block.position() + block.length())
         continue;
-      const bool severe=mark.error || mark.metadata;
-      QPen underline(QColor(severe?"#d00020":"#a56309"),severe?2.0:2.6,Qt::SolidLine,Qt::RoundCap,Qt::RoundJoin);
-      if(!severe)underline.setDashPattern({2.0,0.8});
+      const bool severe = mark.error || mark.metadata;
+      const bool thinWave = severe || mark.warning;
+      QPen underline(QColor(severe ? "#d00020" : "#a56309"),
+                     thinWave ? 1.3 : 2.6, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin);
+      if (!severe)
+        underline.setDashPattern({2.0, 0.8});
       painter.setPen(underline);
       for (int i = 0; i < block.layout()->lineCount(); ++i) {
         const auto line = block.layout()->lineAt(i);
@@ -726,14 +749,15 @@ void SqlEditor::paintEvent(QPaintEvent *event) {
                    right = qMin<qreal>(viewport()->width() + 3, qMax(a, b));
         if (right <= left)
           continue;
-        const auto y = geometry.top() + line.y() +
-                       qMin(line.height() - 2.3, line.ascent() + 2.3);
+        const auto offset = thinWave ? qMin(line.height() - 1.7, line.ascent() + 3.4)
+                                     : qMin(line.height() - 2.3, line.ascent() + 2.3);
+        const auto y = geometry.top() + line.y() + offset;
         QPainterPath wave;
         wave.moveTo(left, y);
         int direction = 1;
         for (qreal x = left; x < right; x += 4) {
           const auto next = qMin(x + 4, right);
-          wave.quadTo((x + next) / 2, y + direction * 3.0, next, y);
+          wave.quadTo((x + next) / 2, y + direction * (thinWave ? 2.0 : 3.0), next, y);
           direction = -direction;
         }
         painter.drawPath(wave);
@@ -1016,11 +1040,12 @@ void SqlEditor::updateEditorSelections() {
     mark.cursor = QTextCursor(document());
     mark.cursor.setPosition(diagnostic.begin);
     mark.cursor.setPosition(diagnostic.end, QTextCursor::KeepAnchor);
-    mark.format.setUnderlineStyle(diagnostic.error || diagnostic.metadata || diagnostic.safety
-                                      ? QTextCharFormat::WaveUnderline
-                                      : QTextCharFormat::DotLine);
-    mark.format.setUnderlineColor(QColor(
-        diagnostic.error || diagnostic.metadata ? "#d00020" : "#a56309"));
+    // paintEvent owns these waves so Qt does not draw a second underline.
+    if (!diagnostic.error && !diagnostic.metadata && !diagnostic.warning) {
+      mark.format.setUnderlineStyle(diagnostic.safety ? QTextCharFormat::WaveUnderline
+                                                      : QTextCharFormat::DotLine);
+      mark.format.setUnderlineColor(QColor("#a56309"));
+    }
     mark.format.setBackground(QColor(diagnostic.error || diagnostic.metadata?"#fff0f2":"#fff4d6"));
     selections << mark;
   }
@@ -1035,6 +1060,7 @@ QString SqlEditor::diagnosticAtPosition(int position) const {
       messages << (mark.error      ? "SQL 错误："
                    : mark.metadata ? "元数据提示："
                    : mark.safety   ? "写入风险："
+                   : mark.warning  ? "SQL 警告："
                                    : "SQL 检查说明：") +
                       mark.message;
       if (messages.size() == 3)
@@ -1061,15 +1087,16 @@ bool SqlEditor::viewportEvent(QEvent *event) {
                           : QString{};
     QToolTip::hideText();
     if (!text.isEmpty() && !completionList_->isVisible()) {
-      QStringList messages;bool error=false,metadata=false,safety=false;
+      QStringList messages;bool error=false,metadata=false,safety=false,warning=false;
       for(const auto &mark:diagnostics_)if(mark.begin<=pos && pos<mark.end) {
-        error|=mark.error;metadata|=mark.metadata;safety|=mark.safety;
+        error|=mark.error;metadata|=mark.metadata;safety|=mark.safety;warning|=mark.warning;
         if(!messages.contains(mark.message))messages<<mark.message;
         if(messages.size()==3)break;
       }
-      const auto title=metadata?QString("对象与元数据检查"):error?QString("SQL 语法与语义错误"):safety?QString("写入风险"):QString("SQL 检查说明");
+      const auto title=metadata?QString("对象与元数据检查"):error?QString("SQL 语法与语义错误"):safety?QString("写入风险"):warning?QString("SQL 警告"):QString("SQL 检查说明");
       const auto footer=QString("第 %1 行 · 第 %2 列%3").arg(cursor.blockNumber()+1).arg(cursor.positionInBlock()+1)
-        .arg(metadata?" · 依据本地目录快照":error||safety?" · 执行前检查":" · 此语法可能尚未覆盖");
+        .arg(metadata ? " · 依据本地目录快照" : error || safety ? " · 执行前检查"
+                      : warning ? " · 依据当前脚本" : " · 此语法可能尚未覆盖");
       diagnosticCard_->present(title,messages.join("\n\n"),footer,error,
         QRect(viewport()->mapToGlobal(rect.topLeft()),rect.size()));
     } else diagnosticCard_->hide();

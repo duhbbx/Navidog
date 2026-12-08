@@ -104,6 +104,7 @@ class NavigationPane final : public QWidget {
     void selectionChanged();
     void sshRequested(const QString &id);
     void snippetRequested(const QString &id);
+    void queryLibraryRefreshRequested();
     void queryLibraryFileRequested(const QString& profile, const QString& database,
                                    const QString& schema, const QString& file);
     void queryLibraryRequested(const QString &profile, const QString &database,
@@ -201,6 +202,7 @@ class NavigationPane final : public QWidget {
     void scheduleCachedSearch();
     void searchCachedObjects();
     void refreshNextItem();
+    void queueCatalogRefresh(const QString &profileId, bool includeSqliteRoot);
     bool prefetchCountsEnabled() const;
     void queueCountPrefetch(QTreeWidgetItem *);
     void prefetchNextCounts();

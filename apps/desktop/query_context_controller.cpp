@@ -244,7 +244,7 @@ bool MainWindow::changeQueryContext(QueryPane *pane, QueryContextPart part) {
       (part == QueryContextPart::Schema && schema == pane->schema))
     return true;
   QScopedValueRollback<bool> changing(pane->changingContext, true);
-  if (pane->executing || service_.operationBusy() ||
+  if (pane->executing || pane->editingResultRows() || service_.operationBusy() ||
       !querySessions_->release(*pane)) {
     {
       QSignalBlocker block(pane->connection);

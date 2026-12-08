@@ -382,6 +382,7 @@ void MainWindow::runDatabaseSqlFile(const QString& id, const quesail::CatalogNod
         for (int index = 0; index < files->count(); ++index)
             request.files << files->item(index)->data(Qt::UserRole).toString();
         request.schema = target.schema;
+        request.statementLimit = owner->preferences_.sqlFileStatementLimit;
         if (encoding->currentData().isValid()) request.encoding = ScriptEncoding(encoding->currentData().toInt());
         request.transaction = transaction->isEnabled() && transaction->isChecked();
         request.continueOnError = continueOnError->isEnabled() && continueOnError->isChecked();

@@ -11,6 +11,7 @@
 #include "quesail/agent_review.hpp"
 #include "workspace_session_store.hpp"
 #include "quesail/ssh_tunnel.hpp"
+#include <QButtonGroup>
 #include <QInputDialog>
 #include "components.hpp"
 #include "java_launch_dialog.hpp"
@@ -38,6 +39,7 @@
 #include <QTabWidget>
 #include <QTabBar>
 #include <QAbstractButton>
+#include <QAbstractTextDocumentLayout>
 #include <QTreeWidget>
 #include <QScrollArea>
 #include <QScrollBar>
@@ -212,8 +214,39 @@ private slots:
         QCOMPARE(sidebar->widget(1), static_cast<QWidget *>(assistant));
         sidebar->setSizes({580, 330});
         QCoreApplication::processEvents();
+        auto *toolbar = window.findChild<QWidget *>("globalToolbar");
+        QVERIFY(toolbar);
+        QCOMPARE(assistant->mapTo(&window, QPoint()).y(), toolbar->mapTo(&window, QPoint()).y());
         QCOMPARE(mode->geometry().center().y(), model->geometry().center().y());
         QCOMPARE(model->geometry().center().y(), send->geometry().center().y());
+        mode->showPopup();
+        auto *operationMenu = mode->findChild<QFrame *>("aiOperationPopup");
+        auto *operations = mode->findChild<QListWidget *>("aiOperationOptions");
+        auto *agentTab = mode->findChild<QPushButton *>("aiOperationAgent");
+        QVERIFY(operationMenu && operationMenu->isVisible() && operations && agentTab);
+        QCOMPARE(operations->findItems("生成样例", Qt::MatchExactly).size(), 1);
+        QCOMPARE(mode->currentData().toString(), QString("ask"));
+        QTest::keyClick(operations, Qt::Key_Right);
+        QTRY_VERIFY(agentTab->isChecked());
+        QCOMPARE(mode->currentData().toString(), QString("ask"));
+        const auto drafts = operations->findItems("生成 SQL 草稿", Qt::MatchExactly);
+        QCOMPARE(drafts.size(), 1);
+        QCOMPARE(operations->findItems("直接执行 SQL", Qt::MatchExactly).size(), 1);
+        if (const auto path = qEnvironmentVariable("QUESAIL_AI_PREFERENCES_CAPTURE"); !path.isEmpty())
+            QVERIFY(operationMenu->grab().save(QDir(path).filePath("ai-operation-agent.png")));
+        operations->setCurrentItem(drafts.front());
+        QTest::keyClick(operations, Qt::Key_Return);
+        QTRY_VERIFY(!operationMenu->isVisible());
+        QCOMPARE(mode->currentData().toString(), QString("agent/draft"));
+        mode->showPopup();
+        QVERIFY(agentTab->isChecked());
+        QTest::keyClick(operations, Qt::Key_Left);
+        QTRY_VERIFY(mode->findChild<QPushButton *>("aiOperationAsk")->isChecked());
+        if (const auto path = qEnvironmentVariable("QUESAIL_AI_PREFERENCES_CAPTURE"); !path.isEmpty())
+            QVERIFY(operationMenu->grab().save(QDir(path).filePath("ai-operation-ask.png")));
+        QTest::keyClick(operations, Qt::Key_Escape);
+        QTRY_VERIFY(!operationMenu->isVisible());
+        QCOMPARE(mode->currentData().toString(), QString("agent/draft"));
         expand->click();
         QVERIFY(sidebar->widget(0)->isHidden());
         expand->click();
@@ -223,6 +256,25 @@ private slots:
         action->trigger();
         QVERIFY(assistant->isVisible());
         auto *question = assistant->findChild<QPlainTextEdit *>("aiQuestion");
+        auto *composerSplit = assistant->findChild<QSplitter *>("aiComposerSplit");
+        QVERIFY(question && composerSplit && composerSplit->orientation() == Qt::Vertical);
+        auto *grip = composerSplit->handle(1);
+        const auto startingHeight = question->height();
+        QVERIFY(startingHeight >= 44 && startingHeight < 110);
+        question->setPlainText("待发送草稿");
+        const auto center = grip->rect().center();
+        QTest::mousePress(grip, Qt::LeftButton, Qt::NoModifier, center);
+        QTest::mouseMove(grip, center - QPoint(0, 64));
+        QTest::mouseRelease(grip, Qt::LeftButton, Qt::NoModifier, center);
+        QTRY_VERIFY(question->height() > startingHeight);
+        QCOMPARE(question->toPlainText(), QString("待发送草稿"));
+        const auto grownHeight = question->height();
+        QApplication::setActiveWindow(&window);
+        grip->setFocus();
+        QTest::keyClick(grip, Qt::Key_Down);
+        QTRY_VERIFY(question->height() < grownHeight);
+        QVERIFY(question->height() >= question->minimumHeight());
+        question->clear();
         auto *attach = window.findChild<QAction *>("menuSendSelectionToAi");
         QVERIFY(attach);
         attach->trigger();
@@ -237,18 +289,22 @@ private slots:
         other->database = second.database;
         other->editor->setPlainText("SELECT 99;");
         question->setPlainText("写一条测试 SQL");
-        assistant->findChild<QPushButton *>("aiSend")->click();
+        QTest::keyClick(question, Qt::Key_Return, Qt::ControlModifier);
         QTRY_VERIFY(received.contains("SELECT id FROM customers;"));
         QVERIFY(received.contains("currentTab"));
+        QVERIFY(received.contains("Generate SQL for the latest request"));
+        QVERIFY(!received.contains("\"tools\":"));
         QVERIFY(!received.contains("SELECT 99;"));
         QVERIFY(!assistant->findChild<QPushButton *>("aiClearHistory")->isEnabled());
         QVERIFY(!assistant->findChild<QPushButton *>("aiNewChat")->isEnabled());
 
-        const QString markdown = "## 查询草稿\n\n按 **客户** 统计，样例见下表。\n\n"
+        const QString markdown = "## 查询草稿\n\n按 **客户** 统计，字段为 `customer_id`。👩‍💻\n\n"
                                  "- 用于检查 SQL 草稿\n\n"
                                  "| 字段 | 示例 |\n| --- | --- |\n| 编号 | 42 |\n\n"
                                  "```sql\nSELECT 42;\n```\n\n"
-                                 "```json\n{\"total\": 42, \"ready\": true}\n```\n";
+                                 "```json\n{\"total\": 42,\n\n"
+                                 " \"label\": \"A long sample label that wraps inside the narrow conversation pane\",\n"
+                                 " \"ready\": true}\n```\n";
         const auto replyJson = [&request](const QString &text) {
             const auto answer = QJsonDocument(QJsonObject{{"choices", QJsonArray{QJsonObject{
                 {"message", QJsonObject{{"content", text}}}}}}}).toJson(QJsonDocument::Compact);
@@ -262,24 +318,70 @@ private slots:
         };
         QVERIFY(received.contains("\"stream\":true"));
         request->write("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n");
-        request->write(delta(markdown.left(27)));
+        const QString chunkEnd = "用于检查 SQL 草稿";
+        const auto splitAt = markdown.indexOf(chunkEnd) + chunkEnd.size();
+        request->write(delta(markdown.left(splitAt)));
         QTRY_VERIFY(assistant->findChild<QTextBrowser *>("aiPendingResponse") &&
             assistant->findChild<QTextBrowser *>("aiPendingResponse")->isVisible());
-        QVERIFY(assistant->findChild<QTextBrowser *>("aiPendingResponse")->toPlainText().contains("查询草稿"));
+        auto *streamed = assistant->findChild<QTextBrowser *>("aiPendingResponse");
+        QVERIFY(!streamed->toPlainText().contains(chunkEnd));
+        QTRY_VERIFY(streamed->toPlainText().contains("查询草稿"));
+        QTRY_VERIFY(streamed->toPlainText().contains(chunkEnd));
+        QVERIFY(streamed->toPlainText().contains("👩‍💻"));
+        QVERIFY(!streamed->toPlainText().contains(QChar::ReplacementCharacter));
         QVERIFY(request->state() == QAbstractSocket::ConnectedState);
-        request->write(delta(markdown.mid(27)) + "data: [DONE]\r\n\r\n");
+        QVERIFY(!question->isReadOnly());
+        QTest::keyClicks(question, "next draft");
+        QTest::keyClick(question, Qt::Key_Enter, Qt::MetaModifier);
+        QCOMPARE(question->toPlainText(), QString("next draft"));
+        request->write(delta(markdown.mid(splitAt)) + "data: [DONE]\r\n\r\n");
         request->disconnectFromHost();
-        QTRY_VERIFY(assistant->findChild<QPushButton *>("aiOpenDraft") &&
-                    assistant->findChild<QPushButton *>("aiOpenDraft")->isEnabled());
-        auto *open = assistant->findChild<QPushButton *>("aiOpenDraft");
+        QTRY_VERIFY(assistant->findChild<QTextBrowser *>("aiResponse") &&
+                    assistant->findChild<QTextBrowser *>("aiResponse")->isVisible());
         auto *displayed = assistant->findChild<QTextBrowser *>("aiResponse");
-        QVERIFY(displayed && displayed->isVisible());
+        QCOMPARE(question->toPlainText(), QString("next draft"));
+        auto *open = assistant->findChild<QPushButton *>("aiOpenDraft");
+        QVERIFY(open && open->isEnabled());
         QVERIFY(displayed->document()->begin().blockFormat().headingLevel() == 2);
         QVERIFY(displayed->document()->find("客户").charFormat().fontWeight() >= QFont::Bold);
         QVERIFY(displayed->document()->toHtml().contains("<table"));
         QVERIFY(!displayed->toPlainText().contains("```"));
         QCOMPARE(displayed->document()->find("SELECT").charFormat().foreground().color(), QColor("#315bb0"));
         QCOMPARE(displayed->document()->find("true").charFormat().foreground().color(), QColor("#315bb0"));
+        auto *chat = displayed->document();
+        const auto body = chat->defaultFont();
+        const auto bodyPoints = body.pointSizeF() > 0 ? body.pointSizeF() : body.pixelSize() * 72.0 / displayed->logicalDpiY();
+        QCOMPARE(chat->find("查询草稿").charFormat().fontPointSize(), bodyPoints + 1.5);
+        QVERIFY(chat->find("customer_id").charFormat().fontPointSize() < bodyPoints);
+        QVERIFY(chat->find("SELECT").charFormat().fontPointSize() < bodyPoints);
+
+        const auto firstCode = chat->find("total").block();
+        const auto lastCode = chat->find("ready").block();
+        QVERIFY(firstCode.isValid() && firstCode.next().text().isEmpty() && lastCode.isValid());
+        auto *documentLayout = chat->documentLayout();
+        const auto firstRect = documentLayout->blockBoundingRect(firstCode);
+        const auto lastRect = documentLayout->blockBoundingRect(lastCode);
+        QImage background(chat->size().toSize(), QImage::Format_RGB32);
+        background.fill(Qt::white);
+        QPainter painter(&background);
+        QAbstractTextDocumentLayout::PaintContext paintContext;
+        documentLayout->draw(&painter, paintContext);
+        painter.end();
+        const int firstX = qCeil(firstRect.left() + firstCode.blockFormat().leftMargin());
+        const int lastX = qFloor(firstRect.right());
+        const auto codeBackground = QColor("#edf3f8").rgb();
+        QVERIFY(firstX >= 0 && firstX < lastX && lastX <= background.width());
+        for (int y = qCeil(firstRect.top()) + 1; y < qFloor(lastRect.bottom()) - 1; ++y) {
+            const auto *pixels = reinterpret_cast<const QRgb *>(background.constScanLine(y));
+            QVERIFY2(std::find(pixels + firstX, pixels + lastX, codeBackground) != pixels + lastX,
+                     qPrintable(QString("Missing code background on row %1").arg(y)));
+        }
+
+        if (const auto path = qEnvironmentVariable("QUESAIL_AI_ASSISTANT_CAPTURE"); !path.isEmpty()) {
+            auto *scroll = assistant->findChild<QScrollArea *>("aiTranscript");
+            scroll->verticalScrollBar()->setValue(scroll->verticalScrollBar()->maximum());
+            QVERIFY(assistant->grab().save(QDir(path).filePath("ai-chat-format-and-grip.png")));
+        }
         QVERIFY(!displayed->openExternalLinks());
         QImage image(8, 8, QImage::Format_RGB32);
         image.fill(Qt::white);
@@ -301,7 +403,7 @@ private slots:
         QCOMPARE(requestMessages().at(2).toObject().value("content").toString(), markdown);
         replyJson("它会返回一个值。");
         QTRY_COMPARE(assistant->findChildren<QTextBrowser *>("aiResponse").size(), 2);
-        QCOMPARE(assistant->findChildren<QLabel *>("aiAsked").size(), 2);
+        QCOMPARE(assistant->findChildren<QTextBrowser *>("aiAsked").size(), 2);
 
         sendFollowingQuestion("把前两轮总结成一句话。");
         QTRY_COMPARE(requestMessages().size(), 6);
@@ -352,7 +454,9 @@ private slots:
         QCOMPARE(earlier.value("question").toString(), QString("写一条测试 SQL"));
         QVERIFY(earlier.value("historicalDatabaseContext").toString().contains(first.name));
         QCOMPARE(requestMessages().at(2).toObject().value("content").toString(), markdown);
+        question->setPlainText("保留正在写的草稿");
         assistant->findChild<QPushButton *>("aiStop")->click();
+        QCOMPARE(question->toPlainText(), QString("保留正在写的草稿"));
         auto *history = assistant->findChild<QPushButton *>("aiHistory");
         QVERIFY(history && history->isEnabled());
         QVERIFY(assistant->findChildren<QTextBrowser *>("aiResponse").last()->toPlainText().contains("已停止"));
@@ -418,6 +522,42 @@ private slots:
         QCOMPARE(requestMessages().at(3).toObject().value("content").toString(), QString("刚才给出的代号是什么"));
         QVERIFY(requestMessages().at(4).toObject().value("content").toString().contains("did not finish"));
         assistant->findChild<QPushButton *>("aiStop")->click();
+
+        assistant->findChild<QPushButton *>("aiNewChat")->click();
+        tabs->setCurrentWidget(original);
+        received.clear();
+        question->setPlainText("返回两段独立的查询");
+        QTest::keyClick(question, Qt::Key_Enter, Qt::MetaModifier);
+        QTRY_COMPARE(requestMessages().size(), 2);
+        replyJson("两条查询\n\n```sql\nSELECT 51;\n```\n\n```sql\nSELECT 52;\n```\n");
+        QTRY_COMPARE(assistant->findChildren<QTextBrowser *>("aiResponse").size(), 1);
+        auto *answer = assistant->findChild<QTextBrowser *>("aiResponse");
+        QVector<QUrl> copyLinks, executeLinks;
+        for (auto block = answer->document()->begin(); block.isValid(); block = block.next())
+            for (auto part = block.begin(); !part.atEnd(); ++part) {
+                const auto href = part.fragment().charFormat().anchorHref();
+                if (href.endsWith("/copy")) copyLinks.append(QUrl(href));
+                if (href.endsWith("/run")) executeLinks.append(QUrl(href));
+            }
+        QCOMPARE(copyLinks.size(), 2);
+        QCOMPARE(executeLinks.size(), 2);
+        Q_EMIT answer->anchorClicked(copyLinks.at(1));
+        QCOMPARE(QApplication::clipboard()->text(), QString("SELECT 52;"));
+        const auto beforeRun = tabs->count();
+        Q_EMIT answer->anchorClicked(executeLinks.at(0));
+        QTRY_COMPARE(execution.size(), 1);
+        QCOMPARE(tabs->currentWidget(), original);
+        QCOMPARE(tabs->count(), beforeRun);
+        QVERIFY(original->editor->toPlainText().endsWith("SELECT 51;"));
+        original->setSafetyReviewPending(true);
+        Q_EMIT answer->anchorClicked(executeLinks.at(1));
+        original->setSafetyReviewPending(false);
+        QTRY_COMPARE(execution.size(), 2);
+        QCOMPARE(tabs->count(), beforeRun + 1);
+        auto *fresh = qobject_cast<QueryPane *>(tabs->currentWidget());
+        QVERIFY(fresh && fresh != original);
+        QCOMPARE(fresh->profileId, first.id);
+        QCOMPARE(fresh->editor->toPlainText(), QString("SELECT 52;"));
     }
 
     void aiContextFollowsTabsAndPinsManualDatabase() {
@@ -425,7 +565,6 @@ private slots:
         QTemporaryDir dir;
         QVERIFY(dir.isValid());
         const auto workspace = localStorePath(dir.path());
-        LocalStore(workspace).putDocument("ai-save-history-v2", "1");
         QTcpServer server;
         QVERIFY(server.listen(QHostAddress::LocalHost));
         QPointer<QTcpSocket> socket;
@@ -478,18 +617,32 @@ private slots:
             [](const auto &, const auto &, auto) { return false; }, [](const auto &) { return false; },
             [](const auto &) { return std::optional<ConnectionProfile>{}; }, sessionSecrets, [] {}, [] {}, nullptr);
         assistant.resize(480, 700);
+        assistant.setSystemObjectVisibility([] { return false; });
         assistant.setContextSources(makeContext, [](const auto &) {
             return QVector<CatalogNode>{{"database", "manual_catalog", "manual_catalog"},
-                {"schema", "manual_schema", "manual_catalog", "manual_schema"}};
+                {"database", "template1", "template1"},
+                {"schema", "manual_schema", "manual_catalog", "manual_schema"},
+                {"schema", "pg_catalog", "manual_catalog", "pg_catalog"}};
         });
         assistant.show();
-        auto *contextPicker = assistant.findChild<QPushButton *>("aiContextPicker");
-        auto *contextLabel = assistant.findChild<QLabel *>("aiQueryContext");
+        auto *contextPicker = assistant.findChild<QComboBox *>("aiContextPicker");
+        auto *databasePicker = assistant.findChild<QComboBox *>("aiContextDatabase");
+        auto *schemaPicker = assistant.findChild<QComboBox *>("aiContextSchema");
+        auto *templatePicker = assistant.findChild<QPushButton *>("aiTemplatePicker");
+        auto *skillPicker = assistant.findChild<QPushButton *>("aiSkillPicker");
         auto *question = assistant.findChild<QPlainTextEdit *>("aiQuestion");
         auto *send = assistant.findChild<QPushButton *>("aiSend");
-        QVERIFY(contextPicker && contextLabel && question && send);
-        QCOMPARE(contextPicker->text(), QString("跟随标签页"));
-        QVERIFY(contextLabel->text().contains("fixture_current_table"));
+        QVERIFY(contextPicker && databasePicker && schemaPicker && templatePicker && skillPicker && question && send);
+        QVERIFY(!assistant.findChild<QLabel *>("aiQueryContext"));
+        QCOMPARE(question->frameShape(), QFrame::NoFrame);
+        QVERIFY(schemaPicker->isVisible() && templatePicker->isVisible() && skillPicker->isVisible());
+        const auto schemaImage = quesail::ui::objectIcon("schema").pixmap(16, 16).toImage();
+        QCOMPARE(schemaPicker->itemIcon(schemaPicker->currentIndex()).pixmap(16, 16).toImage(), schemaImage);
+        QCOMPARE(contextPicker->geometry().center().y(), schemaPicker->geometry().center().y());
+        QCOMPARE(templatePicker->geometry().center().y(), skillPicker->geometry().center().y());
+        QCOMPARE(schemaPicker->geometry().center().y(), skillPicker->geometry().center().y());
+        QCOMPARE(contextPicker->currentText(), QString("跟随标签页"));
+        QVERIFY(contextPicker->accessibleDescription().contains("fixture_current_table"));
         question->setPlainText("Inspect the active tab.");
         send->click();
         QTRY_VERIFY(request.contains("current-editor-fixture"));
@@ -501,28 +654,34 @@ private slots:
         socket->disconnectFromHost();
         QTRY_VERIFY(contextPicker->isEnabled());
 
-        QTimer::singleShot(0, &assistant, [&] {
-            auto *dialog = assistant.findChild<QDialog *>("aiContextDialog");
-            QVERIFY(dialog);
-            const auto reject = qScopeGuard([&] { if (dialog->isVisible()) dialog->reject(); });
-            auto *connections = dialog->findChild<QComboBox *>("aiContextConnection");
-            auto *databases = dialog->findChild<QComboBox *>("aiContextDatabase");
-            auto *schemas = dialog->findChild<QComboBox *>("aiContextSchema");
-            QVERIFY(connections && databases && schemas);
-            connections->setCurrentIndex(connections->findData(connection.id));
-            QVERIFY(databases->findData("manual_catalog") >= 0);
-            databases->setCurrentIndex(databases->findData("manual_catalog"));
-            QVERIFY(schemas->findData("manual_schema") >= 0);
-            schemas->setCurrentIndex(schemas->findData("manual_schema"));
-            if (const auto path = qEnvironmentVariable("QUESAIL_AI_CONTEXT_CAPTURE"); !path.isEmpty())
-                QVERIFY(dialog->grab().save(QDir(path).filePath("ai-context-picker.png")));
-            dialog->findChild<QDialogButtonBox *>()->button(QDialogButtonBox::Save)->click();
-        });
-        contextPicker->click();
-        QCOMPARE(contextPicker->text(), QString("指定目标"));
+        const auto selectOption = [](QComboBox *picker, const QString &query, const QString &id,
+                                                const QString &capture = {}) {
+            picker->showPopup();
+            auto *popup = picker->findChild<QFrame *>("contextPickerPopup");
+            QVERIFY(popup && popup->isVisible());
+            auto *search = popup->findChild<QLineEdit *>("contextPickerSearch");
+            QVERIFY(search);
+            search->setText(query);
+            if (const auto path = qEnvironmentVariable("QUESAIL_AI_CONTEXT_CAPTURE"); !capture.isEmpty() && !path.isEmpty())
+                QVERIFY(popup->grab().save(QDir(path).filePath(capture)));
+            QTest::keyClick(search, Qt::Key_Return);
+            QVERIFY(!popup->isVisible());
+            QCOMPARE(picker->currentData().toString(), id);
+        };
+        selectOption(contextPicker, "PostgreSQL", connection.id, "ai-connection-menu.png");
+        QCOMPARE(contextPicker->currentText(), connection.name);
+        selectOption(databasePicker, "manual_cat", "manual_catalog", "ai-database-menu.png");
+        QCOMPARE(databasePicker->findData("template1"), -1);
+        selectOption(schemaPicker, "manual_schema", "manual_schema");
+        schemaPicker->showPopup();
+        QCOMPARE(schemaPicker->itemIcon(0).pixmap(16, 16).toImage(), schemaImage);
+        QCOMPARE(schemaPicker->itemIcon(schemaPicker->findData("manual_schema")).pixmap(16, 16).toImage(), schemaImage);
+        schemaPicker->hidePopup();
+        QCOMPARE(schemaPicker->findData("pg_catalog"), -1);
         activeDatabase = "another_active_catalog";
         assistant.refreshContext();
-        QVERIFY(contextLabel->text().contains("manual_catalog / manual_schema"));
+        QCOMPARE(databasePicker->currentText(), QString("manual_catalog"));
+        QCOMPARE(schemaPicker->currentText(), QString("manual_schema"));
         request.clear();
         question->setPlainText("Use the chosen database.");
         send->click();
@@ -535,23 +694,35 @@ private slots:
                       QByteArray::number(body.size()) + "\r\nConnection: close\r\n\r\n" + body);
         socket->disconnectFromHost();
         QTRY_VERIFY(contextPicker->isEnabled());
+        if (const auto path = qEnvironmentVariable("QUESAIL_AI_CONTEXT_CAPTURE"); !path.isEmpty())
+            QVERIFY(assistant.grab().save(QDir(path).filePath("ai-compact-workspace.png")));
         QHash<QString, AiProfileSecrets> restoredSecrets;
         AiAssistant restored(dir.path(), active, [&] { return QVector<ConnectionProfile>{connection}; },
             [](const auto &, const auto &, auto) { return false; }, [](const auto &) { return false; },
             [](const auto &) { return std::optional<ConnectionProfile>{}; }, restoredSecrets, [] {}, [] {}, nullptr);
         restored.setContextSources(makeContext, [](const auto &) { return QVector<CatalogNode>{}; });
-        QVERIFY(restored.findChild<QLabel *>("aiQueryContext")->text().contains("manual_catalog / manual_schema"));
+        QCOMPARE(restored.findChild<QComboBox *>("aiContextDatabase")->currentText(), QString("manual_catalog"));
+        QCOMPARE(restored.findChild<QComboBox *>("aiContextSchema")->currentText(), QString("manual_schema"));
 
-        QTimer::singleShot(0, &assistant, [&] {
-            auto *dialog = assistant.findChild<QDialog *>("aiContextDialog");
-            QVERIFY(dialog);
-            const auto reject = qScopeGuard([&] { if (dialog->isVisible()) dialog->reject(); });
-            dialog->findChild<QComboBox *>("aiContextConnection")->setCurrentIndex(0);
-            dialog->findChild<QDialogButtonBox *>()->button(QDialogButtonBox::Save)->click();
-        });
-        contextPicker->click();
-        QCOMPARE(contextPicker->text(), QString("跟随标签页"));
-        QVERIFY(contextLabel->text().contains("another_active_catalog"));
+        selectOption(contextPicker, "跟随", QString{});
+        QCOMPARE(contextPicker->currentText(), QString("跟随标签页"));
+        QCOMPARE(databasePicker->currentText(), QString("another_active_catalog"));
+        const auto checkScope = [&](DatabaseKind driver, bool database, bool schema) {
+            connection.driver = driver;
+            assistant.refreshContext();
+            QCOMPARE(databasePicker->isVisible(), database);
+            QCOMPARE(schemaPicker->isVisible(), schema);
+            QVERIFY(templatePicker->isVisible() && skillPicker->isVisible());
+        };
+        checkScope(DatabaseKind::MySQL, true, false);
+        checkScope(DatabaseKind::OceanBase, true, false);
+        checkScope(DatabaseKind::HighGo, true, true);
+        checkScope(DatabaseKind::Oracle, false, true);
+        checkScope(DatabaseKind::SQLite, false, false);
+        checkScope(DatabaseKind::DuckDb, false, true);
+        checkScope(DatabaseKind::MongoDb, true, false);
+        checkScope(DatabaseKind::Kafka, false, false);
+        checkScope(DatabaseKind::Etcd, false, false);
     }
 
     void aiComposerUsesCodexCliForWriteReview() {
@@ -640,6 +811,7 @@ printf '%s\n' '{"type":"item.completed","item":{"type":"agent_message","text":"C
         const QString reviewSql = "CREATE TABLE chat_reviewed (id INTEGER);";
         const QString directSql = "CREATE TABLE main.chat_direct (id INTEGER);\nINSERT INTO main.chat_direct VALUES (7);";
         const QString sampleSql = "CREATE TABLE main.chat_example (id INTEGER);";
+        const QString extraSampleSql = "CREATE TABLE main.chat_extra_example (id INTEGER);";
         QVERIFY(!canExecuteAgentDirectSql(workspace, directSql, first, second.database, {}));
         const auto review = submitScopedAgentReview(workspace, {first.id, first.database, {}}, {{"sql", reviewSql}});
         QVERIFY2(bool(review), qPrintable(review.message));
@@ -671,7 +843,7 @@ printf '%s\n' '{"type":"item.completed","item":{"type":"agent_message","text":"C
         script += "FAIL_SINGLE\nelif grep -q risk_fixture_only \"$dir/last-prompt\"; then cat <<'RISK'\n";
         script += packet({{"type", "agent_message"}, {"text", "```sql\nDELETE FROM main.chat_direct;\n```\n"}});
         script += "RISK\nelif grep -q explain_fixture_only \"$dir/last-prompt\"; then cat <<'SAMPLE'\n";
-        script += packet({{"type", "agent_message"}, {"text", "这是草稿。\n\n```sql\n" + sampleSql + "\n```\n"}});
+        script += packet({{"type", "agent_message"}, {"text", "这是草稿。\n\n```sql\n" + sampleSql + "\n```\n\n第二段。\n\n```sql\n" + extraSampleSql + "\n```\n"}});
         script += "SAMPLE\nelse cat <<'DIRECT'\n";
         script += packet({{"type", "agent_message"}, {"text", "我会先检查当前数据库。"}});
         script += packet({{"type", "agent_message"}, {"text", "```sql\n" + directSql + "\n```\n"}});
@@ -731,6 +903,7 @@ printf '%s\n' '{"type":"item.completed","item":{"type":"agent_message","text":"C
         auto *reviewCard = assistant->findChild<QFrame *>("aiSqlAction");
         QVERIFY(!reviewCard->property("direct").toBool());
         const auto *reviewScript = reviewCard->findChild<QPlainTextEdit *>("aiSqlText");
+        QCOMPARE(reviewScript->frameShape(), QFrame::NoFrame);
         QCOMPARE(reviewScript->toPlainText(), reviewSql);
         QTRY_VERIFY(!reviewScript->document()->firstBlock().layout()->formats().isEmpty());
         QCOMPARE(reviewCard->findChild<QLabel *>("aiSqlState")->text(), QString("待审核"));
@@ -779,6 +952,25 @@ printf '%s\n' '{"type":"item.completed","item":{"type":"agent_message","text":"C
         auto *directScript = directCard->findChild<QPlainTextEdit *>("aiSqlText");
         QCOMPARE(directScript->toPlainText(), directSql);
         QVERIFY(directScript->isReadOnly());
+        QTRY_COMPARE(directCard->findChild<QLabel *>("aiSqlState")->text(), QString("已执行"));
+        if (const auto path = qEnvironmentVariable("QUESAIL_AI_INLINE_CAPTURE"); !path.isEmpty())
+            QVERIFY(directCard->grab().save(QDir(path).filePath("ai-direct-card.png")));
+        auto *resizeHandle = directCard->findChild<QWidget *>("aiSqlResizeHandle");
+        QVERIFY(resizeHandle);
+        QTRY_VERIFY(resizeHandle->isVisible());
+        QCOMPARE(resizeHandle->cursor().shape(), Qt::SizeVerCursor);
+        const auto height = directScript->height();
+        const auto handlePoint = resizeHandle->rect().center();
+        const QPoint delta(0, 38);
+        const auto globalPoint = resizeHandle->mapToGlobal(handlePoint);
+        QTest::mousePress(resizeHandle, Qt::LeftButton, Qt::NoModifier, handlePoint);
+        QMouseEvent drag(QEvent::MouseMove, handlePoint + delta, globalPoint + delta,
+                         Qt::NoButton, Qt::LeftButton, Qt::NoModifier);
+        QCoreApplication::sendEvent(resizeHandle, &drag);
+        QTest::mouseRelease(resizeHandle, Qt::LeftButton, Qt::NoModifier, handlePoint);
+        QTRY_COMPARE(directScript->height(), height + delta.y());
+        QTest::keyClick(resizeHandle, Qt::Key_Up);
+        QCOMPARE(directScript->height(), height + delta.y() - directScript->fontMetrics().lineSpacing());
         QTRY_VERIFY(!directScript->document()->lastBlock().layout()->formats().isEmpty());
         QTRY_COMPARE(directCard->findChild<QLabel *>("aiSqlState")->text(), QString("已执行"));
         QCOMPARE(statusImage(directCard), executedIcon);
@@ -812,7 +1004,33 @@ printf '%s\n' '{"type":"item.completed","item":{"type":"agent_message","text":"C
         const auto replay = prompt.readAll();
         QVERIFY(replay.contains(R"({"action":"write_review","state":"executed"})"));
         QVERIFY(replay.contains(R"({"action":"direct_execution","state":"executed"})"));
-        QTRY_VERIFY(revokedCard->findChild<QLabel *>("aiSqlState")->text().contains("缺少「数据读写」"));
+        auto *errorState = revokedCard->findChild<QLabel *>("aiSqlState");
+        auto *errorIcon = revokedCard->findChild<QLabel *>("aiSqlStateIcon");
+        auto *copyError = revokedCard->findChild<QPushButton *>("aiSqlCopyError");
+        QVERIFY(errorState && errorIcon && copyError);
+        QTRY_VERIFY(errorState->text().contains("缺少「数据读写」") && copyError->isVisible());
+        QVERIFY(errorState->textInteractionFlags().testFlag(Qt::TextSelectableByMouse));
+        QVERIFY(errorState->textInteractionFlags().testFlag(Qt::TextSelectableByKeyboard));
+        QVERIFY(errorState->alignment().testFlag(Qt::AlignTop));
+        QCOMPARE(errorIcon->geometry().top(), errorState->geometry().top());
+        errorState->setSelection(0, errorState->text().size());
+        QCOMPARE(errorState->selectedText(), errorState->text());
+        copyError->click();
+        QCOMPARE(QApplication::clipboard()->text(), errorState->text());
+        auto *openDraft = revokedCard->findChild<QPushButton *>("aiOpenDraft");
+        QVERIFY(openDraft && openDraft->isVisible() && openDraft->isEnabled());
+        const auto oldTabCount = tabs->count();
+        openDraft->click();
+        QTRY_COMPARE(tabs->count(), oldTabCount + 1);
+        auto *draft = qobject_cast<QueryPane *>(tabs->currentWidget());
+        QVERIFY(draft);
+        QCOMPARE(draft->editor->toPlainText(), directSql);
+        QCOMPARE(draft->profileId, first.id);
+        QCOMPARE(draft->database, first.database);
+        QVERIFY(!draft->executing);
+        tabs->setCurrentWidget(original);
+        if (const auto path = qEnvironmentVariable("QUESAIL_AI_INLINE_CAPTURE"); !path.isEmpty())
+            QVERIFY(revokedCard->grab().save(QDir(path).filePath("ai-inline-error.png")));
         QCOMPARE(agentReviews(workspace).size(), 1);
 
         setAgentPermission(policy, first, AgentPermission::FullAccess);
@@ -822,7 +1040,18 @@ printf '%s\n' '{"type":"item.completed","item":{"type":"agent_message","text":"C
         QTRY_VERIFY(send->isVisible() && assistant->findChildren<QFrame *>("aiSqlAction").size() == 4);
         auto *example = assistant->findChildren<QFrame *>("aiSqlAction").last();
         QTRY_VERIFY(example->findChild<QLabel *>("aiSqlState")->text().startsWith("未执行"));
+        QCOMPARE(example->findChild<QLabel *>("aiSqlTitle")->text(), QString("SQL 草稿"));
+        QCOMPARE(example->findChild<QPlainTextEdit *>("aiSqlText")->toPlainText(), sampleSql + "\n\n" + extraSampleSql);
+        auto *openExample = example->findChild<QPushButton *>("aiOpenDraft");
+        QVERIFY(openExample && openExample->isVisible() && openExample->isEnabled());
+        openExample->click();
+        auto *exampleTab = qobject_cast<QueryPane *>(tabs->currentWidget());
+        QVERIFY(exampleTab && exampleTab != original);
+        QCOMPARE(exampleTab->editor->toPlainText(), sampleSql + "\n\n" + extraSampleSql);
+        QCOMPARE(exampleTab->profileId, first.id);
         QVERIFY(!tableExists(first, "chat_example"));
+        QVERIFY(!tableExists(first, "chat_extra_example"));
+        tabs->setCurrentWidget(original);
 
         QTimer confirmation;
         bool askedToConfirm = false;
@@ -883,7 +1112,11 @@ printf '%s\n' '{"type":"item.completed","item":{"type":"agent_message","text":"C
         QCOMPARE(singleFailure.attemptedStatements, 1);
         QVERIFY(singleFailure.result.error.contains("no such table"));
         auto *singleCard = assistant->findChildren<QFrame *>("aiSqlAction").last();
-        QTRY_COMPARE(singleCard->findChild<QLabel *>("aiSqlState")->text(), QString("执行失败 · 详情见查询页"));
+        const auto *singleError = singleCard->findChild<QLabel *>("aiSqlState");
+        QTRY_VERIFY(singleError->text().startsWith("执行失败 · 第 1 条 SQL"));
+        QVERIFY(singleError->text().contains(singleFailure.result.error));
+        singleCard->findChild<QPushButton *>("aiSqlCopyError")->click();
+        QCOMPARE(QApplication::clipboard()->text(), singleError->text());
         auto *failedTab = qobject_cast<QueryPane *>(tabs->currentWidget());
         QVERIFY(failedTab);
         QVERIFY(failedTab->messages->toPlainText().contains("第 1 条语句失败"));
@@ -898,7 +1131,9 @@ printf '%s\n' '{"type":"item.completed","item":{"type":"agent_message","text":"C
         QCOMPARE(batchFailure.attemptedStatements, 2);
         QCOMPARE(batchFailure.transactionState, TransactionState::Idle);
         auto *batchCard = assistant->findChildren<QFrame *>("aiSqlAction").last();
-        QTRY_COMPARE(batchCard->findChild<QLabel *>("aiSqlState")->text(), QString("执行失败 · 详情见查询页"));
+        const auto *batchError = batchCard->findChild<QLabel *>("aiSqlState");
+        QTRY_VERIFY(batchError->text().startsWith("执行失败 · 第 2 条 SQL"));
+        QVERIFY(batchError->text().contains(batchFailure.result.error));
         auto *batchTab = qobject_cast<QueryPane *>(tabs->currentWidget());
         QVERIFY(batchTab && batchTab->autoCommit->isChecked());
         QVERIFY(batchTab->messages->toPlainText().contains("第 2 条语句失败"));
@@ -925,6 +1160,200 @@ printf '%s\n' '{"type":"item.completed","item":{"type":"agent_message","text":"C
         QCOMPARE(agentReviews(workspace).size(), 2);
     }
 
+    void aiTranscriptFoldsLongSqlAndUsesSavedDensity() {
+        using namespace quesail;
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        const auto workspace = localStorePath(directory.path());
+        auto preferences = loadAiAssistantPreferences(workspace);
+        QCOMPARE(preferences.density, AiChatDensity::Compact);
+        QStringList lines;
+        for (int i = 1; i <= 15; ++i)
+            lines.append(QString("SELECT %1;").arg(i));
+        const auto sql = lines.join('\n');
+        const auto fenced = QString("```sql\n%1\n```").arg(sql);
+        writeWorkspaceSecret(workspace, "ai-history-v2", QJsonDocument(QJsonArray{
+            QJsonObject{{"session", "density-fixture"}, {"question", "Example"},
+                        {"answer", "Read the results below.\n\n" + fenced}},
+            QJsonObject{{"session", "density-fixture"}, {"question", "Direct SQL"},
+                        {"answer", fenced}, {"directId", "fixture"}, {"directState", "executed"}}
+        }).toJson());
+
+        QHash<QString, AiProfileSecrets> secrets;
+        AiAssistant assistant(directory.path(), [](bool) { return AiQueryContext{}; },
+            [] { return QVector<ConnectionProfile>{}; },
+            [](const auto &, const auto &, auto) { return false; }, [](const auto &) { return false; },
+            [](const auto &) { return std::optional<ConnectionProfile>{}; }, secrets, [] {}, [] {}, nullptr);
+        assistant.resize(650, 720);
+        assistant.show();
+        auto *response = assistant.findChild<QTextBrowser *>("aiResponse");
+        QVERIFY(response);
+        const auto link = [response](const QString &suffix) {
+            for (auto block = response->document()->begin(); block.isValid(); block = block.next())
+                for (auto fragment = block.begin(); !fragment.atEnd(); ++fragment) {
+                    const auto href = fragment.fragment().charFormat().anchorHref();
+                    if (href.endsWith(suffix)) return QUrl(href);
+                }
+            return QUrl{};
+        };
+        const auto previousClipboard = QApplication::clipboard()->text();
+        const auto restoreClipboard = qScopeGuard([&] { QApplication::clipboard()->setText(previousClipboard); });
+        QVERIFY(response->toPlainText().contains("SELECT 1;"));
+        QVERIFY(!response->toPlainText().contains("SELECT 15;"));
+        QVERIFY(!link("/fold").isEmpty());
+        emit response->anchorClicked(link("/copy"));
+        QCOMPARE(QApplication::clipboard()->text(), sql);
+        emit response->anchorClicked(link("/fold"));
+        QVERIFY(response->toPlainText().contains("SELECT 15;"));
+        QVERIFY(response->toPlainText().contains("折叠 SQL"));
+
+        qreal previousHeight = 0;
+        for (const auto density : {AiChatDensity::Dense, AiChatDensity::Compact,
+                                   AiChatDensity::Medium, AiChatDensity::Relaxed}) {
+            preferences.density = density;
+            saveAiAssistantPreferences(workspace, preferences);
+            QCOMPARE(loadAiAssistantPreferences(workspace).density, density);
+            assistant.reloadModelSettings();
+            const auto height = response->document()->begin().blockFormat().lineHeight();
+            QVERIFY(height > previousHeight);
+            previousHeight = height;
+        }
+        QVERIFY(response->toPlainText().contains("SELECT 15;"));
+        emit response->anchorClicked(link("/fold"));
+        QVERIFY(!response->toPlainText().contains("SELECT 15;"));
+
+        auto *card = assistant.findChild<QFrame *>("aiSqlAction");
+        QVERIFY(card);
+        auto *preview = card->findChild<QPlainTextEdit *>("aiSqlText");
+        auto *fold = card->findChild<QPushButton *>("aiSqlFold");
+        QVERIFY(preview && fold);
+        QVERIFY(!preview->toPlainText().contains("SELECT 15;"));
+        card->findChild<QPushButton *>("aiSqlCopy")->click();
+        QCOMPARE(QApplication::clipboard()->text(), sql);
+        fold->click();
+        QCOMPARE(preview->toPlainText(), sql);
+        fold->click();
+        QVERIFY(!preview->toPlainText().contains("SELECT 15;"));
+
+        auto *schema = assistant.findChild<QCheckBox *>("aiIncludeSchema");
+        auto *summary = assistant.findChild<QLabel *>("aiAttachmentSummary");
+        QVERIFY(schema && summary);
+        schema->setChecked(false);
+        schema->setChecked(true);
+        QVERIFY(!summary->text().contains("表结构"));
+    }
+
+    void aiTranscriptCopiesOneSelectionAcrossTurns() {
+        using namespace quesail;
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        const auto turn = [](const QString &question, const QString &answer) {
+            return QJsonObject{{"session", "copy-fixture"}, {"question", question}, {"answer", answer}};
+        };
+        writeWorkspaceSecret(localStorePath(directory.path()), "ai-history-v2", QJsonDocument(QJsonArray{
+            turn("First question", "First **reply**"),
+            turn("Second question", "Second reply")
+        }).toJson());
+
+        QHash<QString, AiProfileSecrets> secrets;
+        AiAssistant assistant(directory.path(), [](bool) { return AiQueryContext{}; },
+            [] { return QVector<ConnectionProfile>{}; },
+            [](const auto &, const auto &, auto) { return false; }, [](const auto &) { return false; },
+            [](const auto &) { return std::optional<ConnectionProfile>{}; }, secrets, [] {}, [] {}, nullptr);
+        assistant.resize(640, 750);
+        assistant.show();
+        const auto questions = assistant.findChildren<QTextBrowser *>("aiAsked");
+        const auto replies = assistant.findChildren<QTextBrowser *>("aiResponse");
+        QCOMPARE(questions.size(), 2);
+        QCOMPARE(replies.size(), 2);
+        auto *transcript = assistant.findChild<QScrollArea *>("aiTranscript");
+        QTRY_VERIFY(questions.front()->isVisible() && replies.back()->isVisible());
+        QTRY_COMPARE(transcript->verticalScrollBar()->maximum(), 0);
+
+        const auto precedingClipboard = QApplication::clipboard()->text();
+        const auto restoreClipboard = qScopeGuard([&] { QApplication::clipboard()->setText(precedingClipboard); });
+        const auto copyAcross = [&](QTextBrowser *from, QTextCursor start, QTextBrowser *to, QTextCursor end) {
+            auto *surface = from->viewport();
+            const auto press = from->cursorRect(start).center();
+            const auto target = to->viewport()->mapToGlobal(to->cursorRect(end).center());
+            const auto local = surface->mapFromGlobal(target);
+            QTest::mousePress(surface, Qt::LeftButton, Qt::NoModifier, press);
+            QMouseEvent move(QEvent::MouseMove, local, target, Qt::NoButton, Qt::LeftButton, Qt::NoModifier);
+            QApplication::sendEvent(surface, &move);
+            QMouseEvent release(QEvent::MouseButtonRelease, local, target, Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+            QApplication::sendEvent(surface, &release);
+            QTest::keySequence(from, QKeySequence::Copy);
+            return QApplication::clipboard()->text();
+        };
+        QTextCursor first(questions.front()->document()), last(replies.back()->document());
+        last.movePosition(QTextCursor::End);
+        const QString expected = "First question\n\nFirst reply\n\nSecond question\n\nSecond reply";
+        QCOMPARE(copyAcross(questions.front(), first, replies.back(), last), expected);
+        QCOMPARE(copyAcross(replies.back(), last, questions.front(), first), expected);
+        QCOMPARE(questions.front()->extraSelections().size(), 1);
+        QCOMPARE(replies.back()->extraSelections().size(), 1);
+        QTest::mouseClick(replies.front()->viewport(), Qt::LeftButton, Qt::NoModifier,
+                          replies.front()->cursorRect().center());
+        QVERIFY(questions.front()->extraSelections().isEmpty());
+        QVERIFY(replies.back()->extraSelections().isEmpty());
+
+        assistant.findChild<QSplitter *>("aiComposerSplit")->setSizes({82, 650});
+        auto *scroll = transcript->verticalScrollBar();
+        QTRY_VERIFY(scroll->maximum() > 0);
+        scroll->setValue(0);
+        auto *surface = questions.front()->viewport();
+        const auto edge = transcript->viewport()->mapToGlobal(QPoint(12, transcript->viewport()->height() - 3));
+        QTest::mousePress(surface, Qt::LeftButton, Qt::NoModifier, questions.front()->cursorRect(first).center());
+        QMouseEvent drag(QEvent::MouseMove, surface->mapFromGlobal(edge), edge,
+                         Qt::NoButton, Qt::LeftButton, Qt::NoModifier);
+        QApplication::sendEvent(surface, &drag);
+        QTRY_COMPARE(scroll->value(), scroll->maximum());
+        QMouseEvent drop(QEvent::MouseButtonRelease, surface->mapFromGlobal(edge), edge,
+                         Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+        QApplication::sendEvent(surface, &drop);
+        QTest::keySequence(questions.front(), QKeySequence::Copy);
+        QCOMPARE(QApplication::clipboard()->text(), expected);
+    }
+
+    void aiComposerHidesPlaceholderDuringImeComposition() {
+        using namespace quesail;
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        QHash<QString, AiProfileSecrets> secrets;
+        AiAssistant assistant(directory.path(), [](bool) { return AiQueryContext{}; },
+            [] { return QVector<ConnectionProfile>{}; },
+            [](const auto &, const auto &, auto) { return false; }, [](const auto &) { return false; },
+            [](const auto &) { return std::optional<ConnectionProfile>{}; }, secrets, [] {}, [] {}, nullptr);
+        assistant.show();
+        auto *question = assistant.findChild<QPlainTextEdit *>("aiQuestion");
+        QVERIFY(question);
+        question->setFocus();
+        const auto hint = question->placeholderText();
+        QVERIFY(!hint.isEmpty());
+
+        QInputMethodEvent preedit(QStringLiteral("te"), {});
+        QApplication::sendEvent(question, &preedit);
+        QVERIFY(question->document()->isEmpty());
+        QCOMPARE(question->textCursor().block().layout()->preeditAreaText(), QStringLiteral("te"));
+        QVERIFY(question->placeholderText().isEmpty());
+
+        QInputMethodEvent cancel;
+        QApplication::sendEvent(question, &cancel);
+        QVERIFY(question->toPlainText().isEmpty());
+        QCOMPARE(question->placeholderText(), hint);
+
+        QInputMethodEvent next(QStringLiteral("wen"), {});
+        QApplication::sendEvent(question, &next);
+        QVERIFY(question->placeholderText().isEmpty());
+        QInputMethodEvent commit;
+        commit.setCommitString(QStringLiteral("问"));
+        QApplication::sendEvent(question, &commit);
+        QCOMPARE(question->toPlainText(), QStringLiteral("问"));
+        QCOMPARE(question->placeholderText(), hint);
+        question->clear();
+        QCOMPARE(question->placeholderText(), hint);
+    }
+
     void aiComposerUsesScopedMentionsAndSavedPreferences() {
         using namespace quesail;
         QTemporaryDir dir;
@@ -948,6 +1377,14 @@ printf '%s\n' '{"type":"item.completed","item":{"type":"agent_message","text":"C
         prefs.sendResultPreview = true;
         prefs.globalPrompt = "fixture-global-instructions";
         prefs.templates = {{"Review SQL", "fixture-template-instructions"}};
+        const auto skillRoot = dir.filePath("test-skills");
+        QVERIFY(QDir().mkpath(QDir(skillRoot).filePath("compact-test-skill")));
+        QFile skill(QDir(skillRoot).filePath("compact-test-skill/SKILL.md"));
+        QVERIFY(skill.open(QIODevice::WriteOnly));
+        QVERIFY(skill.write("---\nname: compact-test-skill\ndescription: Composer fixture\n---\nfixture-selected-skill\n") > 0);
+        skill.close();
+        prefs.useCustomSkillDirectory = true;
+        prefs.skillDirectory = skillRoot;
         saveAiAssistantPreferences(workspace, prefs);
 
         auto metadata = std::make_shared<MetadataSnapshot>();
@@ -1012,16 +1449,31 @@ printf '%s\n' '{"type":"item.completed","item":{"type":"agent_message","text":"C
         QCOMPARE(question->toPlainText(), QString("查看@public.customers "));
         QVERIFY(assistant->findChild<QCheckBox *>("aiIncludeSchema")->isChecked());
 
-        auto *attachment = assistant->findChild<QPushButton *>("aiAttach");
-        auto *menu = assistant->findChild<QMenu *>("aiContextMenu");
+        auto *templatePicker = assistant->findChild<QPushButton *>("aiTemplatePicker");
+        auto *skillPicker = assistant->findChild<QPushButton *>("aiSkillPicker");
         auto *templates = assistant->findChild<QMenu *>("aiUsePromptTemplates");
-        QVERIFY(attachment && menu && templates);
-        attachment->click();
+        QVERIFY(templatePicker && skillPicker && templates);
+        templatePicker->click();
+        QVERIFY(templates->isVisible());
         QVERIFY(!templates->actions().isEmpty());
         templates->actions().front()->trigger();
-        menu->hide();
+        templates->hide();
+        QVERIFY(templatePicker->property("active").toBool());
+        QTimer::singleShot(0, assistant, [assistant] {
+            auto *dialog = assistant->findChild<QDialog *>("aiSkillDialog");
+            QVERIFY(dialog);
+            const auto reject = qScopeGuard([dialog] { if (dialog->isVisible()) dialog->reject(); });
+            auto *choices = dialog->findChild<QComboBox *>();
+            const auto index = choices->findText("compact-test-skill", Qt::MatchStartsWith);
+            QVERIFY(index >= 0);
+            choices->setCurrentIndex(index);
+            dialog->findChild<QDialogButtonBox *>()->button(QDialogButtonBox::Save)->click();
+        });
+        skillPicker->click();
+        QVERIFY(skillPicker->property("active").toBool());
         assistant->findChild<QPushButton *>("aiSend")->click();
         QTRY_VERIFY(received.contains("fixture-template-instructions"));
+        QVERIFY(received.contains("fixture-selected-skill"));
         QVERIFY(received.contains("fixture-global-instructions"));
         QVERIFY(received.contains("fixture-temporary-model"));
         QVERIFY(received.contains("fixture-preview"));
@@ -1031,14 +1483,121 @@ printf '%s\n' '{"type":"item.completed","item":{"type":"agent_message","text":"C
         assistant->findChild<QPushButton *>("aiStop")->click();
     }
 
+    void aiComposerDiscoversAndSwitchesProviderModels() {
+        using namespace quesail;
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        QTcpServer server;
+        QVERIFY(server.listen(QHostAddress::LocalHost));
+        QList<QByteArray> requests;
+        connect(&server, &QTcpServer::newConnection, &server, [&] {
+            auto *socket = server.nextPendingConnection();
+            connect(socket, &QTcpSocket::readyRead, socket, [&, socket, request = QByteArray{}]() mutable {
+                request += socket->readAll();
+                if (!request.contains("\r\n\r\n")) return;
+                requests.append(request);
+                const QByteArray body = R"({"data":[{"id":"fixture-flash"},{"id":"fixture-pro"}]})";
+                socket->write("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: " +
+                    QByteArray::number(body.size()) + "\r\nConnection: close\r\n\r\n" + body);
+                socket->disconnectFromHost();
+            });
+        });
+        AiProfile apiProfile;
+        apiProfile.id = "loopback-models";
+        apiProfile.name = "Example API";
+        apiProfile.endpoint = QString("http://127.0.0.1:%1/v1/chat/completions").arg(server.serverPort());
+        apiProfile.model = "fixture-configured";
+        apiProfile.sendApiKey = false;
+        AiProfile cliProfile;
+        cliProfile.id = "local-cli";
+        cliProfile.name = "Local CLI";
+        cliProfile.provider = AiProviderKind::Codex;
+        const auto workspace = localStorePath(directory.path());
+        saveAiProfiles(workspace, {{apiProfile, cliProfile}, apiProfile.id});
+
+        QHash<QString, AiProfileSecrets> sessionSecrets;
+        QMainWindow host;
+        host.resize(540, 640);
+        auto *assistant = new AiAssistant(directory.path(), [](bool) { return AiQueryContext{}; },
+            [] { return QVector<ConnectionProfile>{}; }, [](const auto &, const auto &, auto) { return false; },
+            [](const auto &) { return false; }, [](const auto &) { return std::optional<ConnectionProfile>{}; },
+            sessionSecrets, [] {}, [] {}, &host);
+        host.setCentralWidget(assistant);
+        host.show();
+
+        auto *picker = static_cast<quesail::ui::ContextSelect *>(assistant->findChild<QComboBox *>("aiActiveModel"));
+        QVERIFY(picker);
+        const auto *mode = assistant->findChild<QComboBox *>("aiMode");
+        QVERIFY(mode);
+        QVERIFY(mode->fontMetrics().height() <= assistant->fontMetrics().height());
+        QVERIFY(picker->fontMetrics().height() <= assistant->fontMetrics().height());
+        QCOMPARE(picker->currentText(), apiProfile.model);
+        QVERIFY(requests.isEmpty());
+
+        picker->showPopup();
+        auto *popup = picker->findChild<QFrame *>("contextPickerPopup");
+        QVERIFY(popup && popup->isVisible());
+        auto *search = popup->findChild<QLineEdit *>("contextPickerSearch");
+        auto *tree = popup->findChild<QTreeView *>("contextPickerTree");
+        QVERIFY(search && tree);
+        search->setText("fixture-pro");
+        QTRY_VERIFY(picker->findText("fixture-pro") >= 0);
+        QCOMPARE(tree->currentIndex().data().toString(), QString("fixture-pro"));
+        QCOMPARE(requests.size(), 1);
+        QVERIFY(requests.front().startsWith("GET /v1/models "));
+        QCOMPARE(picker->currentText(), apiProfile.model);
+        picker->hidePopup();
+        picker->showPopup();
+        QCOMPARE(tree->model()->rowCount(), 2);
+        QCOMPARE(tree->model()->rowCount(tree->model()->index(0, 0)), 4);
+        QCOMPARE(tree->model()->rowCount(tree->model()->index(1, 0)), 2);
+        const auto *manage = popup->findChild<QPushButton *>("aiManageModels");
+        QVERIFY(manage && manage->isVisible());
+        if (const auto path = qEnvironmentVariable("QUESAIL_MODEL_PICKER_CAPTURE"); !path.isEmpty()) {
+            QVERIFY(popup->grab().save(QDir(path).filePath("ai-model-picker.png")));
+            QVERIFY(assistant->grab().save(QDir(path).filePath("ai-composer.png")));
+        }
+
+        search->setText("Example API");
+        QCOMPARE(tree->model()->rowCount(), 1);
+        QCOMPARE(tree->model()->rowCount(tree->model()->index(0, 0)), 4);
+        search->setText("fixture-pro");
+        QCOMPARE(tree->model()->rowCount(), 1);
+        QCOMPARE(tree->model()->rowCount(tree->model()->index(0, 0)), 1);
+        QTest::keyClick(search, Qt::Key_Return);
+        QCOMPARE(picker->currentText(), QString("fixture-pro"));
+        QCOMPARE(picker->currentData().toString(), apiProfile.id);
+        QCOMPARE(loadAiProfiles(workspace).entries.front().model, apiProfile.model);
+
+        picker->showPopup();
+        QVERIFY(popup->isVisible());
+        QTest::qWait(50);
+        QCOMPARE(requests.size(), 1);
+        picker->hidePopup();
+    }
+
     void aiModelsLiveInApplicationPreferences() {
         QTemporaryDir directory;
         QVERIFY(directory.isValid());
         const auto workspace = quesail::localStorePath(directory.path());
+        QTcpServer discovery;
+        QVERIFY(discovery.listen(QHostAddress::LocalHost));
+        QByteArray discoveryRequest;
+        connect(&discovery, &QTcpServer::newConnection, this, [&] {
+            auto *socket = discovery.nextPendingConnection();
+            connect(socket, &QTcpSocket::readyRead, socket, [&, socket] {
+                discoveryRequest += socket->readAll();
+                if (!discoveryRequest.contains("\r\n\r\n")) return;
+                const QByteArray body = R"({"data":[{"id":"updated"}]})";
+                socket->write("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: " +
+                    QByteArray::number(body.size()) + "\r\nConnection: close\r\n\r\n" + body);
+                socket->disconnectFromHost();
+            });
+        });
         quesail::AiProfile original;
         original.id = "preferences-fixture";
         original.name = "本机模型服务";
-        original.endpoint = "http://127.0.0.1:2222/v1/chat/completions";
+        original.endpoint = QString("http://127.0.0.1:%1/v1/chat/completions").arg(discovery.serverPort());
         original.model = "before";
         auto second = original;
         second.id = "second-fixture";
@@ -1055,7 +1614,7 @@ printf '%s\n' '{"type":"item.completed","item":{"type":"agent_message","text":"C
         auto *assistant = window.findChild<AiAssistant *>("aiAssistant");
         QVERIFY(assistant && !assistant->findChild<QPushButton *>("aiModelSettings"));
         const auto edit = [&](bool commit) {
-            QTimer::singleShot(0, &window, [&window, &directory, commit] {
+            QTimer::singleShot(0, &window, [&window, &directory, &workspace, commit] {
                 auto *dialog = window.findChild<QDialog *>("applicationSettings");
                 QVERIFY(dialog);
                 const auto reject = qScopeGuard([&] { if (dialog->isVisible()) dialog->reject(); });
@@ -1065,6 +1624,13 @@ printf '%s\n' '{"type":"item.completed","item":{"type":"agent_message","text":"C
                 categories->setCurrentItem(categories->findItems("AI", Qt::MatchExactly).first());
                 auto *page = dialog->findChild<QWidget *>("aiModelPreferences");
                 QVERIFY(page && page->isVisible());
+                auto *statementLimit = page->findChild<QSpinBox *>("aiSqlStatementLimit");
+                auto *byteLimit = page->findChild<QSpinBox *>("aiSqlByteLimit");
+                QVERIFY(statementLimit && byteLimit);
+                QCOMPARE(statementLimit->value(), 12);
+                QCOMPARE(byteLimit->value(), 12000);
+                statementLimit->setValue(20);
+                byteLimit->setValue(24000);
                 auto *list = page->findChild<QTreeWidget *>("aiProfileList");
                 QVERIFY(list && list->isVisible());
                 QCOMPARE(list->topLevelItemCount(), 3);
@@ -1074,19 +1640,39 @@ printf '%s\n' '{"type":"item.completed","item":{"type":"agent_message","text":"C
                     QVERIFY(dialog->grab().save(QDir(path).filePath("ai-profiles.png")));
                 }
                 page->findChild<QPushButton *>("aiEditProfile")->click();
+                auto *remember = page->findChild<QCheckBox *>("aiRememberCredentials");
+                QVERIFY(remember && remember->isChecked());
+                page->findChild<QLineEdit *>("aiApiKey")->setText("fixture-persisted-api-key");
                 page->findChild<QComboBox *>("aiModel")->setEditText("updated");
                 page->findChild<QComboBox *>("aiReasoningLevel")->setEditText("extra-high");
                 page->findChild<QSpinBox *>("aiMaxRetries")->setValue(3);
-                page->findChild<QSpinBox *>("aiContextTokens")->setValue(8192);
-                page->findChild<QSpinBox *>("aiOutputTokens")->setValue(256);
-                page->findChild<QPushButton *>("aiFinishProfile")->click();
+                page->findChild<QComboBox *>("aiContextTokens")->setEditText("8192");
+                page->findChild<QComboBox *>("aiOutputTokens")->setEditText("256");
+                auto *modelEditor = page->findChild<QDialog *>("aiProfileEditor");
+                QVERIFY(modelEditor && modelEditor->isVisible() && modelEditor->isModal());
+                QTest::keyClick(modelEditor, Qt::Key_Escape);
+                QVERIFY(modelEditor->isVisible());
+                QVERIFY(!modelEditor->close());
+                QVERIFY(modelEditor->isVisible());
+                page->findChild<QPushButton *>(commit ? "aiFinishProfile" : "aiBackToProfiles")->click();
+                QVERIFY(!modelEditor->isVisible());
+                if (commit) {
+                    QCOMPARE(quesail::loadAiProfiles(workspace).entries.front().model, QString("updated"));
+                }
                 list->setCurrentItem(list->topLevelItem(1));
                 page->findChild<QPushButton *>("aiMakeCurrentProfile")->click();
                 page->findChild<QPushButton *>("aiEditProfile")->click();
                 page->findChild<QComboBox *>("aiModel")->setEditText("second-updated");
-                page->findChild<QPushButton *>("aiFinishProfile")->click();
+                page->findChild<QLineEdit *>("aiApiKey")->setText("fixture-session-api-key");
+                remember->setChecked(false);
+                page->findChild<QPushButton *>(commit ? "aiFinishProfile" : "aiBackToProfiles")->click();
                 auto *fontSize = page->findChild<QComboBox *>("aiChatFontSize");
                 fontSize->setCurrentIndex(fontSize->findData(16));
+                auto *density = page->findChild<QComboBox *>("aiChatDensity");
+                QVERIFY(density);
+                QCOMPARE(density->count(), 4);
+                QCOMPARE(density->currentText(), QString("紧凑"));
+                density->setCurrentIndex(density->findData(int(quesail::AiChatDensity::Relaxed)));
                 page->findChild<QComboBox *>("aiDefaultMode")->setCurrentIndex(1);
                 page->findChild<QCheckBox *>("aiSendResultPreview")->setChecked(true);
                 page->findChild<QComboBox *>("aiDraftTarget")->setCurrentIndex(1);
@@ -1124,13 +1710,17 @@ printf '%s\n' '{"type":"item.completed","item":{"type":"agent_message","text":"C
         };
         edit(false);
         QCOMPARE(quesail::loadAiProfiles(workspace).entries.front().model, QString("before"));
+        QVERIFY(quesail::loadAiProfileSecrets(workspace, original).key.isEmpty());
         QVERIFY(!quesail::loadAiAssistantPreferences(workspace).sendResultPreview);
         edit(true);
         const auto preferences = quesail::loadAiAssistantPreferences(workspace);
         QVERIFY(preferences.sendResultPreview && preferences.autoSkills && preferences.useCustomSkillDirectory);
         QCOMPARE(preferences.draftTarget, quesail::AiDraftTarget::MatchingEditor);
+        QCOMPARE(preferences.density, quesail::AiChatDensity::Relaxed);
         QCOMPARE(preferences.skillDirectory, directory.path());
         QCOMPARE(preferences.maxRetries.value_or(-1), 5);
+        QCOMPARE(preferences.sqlStatementLimit, 20);
+        QCOMPARE(preferences.sqlByteLimit, 24000);
         QCOMPARE(preferences.globalPrompt, QString("请使用明确的表别名。"));
         QCOMPARE(preferences.templates.value("审阅查询").toString(), QString("检查索引的使用情况。"));
         const auto saved = quesail::loadAiProfiles(workspace).entries.front();
@@ -1139,12 +1729,101 @@ printf '%s\n' '{"type":"item.completed","item":{"type":"agent_message","text":"C
         QCOMPARE(saved.reasoning, QString("extra-high"));
         QCOMPARE(saved.contextTokens, 8192);
         QCOMPARE(saved.outputTokens, 256);
+        QCOMPARE(quesail::loadAiProfileSecrets(workspace, saved).key, QByteArray("fixture-persisted-api-key"));
+        QVERIFY(quesail::loadAiProfileSecrets(workspace, second).key.isEmpty());
         QCOMPARE(quesail::loadAiProfiles(workspace).entries.at(1).model, QString("second-updated"));
         QCOMPARE(quesail::loadAiProfiles(workspace).entries.at(2).executable, offline.executable);
         QCOMPARE(assistant->findChild<QComboBox *>("aiActiveModel")->currentData().toString(), second.id);
         QCOMPARE(assistant->findChild<QPlainTextEdit *>("aiQuestion")->font().pointSize(), 16);
         assistant->findChild<QPushButton *>("aiNewChat")->click();
         QCOMPARE(assistant->findChild<QComboBox *>("aiMode")->currentData().toString(), QString("agent"));
+
+        window.hide();
+        MainWindow reopened(directory.path(), nullptr, nullptr, false);
+        reopened.show();
+        discoveryRequest.clear();
+        QTimer::singleShot(0, &reopened, [&] {
+            auto *dialog = reopened.findChild<QDialog *>("applicationSettings");
+            QVERIFY(dialog);
+            const auto closeSettings = qScopeGuard([dialog] { dialog->reject(); });
+            dialog->findChild<QListWidget *>("settingsCategories")->setCurrentRow(aiSettingsCategory);
+            auto *list = dialog->findChild<QTreeWidget *>("aiProfileList");
+            list->setCurrentItem(list->topLevelItem(0));
+            dialog->findChild<QPushButton *>("aiEditProfile")->click();
+            const auto cancel = qScopeGuard([dialog] { dialog->findChild<QPushButton *>("aiBackToProfiles")->click(); });
+            auto *key = dialog->findChild<QLineEdit *>("aiApiKey");
+            QVERIFY(key->text().isEmpty());
+            QVERIFY(key->placeholderText().contains("已加密保存"));
+            dialog->findChild<QPushButton *>("aiDiscoverModels")->click();
+            QTRY_VERIFY(discoveryRequest.contains("fixture-persisted-api-key"));
+        });
+        reopened.findChild<QAction *>("applicationSettingsAction")->trigger();
+    }
+
+    void mcpConnectionManagementUsesGlobalPermission() {
+        using namespace quesail;
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        const auto store = localStorePath(directory.path());
+        const auto file = ensureDemoDatabase(directory.path());
+        ConnectionProfile original;
+        original.id = "private-source";
+        original.name = "Private source";
+        original.driver = DatabaseKind::SQLite;
+        original.database = file;
+        original.advanced.initialSql = "SELECT 99";
+        ProfileStore(store).save({original});
+        AgentPreferences prefs;
+        prefs.desktopControls = true;
+        saveAgentPreferences(store, prefs);
+        QJsonObject policy;
+        setAgentPermission(policy, original, AgentPermission::FullAccess);
+        const auto grant = [&](AgentPermission permission) {
+            setAgentDefaultPermission(policy, permission);
+            saveAgentPolicy(store, policy);
+        };
+        MainWindow window(directory.path(), nullptr, nullptr, false);
+        const auto add = [&] {
+            return window.runAgentConnectionAction("quesail_add_connection",
+                {{"name", "Added fixture"}, {"driver", "sqlite"}, {"database", file}});
+        };
+        const auto erase = [&](const QString &id) {
+            return window.runAgentConnectionAction("quesail_delete_connection", {{"connection", id}});
+        };
+        const auto error = [](const QJsonObject &reply) { return reply.value("error").toObject().value("code").toString(); };
+        grant(AgentPermission::ReadOnly);
+        QCOMPARE(error(add()), QString("ACCESS_DENIED"));
+        QCOMPARE(error(erase(original.id)), QString("ACCESS_DENIED"));
+        grant(AgentPermission::DataWrite);
+        const auto added = add();
+        QCOMPARE(added.value("state").toString(), QString("created"));
+        const auto id = added.value("connection").toString();
+        QVERIFY(!id.isEmpty());
+        const auto copied = window.runAgentConnectionAction("quesail_duplicate_connection", {{"connection", original.id}});
+        QCOMPARE(copied.value("state").toString(), QString("duplicated"));
+        const auto profiles = ProfileStore(store).load();
+        const auto copyId = copied.value("connection").toString();
+        const auto copy = std::find_if(profiles.cbegin(), profiles.cend(), [&](const auto &p) { return p.id == copyId; });
+        QVERIFY(copy != profiles.cend());
+        QVERIFY(copy->advanced.initialSql.isEmpty());
+        QVERIFY(!copy->savePassword);
+        QCOMPARE(copy->credentialSource, CredentialSource::Prompt);
+        QCOMPARE(error(erase(id)), QString("ACCESS_DENIED"));
+        grant(AgentPermission::FullAccess);
+        auto *tabs = window.findChild<QTabWidget *>("queryTabs");
+        auto *query = qobject_cast<QueryPane *>(tabs->currentWidget());
+        QVERIFY(query);
+        const auto previous = query->profileId;
+        query->profileId = id;
+        query->editor->setPlainText("SELECT 1");
+        query->editor->document()->setModified(true);
+        QCOMPARE(error(erase(id)), QString("CONNECTION_BUSY"));
+        query->profileId = previous;
+        QCOMPARE(erase(id).value("state").toString(), QString("deleted"));
+        QCOMPARE(error(erase(id)), QString("CONNECTION_NOT_FOUND"));
+        QVERIFY(QFileInfo::exists(file));
+        const auto remaining = ProfileStore(store).load();
+        QVERIFY(std::none_of(remaining.cbegin(), remaining.cend(), [&](const auto &entry) { return entry.id == id; }));
     }
 
     void mcpPreferencesShowAndSaveCapabilities() {
@@ -1157,7 +1836,23 @@ printf '%s\n' '{"type":"item.completed","item":{"type":"agent_message","text":"C
         connection.name = "本地示例";
         connection.driver = DatabaseKind::SQLite;
         connection.database = ensureDemoDatabase(dir.path());
-        ProfileStore(workspace).save({connection});
+        auto ocean = connection;
+        ocean.id = "oceanbase-fixture";
+        ocean.name = "OceanBase fixture";
+        ocean.driver = DatabaseKind::OceanBase;
+        ocean.database = "test";
+        auto oracle = ocean;
+        oracle.id = "oceanbase-oracle-fixture";
+        oracle.name = "OceanBase Oracle fixture";
+        oracle.driver = DatabaseKind::OceanBaseOracle;
+        QVector<ConnectionProfile> profiles{connection, ocean, oracle};
+        for (int index = 0; index < 12; ++index) {
+            auto extra = ocean;
+            extra.id = QString("scroll-fixture-%1").arg(index);
+            extra.name = QString("滚动测试 %1").arg(index);
+            profiles.append(extra);
+        }
+        ProfileStore(workspace).save(profiles);
         MainWindow window(dir.path(), nullptr, nullptr, false);
         window.show();
         QTimer::singleShot(0, &window, [&] {
@@ -1177,23 +1872,214 @@ printf '%s\n' '{"type":"item.completed","item":{"type":"agent_message","text":"C
             const auto codex = tabs->findChild<QPlainTextEdit *>("mcpConfigPreview")->toPlainText();
             QVERIFY(codex.contains("[mcp_servers.quesail]") && codex.contains("quesail-cli"));
             tabs->findChild<QSpinBox *>("mcpQueryTimeout")->setValue(25);
+            auto *statementLimit = tabs->findChild<QSpinBox *>("mcpQueryStatementLimit");
+            QVERIFY(statementLimit);
+            QCOMPARE(statementLimit->value(), 1);
+            statementLimit->setValue(4);
             if (const auto path = qEnvironmentVariable("QUESAIL_AI_PREFERENCES_CAPTURE"); !path.isEmpty()) {
                 QCoreApplication::processEvents();
                 QVERIFY(dialog->grab().save(QDir(path).filePath("mcp-preferences.png")));
             }
             tabs->setCurrentIndex(1);
-            auto *tree = tabs->findChild<QTreeWidget *>("mcpToolList");
-            const auto matches = tree->findItems("quesail_query", Qt::MatchExactly | Qt::MatchRecursive);
-            QCOMPARE(matches.size(), 1);
-            matches.front()->setCheckState(0, Qt::Unchecked);
+            auto *searchTools = tabs->findChild<QLineEdit *>("mcpCapabilitySearch");
+            auto *toolCategories = tabs->findChild<QListWidget *>("mcpCapabilityCategories");
+            QVERIFY(searchTools && toolCategories);
+            auto *limits = tabs->findChild<QLabel *>("mcpSqlLimits");
+            QVERIFY(limits && limits->text().contains("200 条") && limits->text().contains("12 条"));
+            toolCategories->setCurrentRow(1);
+            auto *disableCategory = tabs->findChild<QPushButton *>("mcpDisableCategory");
+            auto *enableCategory = tabs->findChild<QPushButton *>("mcpEnableCategory");
+            QVERIFY(disableCategory && enableCategory && disableCategory->isVisible());
+            disableCategory->click();
+            QVERIFY(enableCategory->isEnabled() && !disableCategory->isEnabled());
+            enableCategory->click();
+            QVERIFY(!enableCategory->isEnabled());
+            toolCategories->setCurrentRow(0);
+            if (const auto path = qEnvironmentVariable("QUESAIL_AI_PREFERENCES_CAPTURE"); !path.isEmpty()) {
+                QCoreApplication::processEvents();
+                QVERIFY(dialog->grab().save(QDir(path).filePath("mcp-capabilities.png")));
+            }
+            searchTools->setText("quesail_query");
+            QFrame *sqlCard = nullptr;
+            for (auto *card : tabs->currentWidget()->findChildren<QFrame *>()) {
+                if (card->property("toolSet").toString() == "SQL 查询") sqlCard = card;
+                else if (card->property("toolSet").isValid()) QVERIFY(card->isHidden());
+            }
+            QVERIFY(sqlCard && sqlCard->isVisible());
+            auto *groupToggle = sqlCard->findChild<QCheckBox *>("mcpToolSetToggle");
+            QVERIFY(groupToggle && groupToggle->isChecked());
+            groupToggle->click();
+            auto *enabledOnly = tabs->findChild<QCheckBox *>("mcpEnabledOnly");
+            enabledOnly->setChecked(true);
+            QVERIFY(sqlCard->isHidden());
+            enabledOnly->setChecked(false);
+            QVERIFY(sqlCard->isVisible());
+            groupToggle->click();
+            QTimer::singleShot(0, dialog, [&] {
+                auto *detail = dialog->findChild<QDialog *>("mcpToolSetDetails");
+                QVERIFY(detail && detail->isVisible());
+                const auto closeDetail = qScopeGuard([&] { detail->accept(); });
+                const auto switches = detail->findChildren<QCheckBox *>("mcpIndividualTool");
+                QCOMPARE(switches.size(), 3);
+                for (auto *tool : switches) {
+                    QVERIFY(tool->isChecked());
+                    if (tool->property("toolId").toString() == "quesail_query") tool->click();
+                }
+                auto *apply = detail->findChild<QPushButton *>("mcpApplyToolSet");
+                QVERIFY(apply && apply->isEnabled());
+                for (auto *disclosure : detail->findChildren<QToolButton *>("mcpToolDisclosure")) {
+                    QCOMPARE(disclosure->iconSize(), QSize(13, 13));
+                    QCOMPARE(disclosure->arrowType(), Qt::NoArrow);
+                    if (disclosure->property("toolId").toString() == "quesail_query") {
+                        const auto collapsed = disclosure->icon().cacheKey();
+                        disclosure->click();
+                        QVERIFY(disclosure->icon().cacheKey() != collapsed);
+                        QCOMPARE(disclosure->iconSize(), QSize(13, 13));
+                    }
+                }
+                bool showsLimit = false, showsSession = false;
+                for (const auto *text : detail->findChildren<QLabel *>()) {
+                    showsLimit |= text->isVisible() && text->text().contains("最多 1 条只读 SQL");
+                    showsSession |= text->isVisible() && text->text() == "session";
+                }
+                QVERIFY(showsLimit && showsSession);
+                if (const auto path = qEnvironmentVariable("QUESAIL_AI_PREFERENCES_CAPTURE"); !path.isEmpty()) {
+                    QCoreApplication::processEvents();
+                    QVERIFY(detail->grab().save(QDir(path).filePath("mcp-tool-details.png")));
+                }
+                detail->findChild<QTabWidget *>()->setCurrentIndex(1);
+                auto *coverage = detail->findChild<QTreeWidget *>("mcpCoverageList");
+                auto *filter = detail->findChild<QLineEdit *>("mcpCoverageSearch");
+                auto *toolFilter = detail->findChild<QComboBox *>("mcpCoverageTool");
+                auto *savedOnly = detail->findChild<QCheckBox *>("mcpCoverageSavedOnly");
+                QVERIFY(coverage && filter && toolFilter && savedOnly);
+                const auto driverKeys = [&] {
+                    QStringList keys;
+                    for (QTreeWidgetItemIterator item(coverage); *item; ++item) {
+                        const auto key = (*item)->data(0, Qt::UserRole).toString();
+                        if (!key.isEmpty()) keys.append(key);
+                    }
+                    return keys;
+                };
+                for (const auto &driver : {QString("sqlite"), QString("oceanbase")}) {
+                    filter->setText(driver);
+                    QCOMPARE(driverKeys(), QStringList{driver});
+                }
+                filter->clear();
+                toolFilter->setCurrentIndex(toolFilter->findData("quesail_query"));
+                QVERIFY(driverKeys().contains("sqlite") && driverKeys().contains("highgo"));
+                savedOnly->setChecked(true);
+                const auto savedKeys = driverKeys();
+                QVERIFY(savedKeys.contains("sqlite") && savedKeys.contains("oceanbase"));
+                QVERIFY(!savedKeys.contains("highgo") && !savedKeys.contains("oceanbase-oracle"));
+                savedOnly->setChecked(false);
+                toolFilter->setCurrentIndex(0);
+                if (const auto path = qEnvironmentVariable("QUESAIL_AI_PREFERENCES_CAPTURE"); !path.isEmpty()) {
+                    QCoreApplication::processEvents();
+                    QVERIFY(detail->grab().save(QDir(path).filePath("mcp-coverage.png")));
+                }
+            });
+            sqlCard->findChild<QPushButton *>("mcpCapabilityDetails")->click();
+            QVERIFY(sqlCard->findChild<QLabel *>("mcpCapabilityCount")->text().contains("2 / 3"));
+            QVERIFY(!loadAgentPreferences(workspace).disabledTools.contains("quesail_query"));
+            QTimer::singleShot(0, dialog, [&] {
+                auto *detail = dialog->findChild<QDialog *>("mcpToolSetDetails");
+                QVERIFY(detail && detail->isVisible());
+                const auto closeDetail = qScopeGuard([&] { detail->accept(); });
+                auto *apply = detail->findChild<QPushButton *>("mcpApplyToolSet");
+                QVERIFY(apply && apply->isEnabled());
+                apply->click();
+                QVERIFY(!apply->isEnabled());
+                const auto stored = loadAgentPreferences(workspace);
+                QVERIFY(stored.disabledTools.contains("quesail_query"));
+                QCOMPARE(stored.queryTimeoutSeconds, 10);
+                QCOMPARE(stored.queryStatementLimit, 1);
+            });
+            sqlCard->findChild<QPushButton *>("mcpCapabilityDetails")->click();
+            searchTools->setText("COMMENT ON");
+            QFrame *reviewCard = nullptr;
+            for (auto *card : tabs->currentWidget()->findChildren<QFrame *>())
+                if (card->property("toolSet").toString() == "SQL 审核") reviewCard = card;
+            QVERIFY(reviewCard && reviewCard->isVisible() && sqlCard->isHidden());
+            QTimer::singleShot(0, dialog, [&] {
+                auto *detail = dialog->findChild<QDialog *>("mcpToolSetDetails");
+                QVERIFY(detail && detail->isVisible());
+                const auto closeDetail = qScopeGuard([&] { detail->accept(); });
+                for (auto *disclosure : detail->findChildren<QToolButton *>("mcpToolDisclosure"))
+                    if (disclosure->property("toolId").toString() == "quesail_propose_sql") disclosure->click();
+                const auto labels = detail->findChildren<QLabel *>();
+                QVERIFY(std::any_of(labels.cbegin(), labels.cend(), [](const QLabel *text) {
+                    return text->isVisible() && text->text().contains("瀚高 HighGo 的「完全访问」") &&
+                           text->text().contains("COMMENT ON") && text->text().contains("ALTER SEQUENCE");
+                }));
+            });
+            reviewCard->findChild<QPushButton *>("mcpCapabilityDetails")->click();
             tabs->setCurrentIndex(2);
-            auto *defaultPermission = tabs->currentWidget()->findChild<QComboBox *>("mcpDefaultPermission");
+            auto *defaultPermission = tabs->currentWidget()->findChild<QButtonGroup *>("mcpDefaultPermission");
+            auto *defaultScope = tabs->currentWidget()->findChild<QComboBox *>("mcpDefaultDatabaseScope");
             auto *overridePermission = tabs->currentWidget()->findChild<QComboBox *>("mcpConnectionPermission");
             auto *driverIcon = tabs->currentWidget()->findChild<QLabel *>("mcpConnectionDriverIcon");
-            QVERIFY(defaultPermission && overridePermission && driverIcon);
+            QVERIFY(defaultPermission && defaultScope && overridePermission && driverIcon);
+            QCOMPARE(defaultScope->currentText(), QString("所有数据库"));
             QCOMPARE(overridePermission->currentData().toInt(), int(AgentPermission::Inherit));
             QCOMPARE(driverIcon->pixmap().toImage(), quesail::ui::databaseIcon(connection.driver).pixmap(22, 22).toImage());
-            defaultPermission->setCurrentIndex(defaultPermission->findData(int(AgentPermission::DataWrite)));
+            defaultPermission->button(int(AgentPermission::DataWrite))->click();
+            auto *guide = tabs->currentWidget()->findChild<QToolButton *>("mcpPermissionGuide");
+            QVERIFY(guide && !guide->isChecked());
+            QCOMPARE(guide->iconSize(), QSize(13, 13));
+            const auto collapsedIcon = guide->icon().cacheKey();
+            guide->click();
+            QVERIFY(guide->isChecked());
+            QVERIFY(guide->icon().cacheKey() != collapsedIcon);
+            QVERIFY(tabs->currentWidget()->findChild<QWidget *>("mcpPermissionMatrix")->isVisible());
+            for (auto *select : tabs->currentWidget()->findChildren<QComboBox *>("mcpConnectionPermission")) {
+                const auto *effective = select->parentWidget()->findChild<QLabel *>("mcpEffectivePermission");
+                QVERIFY(effective);
+                if (select->accessibleName().startsWith(ocean.name)) {
+                    auto *scope = select->parentWidget()->findChild<QPushButton *>("mcpConnectionDatabaseScope");
+                    QVERIFY(scope && scope->isVisible());
+                    QVERIFY(scope->height() >= 28);
+                    QVERIFY(scope->geometry().right() < select->geometry().left());
+                    QVERIFY(select->findData(int(AgentPermission::FullAccess)) >= 0);
+                    QVERIFY(effective->text().contains("全局继承「数据读写」 · 生效「数据读写」"));
+                    QVERIFY(effective->text().endsWith("所有数据库"));
+                    defaultScope->setCurrentIndex(defaultScope->findData(false));
+                    QVERIFY(effective->text().endsWith("连接默认数据库"));
+                    defaultScope->setCurrentIndex(defaultScope->findData(true));
+                }
+                if (select->accessibleName().startsWith(oracle.name)) {
+                    QCOMPARE(select->findData(int(AgentPermission::FullAccess)), -1);
+                    QVERIFY(effective->text().contains("全局继承「数据读写」 · 生效「仅结构」"));
+                    QVERIFY(effective->text().contains("当前驱动的 MCP 仅支持读取结构"));
+                }
+            }
+            auto *scroll = qobject_cast<QScrollArea *>(tabs->currentWidget());
+            QVERIFY(scroll);
+            auto *filters = scroll->findChild<QFrame *>("mcpPermissionFilters");
+            QVERIFY(filters);
+            auto *search = filters->findChild<QLineEdit *>("mcpConnectionAuthorizationSearch");
+            auto *onlyAllowed = filters->findChild<QCheckBox *>("mcpAuthorizedConnectionsOnly");
+            QVERIFY(search && onlyAllowed);
+            auto *scrollBar = scroll->verticalScrollBar();
+            QTRY_VERIFY(filters->y() > 0 && scrollBar->maximum() > filters->y() + 40);
+            const int filterOffset = filters->y();
+            scrollBar->setValue(filterOffset / 2);
+            QCOMPARE(filters->y(), filterOffset - scrollBar->value());
+            scrollBar->setValue(filterOffset + 20);
+            QCOMPARE(filters->y(), 0);
+            scrollBar->setValue(scrollBar->maximum());
+            QCOMPARE(filters->y(), 0);
+            QVERIFY(filters->rect().contains(onlyAllowed->geometry()));
+            if (const auto path = qEnvironmentVariable("QUESAIL_AI_PREFERENCES_CAPTURE"); !path.isEmpty()) {
+                QCoreApplication::processEvents();
+                QVERIFY(dialog->grab().save(QDir(path).filePath("mcp-permissions-sticky.png")));
+            }
+            search->setText(ocean.name);
+            for (auto *select : tabs->currentWidget()->findChildren<QComboBox *>("mcpConnectionPermission"))
+                QCOMPARE(!select->parentWidget()->isHidden(), select->accessibleName().startsWith(ocean.name));
+            search->clear();
+            scrollBar->setValue(0);
+            QTRY_VERIFY(filters->y() > 0);
             for (auto *select : tabs->currentWidget()->findChildren<QComboBox *>())
                 if (select->accessibleName().startsWith(connection.name)) select->setCurrentIndex(select->findData(int(AgentPermission::ReadOnly)));
             if (const auto path = qEnvironmentVariable("QUESAIL_AI_PREFERENCES_CAPTURE"); !path.isEmpty()) {
@@ -1204,9 +2090,214 @@ printf '%s\n' '{"type":"item.completed","item":{"type":"agent_message","text":"C
         });
         window.findChild<QAction *>("applicationSettingsAction")->trigger();
         QCOMPARE(loadAgentPreferences(workspace).queryTimeoutSeconds, 25);
+        QCOMPARE(loadAgentPreferences(workspace).queryStatementLimit, 4);
         QVERIFY(loadAgentPreferences(workspace).disabledTools.contains("quesail_query"));
         QCOMPARE(agentDefaultPermission(loadAgentPolicy(workspace)), AgentPermission::DataWrite);
+        QVERIFY(agentDefaultAllDatabases(loadAgentPolicy(workspace)));
         QCOMPARE(agentPermission(loadAgentPolicy(workspace), connection), AgentPermission::ReadOnly);
+    }
+
+    void aiAuthorizationShortcutOpensTheOriginalDatabasePermissions() {
+        using namespace quesail;
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        const auto workspace = localStorePath(directory.path());
+        ConnectionProfile first;
+        first.id = "authorization-original";
+        first.name = "原连接";
+        first.driver = DatabaseKind::PostgreSQL;
+        first.host = "127.0.0.1";
+        first.database = "postgres";
+        auto second = first;
+        second.id = "authorization-other";
+        second.name = "当前标签页连接";
+        second.database = "another_db";
+        ProfileStore(workspace).save({first, second});
+        QJsonObject policy;
+        setAgentPermission(policy, first, AgentPermission::ReadOnly);
+        setAgentPermission(policy, second, AgentPermission::ReadOnly);
+        saveAgentPolicy(workspace, policy);
+        AiProfile model;
+        model.id = "authorization-model";
+        model.name = "Authorization test";
+        model.model = "test";
+        model.endpoint = "http://127.0.0.1:1/v1";
+        saveAiProfiles(workspace, {{model}, model.id});
+
+        MainWindow window(directory.path(), nullptr, nullptr, false);
+        window.resize(1200, 800);
+        window.show();
+        auto *tabs = window.findChild<QTabWidget *>("queryTabs");
+        auto *pane = qobject_cast<QueryPane *>(tabs->currentWidget());
+        QVERIFY(pane);
+        const QString targetDatabase = "warehouse";
+        pane->profileId = first.id;
+        pane->database = targetDatabase;
+        window.findChild<QAction *>("menuAiAssistant")->trigger();
+        auto *assistant = window.findChild<AiAssistant *>("aiAssistant");
+        QVERIFY(assistant && assistant->isVisible());
+        assistant->findChild<QCheckBox *>("aiIncludeSchema")->setChecked(false);
+        auto *mode = assistant->findChild<QComboBox *>("aiMode");
+        auto *question = assistant->findChild<QPlainTextEdit *>("aiQuestion");
+        auto *send = assistant->findChild<QPushButton *>("aiSend");
+        auto *status = assistant->findChild<QLabel *>("aiStatus");
+        QVERIFY(status);
+        QVERIFY(!assistant->findChild<QPushButton *>("aiConfigureAuthorization"));
+        QVERIFY(mode->findData("agent/direct") >= 0);
+        mode->setCurrentIndex(mode->findData("agent/direct"));
+        question->setPlainText("生成表");
+        send->click();
+        QVERIFY(status->text().startsWith("直接执行需要"));
+        QCOMPARE(status->textFormat(), Qt::RichText);
+        QVERIFY(status->text().contains("<a href=\"data-write\">数据读写</a>"));
+        QVERIFY(status->text().contains("<a href=\"full-access\">完全访问</a>"));
+
+        pane->profileId = second.id;
+        pane->database = second.database;
+        assistant->refreshContext();
+        bool reachedConnection = false;
+        QTimer::singleShot(0, &window, [&] {
+            auto *dialog = window.findChild<QDialog *>("applicationSettings");
+            QVERIFY(dialog);
+            const auto reject = qScopeGuard([&] { if (dialog->isVisible()) dialog->reject(); });
+            QCOMPARE(dialog->findChild<QListWidget *>("settingsCategories")->currentRow(), mcpSettingsCategory);
+            auto *mcpTabs = dialog->findChild<QTabWidget *>("mcpSettingsTabs");
+            QCOMPARE(mcpTabs->tabText(mcpTabs->currentIndex()), QString("连接授权"));
+            const auto *defaultScope = mcpTabs->currentWidget()->findChild<QComboBox *>("mcpDefaultDatabaseScope");
+            QVERIFY(defaultScope);
+            QCOMPARE(defaultScope->currentText(), QString("仅连接默认数据库"));
+            const auto *target = mcpTabs->currentWidget()->findChild<QLabel *>("mcpAuthorizationTarget");
+            QVERIFY(target && target->text().endsWith(first.name + " / " + targetDatabase));
+            QTRY_VERIFY(dialog->focusWidget() && dialog->focusWidget()->objectName() == "mcpConnectionPermission");
+            auto *permission = qobject_cast<QComboBox *>(dialog->focusWidget());
+            QVERIFY(permission && permission->accessibleName().startsWith(first.name));
+            QVERIFY(permission->parentWidget()->property("authorizationTarget").toBool());
+            permission->setCurrentIndex(permission->findData(int(AgentPermission::DataWrite)));
+            reachedConnection = true;
+            dialog->findChild<QDialogButtonBox *>()->button(QDialogButtonBox::Save)->click();
+        });
+        status->linkActivated("data-write");
+        QVERIFY(reachedConnection);
+        QCOMPARE(agentPermission(loadAgentPolicy(workspace), first), AgentPermission::DataWrite);
+        QCOMPARE(agentPermission(loadAgentPolicy(workspace), second), AgentPermission::ReadOnly);
+
+        pane->profileId = first.id;
+        pane->database = targetDatabase;
+        send->click();
+        QCOMPARE(status->textFormat(), Qt::RichText);
+        bool reachedScope = false;
+        QTimer::singleShot(0, &window, [&] {
+            auto *dialog = window.findChild<QDialog *>("applicationSettings");
+            QVERIFY(dialog);
+            const auto reject = qScopeGuard([&] { dialog->reject(); });
+            const auto focusedScope = [dialog] {
+                auto *button = qobject_cast<QPushButton *>(dialog->focusWidget());
+                return button && button->text() == "数据库范围" ? button : nullptr;
+            };
+            QTRY_VERIFY(focusedScope());
+            QTimer::singleShot(0, &window, [&] {
+                auto *editor = dialog->findChild<QDialog *>("mcpDatabaseScopes");
+                QVERIFY(editor);
+                const auto closeEditor = qScopeGuard([&] { editor->reject(); });
+                QCOMPARE(editor->findChild<QLineEdit *>()->text(), targetDatabase);
+                reachedScope = true;
+            });
+            focusedScope()->click();
+        });
+        status->linkActivated("full-access");
+        QVERIFY(reachedScope);
+        QVERIFY(agentDatabaseScopes(loadAgentPolicy(workspace), first).isEmpty());
+
+        question->setPlainText(QString(10001, QLatin1Char('x')));
+        send->click();
+        QCOMPARE(status->textFormat(), Qt::PlainText);
+        QVERIFY(!status->text().contains("<a"));
+    }
+
+    void settingsReusePagesAndRefreshChangedAuthorization() {
+        using namespace quesail;
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        const auto workspace = localStorePath(directory.path());
+        QVector<ConnectionProfile> profiles;
+        for (int i = 0; i < 58; ++i) {
+            ConnectionProfile profile;
+            profile.id = QString::number(i);
+            profile.name = QString("测试连接 %1").arg(i);
+            profile.driver = DatabaseKind::PostgreSQL;
+            profile.host = "127.0.0.1";
+            profile.database = "postgres";
+            profiles.append(profile);
+        }
+        ProfileStore(workspace).save(profiles);
+        QJsonObject policy;
+        setAgentPermission(policy, profiles.back(), AgentPermission::ReadOnly);
+        saveAgentPolicy(workspace, policy);
+        QWidget parent;
+        ApplicationSettingsEditor editor(&parent, workspace, {});
+        QPointer<QDialog> window;
+        QPointer<QComboBox> lastPermission;
+        const auto open = [&](int category, const QString &connection, const QString &database,
+                              const std::function<void(QDialog *)> &check) {
+            QElapsedTimer elapsed;
+            QTimer::singleShot(0, &parent, [&] {
+                auto *dialog = parent.findChild<QDialog *>("applicationSettings");
+                QVERIFY(dialog && dialog->isVisible());
+                const auto reject = qScopeGuard([&] { dialog->reject(); });
+                if (window) QCOMPARE(dialog, window.data());
+                else window = dialog;
+                qInfo("Preferences page %d opened in %.2f ms", category, elapsed.nsecsElapsed() / 1000000.0);
+                check(dialog);
+            });
+            elapsed.start();
+            QVERIFY(!editor.open(sql::compiler::Dialect::PostgreSQL, {}, category, profiles, connection, database));
+            QVERIFY(window && window->isHidden());
+        };
+        const auto editorPage = [&](bool edited) {
+            open(1, {}, {}, [&](QDialog *dialog) {
+                QVERIFY(!dialog->findChild<QWidget *>("mcpPreferences"));
+                QVERIFY(!dialog->findChild<QWidget *>("aiModelPreferences"));
+                auto *font = dialog->findChild<QSpinBox *>("settingsEditorFontSize");
+                QVERIFY(font);
+                QCOMPARE(font->value(), ApplicationSettings{}.editorFontSize);
+                if (edited) font->setValue(18);
+            });
+        };
+        editorPage(true);
+        editorPage(false);
+
+        const auto capturePermission = [&](QDialog *dialog, const QString &name) -> QComboBox * {
+            for (auto *permission : dialog->findChildren<QComboBox *>("mcpConnectionPermission"))
+                if (permission->accessibleName() == name + " · MCP 权限")
+                    return permission;
+            return nullptr;
+        };
+        open(mcpSettingsCategory, profiles.back().id, "warehouse", [&](QDialog *dialog) {
+            lastPermission = capturePermission(dialog, profiles.back().name);
+            QVERIFY(lastPermission);
+            QCOMPARE(lastPermission->currentData().toInt(), int(AgentPermission::ReadOnly));
+        });
+        open(mcpSettingsCategory, profiles.front().id, "reporting", [&](QDialog *dialog) {
+            QCOMPARE(capturePermission(dialog, profiles.back().name), lastPermission.data());
+            auto *permission = capturePermission(dialog, profiles.front().name);
+            QVERIFY(permission && permission->parentWidget()->property("authorizationTarget").toBool());
+            QVERIFY(!lastPermission->parentWidget()->property("authorizationTarget").toBool());
+            QCOMPARE(dialog->findChild<QLabel *>("mcpAuthorizationTarget")->text(),
+                     QString("本次请求的目标：%1 / reporting").arg(profiles.front().name));
+            permission->setCurrentIndex(permission->findData(int(AgentPermission::FullAccess)));
+        });
+        open(mcpSettingsCategory, profiles.front().id, "reporting", [&](QDialog *dialog) {
+            auto *permission = capturePermission(dialog, profiles.front().name);
+            QVERIFY(permission);
+            QCOMPARE(permission->currentData().toInt(), int(AgentPermission::Inherit));
+        });
+        setAgentPermission(policy, profiles.front(), AgentPermission::DataWrite);
+        saveAgentPolicy(workspace, policy);
+        open(mcpSettingsCategory, profiles.front().id, "reporting", [&](QDialog *dialog) {
+            auto *permission = capturePermission(dialog, profiles.front().name);
+            QVERIFY(permission);
+            QCOMPARE(permission->currentData().toInt(), int(AgentPermission::DataWrite));
+        });
     }
 
     void aiProfileListCreatesAnOllamaPreset() {
@@ -1215,6 +2306,21 @@ printf '%s\n' '{"type":"item.completed","item":{"type":"agent_message","text":"C
         QVERIFY(dir.isValid());
         const auto workspace = localStorePath(dir.path());
         saveAiProfiles(workspace, {});
+        QTcpServer discovery;
+        QVERIFY(discovery.listen(QHostAddress::LocalHost));
+        QByteArray discoveryRequest;
+        connect(&discovery, &QTcpServer::newConnection, this, [&] {
+            auto *socket = discovery.nextPendingConnection();
+            connect(socket, &QTcpSocket::readyRead, socket, [&, socket] {
+                discoveryRequest += socket->readAll();
+                if (!discoveryRequest.contains("\r\n\r\n")) return;
+                const QByteArray body = R"({"data":[{"id":"fixture-local","context_window":65536}]})";
+                socket->write("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: " +
+                    QByteArray::number(body.size()) + "\r\nConnection: close\r\n\r\n" + body);
+                socket->disconnectFromHost();
+            });
+        });
+        const auto loopback = QString("http://127.0.0.1:%1/v1/chat/completions").arg(discovery.serverPort());
         MainWindow window(dir.path(), nullptr, nullptr, false);
         window.show();
         QTimer::singleShot(0, &window, [&] {
@@ -1245,24 +2351,116 @@ printf '%s\n' '{"type":"item.completed","item":{"type":"agent_message","text":"C
             QVERIFY(dialog->findChild<QComboBox *>("aiAuthentication")->currentData().toBool());
             QVERIFY(dialog->findChild<QLineEdit *>("aiApiKey")->text().isEmpty());
             QVERIFY(choose("Ollama（本机）"));
+            QVERIFY(!preset->itemIcon(preset->currentIndex()).isNull());
+            QCOMPARE(endpoint->text(), QString("http://127.0.0.1:11434/v1/chat/completions"));
+            endpoint->setText(loopback);
+            auto *editor = dialog->findChild<QDialog *>("aiProfileEditor");
+            auto *headers = editor->findChild<QPlainTextEdit *>();
+            QVERIFY(headers);
+            headers->setPlainText("X-Scope-Fixture: local-only");
+            auto *model = dialog->findChild<QComboBox *>("aiModel");
+            QTRY_COMPARE(model->currentText(), QString("fixture-local"));
+            QVERIFY(discoveryRequest.contains("GET /v1/models"));
+            QVERIFY(discoveryRequest.toLower().contains("x-scope-fixture: local-only"));
+            QVERIFY(!discoveryRequest.contains("fixture-secret"));
             dialog->findChild<QLineEdit *>("aiProfileName")->setText("本机 Ollama");
-            dialog->findChild<QComboBox *>("aiModel")->setEditText("fixture-local");
             if (const auto path = qEnvironmentVariable("QUESAIL_AI_PREFERENCES_CAPTURE"); !path.isEmpty()) {
                 QCoreApplication::processEvents();
-                QVERIFY(dialog->grab().save(QDir(path).filePath("ai-profile-editor.png")));
+                QVERIFY(editor->grab().save(QDir(path).filePath("ai-profile-editor.png")));
+                auto *editorTabs = editor->findChild<QTabWidget *>("aiModelEditorTabs");
+                editorTabs->setCurrentIndex(1);
+                QCoreApplication::processEvents();
+                QVERIFY(editor->grab().save(QDir(path).filePath("ai-request-settings.png")));
+                QVERIFY(headers->mapTo(editorTabs->currentWidget(), QPoint()).y() < 120);
+                editorTabs->setCurrentIndex(2);
+                QCoreApplication::processEvents();
+                QVERIFY(editor->grab().save(QDir(path).filePath("ai-token-budget.png")));
+                editorTabs->setCurrentIndex(0);
             }
             dialog->findChild<QPushButton *>("aiFinishProfile")->click();
             QVERIFY(list->isVisible());
             QCOMPARE(list->topLevelItemCount(), 1);
             QCOMPARE(list->topLevelItem(0)->text(3), QString("当前"));
+            dialog->findChild<QPushButton *>("aiAddProfile")->click();
+            QVERIFY(choose("OpenAI 兼容接口"));
+            QVERIFY(choose("DeepSeek"));
+            const auto deepSeekIcon = preset->itemIcon(preset->currentIndex()).pixmap(22, 22).toImage();
+            endpoint->setText("http://127.0.0.1:1/custom/v1");
+            model->setEditText("deepseek-chat");
+            dialog->findChild<QLineEdit *>("aiProfileName")->setText("DeepSeek fixture");
+            dialog->findChild<QPushButton *>("aiFinishProfile")->click();
+            QCOMPARE(list->topLevelItemCount(), 2);
+            QCOMPARE(list->topLevelItem(1)->icon(0).pixmap(22, 22).toImage(), deepSeekIcon);
             dialog->findChild<QDialogButtonBox *>()->button(QDialogButtonBox::Save)->click();
         });
         window.findChild<QAction *>("applicationSettingsAction")->trigger();
         const auto config = loadAiProfiles(workspace);
-        QCOMPARE(config.entries.size(), 1);
-        QCOMPARE(config.entries.front().endpoint, QString("http://127.0.0.1:11434/v1/chat/completions"));
+        QCOMPARE(config.entries.size(), 2);
+        QCOMPARE(config.entries.front().endpoint, loopback);
+        QCOMPARE(config.entries.front().contextTokens, 0);
+        QCOMPARE(aiContextBudget(config.entries.front()), 65536);
         QVERIFY(!config.entries.front().sendApiKey);
+        QCOMPARE(config.entries.at(1).providerPreset, QString("deepseek"));
+        QCOMPARE(loadAiProfileSecrets(workspace, config.entries.front()).headers.value("X-Scope-Fixture"),
+                 QByteArray("local-only"));
         QCOMPARE(config.current, config.entries.front().id);
+    }
+
+    void aiRedisUsesLogicalDatabasesAndNativeTasks() {
+        using namespace quesail;
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        ConnectionProfile redis;
+        redis.id = "redis-selection";
+        redis.name = "Redis fixture";
+        redis.driver = DatabaseKind::Redis;
+        redis.database = "0";
+        const auto make = [&](const QString &id, const QString &database, const QString &) {
+            AiQueryContext context;
+            context.profileId = id;
+            context.profileName = redis.name;
+            context.driver = redis.driver;
+            context.identity = redis.id;
+            context.database = database.isEmpty() ? redis.database : database;
+            return context;
+        };
+        QHash<QString, AiProfileSecrets> secrets;
+        AiAssistant assistant(directory.path(), [&](bool) { return make(redis.id, "0", {}); },
+            [&] { return QVector<ConnectionProfile>{redis}; },
+            [](const auto &, const auto &, auto) { return false; }, [](const auto &) { return false; },
+            [](const auto &) { return std::optional<ConnectionProfile>{}; }, secrets, [] {}, [] {}, nullptr);
+        assistant.setContextSources(make, [](const auto &) {
+            return QVector<CatalogNode>{{"redisDatabase", "db0", "0"}, {"redisDatabase", "db12", "12"}};
+        });
+        assistant.show();
+        auto *database = assistant.findChild<QComboBox *>("aiContextDatabase");
+        QVERIFY(database && database->isEnabled());
+        QCOMPARE(database->currentText(), QString("db0"));
+        database->showPopup();
+        auto *search = database->findChild<QLineEdit *>("contextPickerSearch");
+        QVERIFY(search && search->isVisible());
+        search->setText("db12");
+        QTest::keyClick(search, Qt::Key_Return);
+        QCOMPARE(database->currentData().toString(), QString("12"));
+        QCOMPARE(database->currentText(), QString("db12"));
+
+        auto *operation = assistant.findChild<QComboBox *>("aiMode");
+        QVERIFY(operation);
+        operation->setCurrentIndex(operation->findData("agent"));
+        operation->showPopup();
+        auto *options = operation->findChild<QListWidget *>("aiOperationOptions");
+        QVERIFY(options && options->isVisible());
+        QCOMPARE(options->findItems("查找键和读取值", Qt::MatchExactly).size(), 1);
+        QVERIFY(options->findItems("直接执行 SQL", Qt::MatchExactly).isEmpty());
+        QTest::keyClick(options, Qt::Key_Escape);
+        QVERIFY(assistant.findChild<QComboBox *>("aiContextSchema")->isHidden());
+        redis.redis.mode = RedisMode::Cluster;
+        assistant.refreshContext();
+        QVERIFY(database->isHidden());
+        redis.driver = DatabaseKind::Valkey;
+        redis.serverVersion = "9.0.1";
+        assistant.refreshContext();
+        QVERIFY(database->isVisible());
     }
 
     void mcpServiceSurvivesClosingPreferences() {
@@ -5375,6 +6573,80 @@ printf '%s\n' '{"type":"item.completed","item":{"type":"agent_message","text":"C
         QCOMPARE(pane.findChild<QLabel *>("objectInspectorName")->text(), large.name);
     }
 
+    void connectionGroupRefreshUpdatesLoadedMembersOnly() {
+        using namespace quesail;
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        ConnectionProfile first;
+        first.id = "first";
+        first.name = "First loaded";
+        first.groupId = "group-a";
+        first.database = ensureDemoDatabase(directory.path());
+        auto second = first;
+        second.id = "second";
+        second.name = "Second loaded";
+        auto closed = first;
+        closed.id = "closed";
+        closed.name = "Closed";
+        auto other = first;
+        other.id = "other";
+        other.name = "Other group";
+        other.groupId = "group-b";
+        ProfileStore(localStorePath(directory.path())).saveWorkspace(
+            {{first, second, closed, other}, {{"group-a", "Fixtures"}, {"group-b", "Other"}}});
+
+        MainWindow window(directory.path());
+        window.show();
+        auto *navigation = window.findChild<NavigationPane *>();
+        auto *tree = window.findChild<QTreeWidget *>("connectionTree");
+        auto *service = window.findChild<QueryService *>();
+        QVERIFY(navigation && tree && service);
+        const auto tableFolder = [&](const QString &id) {
+            return navigation->findCatalogItem(id, [](const auto &node) { return node.kind == "tables"; });
+        };
+        for (const auto &id : {first.id, second.id, other.id}) {
+            auto *root = navigation->connectionItem(id);
+            QVERIFY(root);
+            root->setExpanded(true);
+            QTRY_COMPARE(root->childCount(), 1);
+            root->child(0)->setExpanded(true);
+            QTRY_VERIFY(tableFolder(id));
+            tableFolder(id)->setExpanded(true);
+            QTRY_VERIFY(tableFolder(id)->childCount() > 0);
+        }
+        auto db = connectDatabase(first);
+        const auto created = db->execute("CREATE TABLE group_refresh_fixture (id INTEGER)", {}, cancellation());
+        QVERIFY2(created.error.isEmpty(), qPrintable(created.error));
+        const auto containsTable = [&](const QString &id) {
+            return navigation->findCatalogItem(id, [](const auto &node) {
+                return node.kind == "table" && node.name == "group_refresh_fixture";
+            });
+        };
+        QVERIFY(!containsTable(first.id) && !containsTable(second.id) && !containsTable(other.id));
+
+        auto *group = navigation->connectionItem(first.id)->parent();
+        bool invoked = false;
+        QTimer::singleShot(20, &window, [&] {
+            auto *menu = qobject_cast<QMenu *>(QApplication::activePopupWidget());
+            if (!menu)
+                return;
+            for (auto *action : menu->actions()) {
+                if (action->text() == "刷新" && action->isEnabled()) {
+                    action->trigger();
+                    invoked = true;
+                    break;
+                }
+            }
+            menu->close();
+        });
+        navigation->showContextMenu(group, tree->viewport()->mapToGlobal(tree->visualItemRect(group).center()));
+        QVERIFY(invoked);
+        QTRY_VERIFY(containsTable(first.id) && containsTable(second.id));
+        QCOMPARE(tree->currentItem(), group);
+        QVERIFY(!containsTable(other.id));
+        QVERIFY(!service->isConnected(closed.id));
+    }
+
     void navigationSearchUsesCacheForOpenAndClosedConnectionsAndLocatesColumns() {
         using namespace quesail;
         QTemporaryDir directory;
@@ -7252,6 +8524,12 @@ printf '%s\n' '{"type":"item.completed","item":{"type":"agent_message","text":"C
                 spin->setValue(4);
                 dialog->findChild<QCheckBox*>("settingsEditorCompletion")->setChecked(false);
                 dialog->findChild<QSpinBox*>("settingsCompletionMinPrefix")->setValue(3);
+                auto *queryStatements = dialog->findChild<QSpinBox*>("settingsQueryStatementLimit");
+                auto *fileStatements = dialog->findChild<QSpinBox*>("settingsSqlFileStatementLimit");
+                check(queryStatements->value() == 200, "default query batch limit");
+                check(fileStatements->value() == 100000, "default SQL file statement limit");
+                queryStatements->setValue(240);
+                fileStatements->setValue(4096);
                 dialog->findChild<QSpinBox*>("settingsOptimizerAssumedRows")->setValue(33333);
                 dialog->findChild<QSpinBox*>("settingsOptimizerTimeMs")->setValue(1500);
                 dialog->findChild<QCheckBox*>("settingsOptimizerHep")->setChecked(false);
@@ -7278,6 +8556,8 @@ printf '%s\n' '{"type":"item.completed","item":{"type":"agent_message","text":"C
             dialog->findChild<QDialogButtonBox*>()->button(QDialogButtonBox::Save)->click();
         });
         QVERIFY(editApplicationSettings(nullptr,path,quesail::sql::compiler::Dialect::PostgreSQL,"select a,b from t;",3));QVERIFY(saw);auto saved=loadApplicationSettings(path);QCOMPARE(saved.formatting.indentWidth,4u);QCOMPARE(saved.editorFontSize,16);QCOMPARE(saved.editorIndentWidth,2);QVERIFY(saved.editorWordWrap);QVERIFY(!saved.editorCompletion);QCOMPARE(saved.completionMinPrefix,3);QCOMPARE(saved.optimizerAssumedRows,33333);QVERIFY(!saved.optimizerHep);QVERIFY(!optimizationOptions(saved).heuristic.enabled);QCOMPARE(optimizationOptions(saved).maxTimeMs,std::size_t(1500));
+        QCOMPARE(saved.queryStatementLimit, 240);
+        QCOMPARE(saved.sqlFileStatementLimit, 4096);
         QCOMPARE(saved.sshDefaults.keepAliveSeconds,55);
         QCOMPARE(saved.sshCursorStyle,SshCursorStyle::Bar);
         QVERIFY(!saved.sshCursorBlink);
@@ -7532,6 +8812,81 @@ printf '%s\n' '{"type":"item.completed","item":{"type":"agent_message","text":"C
         QVERIFY(preview->toPlainText().contains("COMMENT 'owner''s note'"));
         dialog.findChild<QToolButton *>("copyMysqlEventSql")->click();
         QCOMPARE(QApplication::clipboard()->text(), preview->toPlainText());
+    }
+
+    void queryEditorPaintsContinuousMultilineSelection() {
+        SqlEditor editor;
+        const QString sql = QStringLiteral("    DO $sample$\n    DECLARE\n    n integer;\n    sequence_name text;\n    -- 注释\n");
+        editor.setPlainText(sql);
+        editor.resize(510, 260);
+        editor.show();
+        QApplication::setActiveWindow(&editor);
+        editor.setFocus();
+        const QColor selected("#dceafa");
+        auto colors = editor.palette();
+        colors.setColor(QPalette::Highlight, selected);
+        colors.setColor(QPalette::HighlightedText, QColor("#18324b"));
+        editor.setPalette(colors);
+        editor.selectAll();
+        QCoreApplication::processEvents();
+        const auto image = editor.viewport()->grab().toImage();
+        const auto scale = image.devicePixelRatio();
+        const auto first = editor.cursorRect(QTextCursor(editor.document()->firstBlock()));
+        const auto x = qRound((first.left() + 4) * scale);
+        const auto top = first.top();
+        const auto end = editor.cursorRect(QTextCursor(editor.document()->findBlockByNumber(4))).top();
+        QVERIFY(end > top);
+        if (const auto path = qEnvironmentVariable("QUESAIL_SQL_UI_CAPTURE"); !path.isEmpty())
+            QVERIFY(editor.grab().save(QDir(path).filePath("multiline-selection.png")));
+        for (int y = qCeil((top + 1) * scale); y < qFloor(end * scale); ++y) {
+            const auto color = image.pixelColor(x, y);
+            QVERIFY2(color == selected, qPrintable(QString("Unexpected selection color %1 at y=%2 (top=%3)")
+                .arg(color.name()).arg(y).arg(top)));
+        }
+        editor.copy();
+        QCOMPARE(QApplication::clipboard()->text(), sql);
+    }
+
+    void queryFailureDetailsStayInMessagesWithRedMarkers() {
+        QTemporaryDir directory;
+        MainWindow window(directory.path(), nullptr, nullptr, false);
+        window.show();
+        auto *tabs = window.findChild<QTabWidget *>("queryTabs");
+        auto *pane = qobject_cast<QueryPane *>(tabs->currentWidget());
+        QVERIFY(pane);
+        const QString serverError = QStringLiteral("ERROR:  syntax error at or near \"PACKAGE\"\n"
+            "LINE 1: CREATE PACKAGE sample AS\n"
+            "        ^\n"
+            "CONTEXT:  PL/pgSQL function inline_code_block line 118 at EXECUTE");
+        quesail::QueryOutcome failure;
+        failure.result.error = QStringLiteral("第 1 条语句失败：\n") + serverError;
+        pane->applyOutcome(failure, QueryPane::resultSummary(failure.result), nullptr);
+        QVERIFY(pane->summary->text().isEmpty());
+        QCOMPARE(pane->resultTabs->currentWidget(), static_cast<QWidget *>(pane->messages));
+        QVERIFY(pane->messages->toPlainText().contains(serverError));
+        const auto colorAt = [pane](const QString &marker) {
+            auto cursor = pane->messages->document()->find(marker);
+            if (cursor.isNull()) return QColor{};
+            const auto block = cursor.block();
+            const int offset = cursor.selectionStart() - block.position();
+            for (const auto &format : block.layout()->formats())
+                if (format.start <= offset && offset < format.start + format.length)
+                    return format.format.foreground().color();
+            return QColor{};
+        };
+        const QColor red("#bd303d");
+        QCOMPARE(colorAt("执行失败："), red);
+        QCOMPARE(colorAt("ERROR:"), red);
+        QVERIFY(colorAt("syntax error") != red);
+        QVERIFY(colorAt("CONTEXT:") != red);
+        if (const auto path = qEnvironmentVariable("QUESAIL_SQL_UI_CAPTURE"); !path.isEmpty())
+            QVERIFY(pane->resultArea->grab().save(QDir(path).filePath("query-failure.png")));
+
+        quesail::QueryOutcome success;
+        success.result.affectedRows = 3;
+        pane->applyOutcome(success, QueryPane::resultSummary(success.result), nullptr);
+        QVERIFY(pane->summary->text().contains("影响 3 行"));
+        QVERIFY(colorAt("执行成功") != red);
     }
 
     void queryEditorFoldsSqlWithoutChangingTheDocument() {
@@ -8249,7 +9604,7 @@ a
         const auto rendered = [&] {
             const auto decorations = editor.extraSelections();
             return std::any_of(decorations.cbegin(), decorations.cend(), [](const auto& mark) {
-                return mark.format.underlineColor() == QColor("#d00020");
+                return mark.format.background().color() == QColor("#fff0f2");
             });
         };
         QTRY_VERIFY(rendered());
@@ -8277,14 +9632,14 @@ a
         QCOMPARE(editor.diagnostics()[0].begin,bad);QCOMPARE(editor.diagnostics()[0].end,bad+1);
         QCOMPARE(editor.diagnostics()[1].begin,actual.indexOf(';',actual.indexOf("UPDATE")));
         QVERIFY(editor.diagnosticAtPosition(bad).contains("缺少表达式"));QVERIFY(!editor.document()->isModified());
-        const auto underlineCount = [&] {
+        const auto errorMarkCount = [&] {
             const auto decorations = editor.extraSelections();
             return std::count_if(decorations.cbegin(), decorations.cend(), [](const auto& mark) {
-                return mark.format.underlineStyle() == QTextCharFormat::WaveUnderline &&
-                       mark.format.underlineColor() == QColor("#d00020");
+                return mark.format.background().color() == QColor("#fff0f2") &&
+                       mark.format.underlineStyle() == QTextCharFormat::NoUnderline;
             });
         };
-        QTRY_COMPARE(underlineCount(), 2);
+        QTRY_COMPARE(errorMarkCount(), 2);
         auto cursor=editor.textCursor();cursor.setPosition(bad);editor.setTextCursor(cursor);
         QCOMPARE(editor.extraSelections().size(),3);auto point=editor.cursorRect(cursor).center()+QPoint(2,0);
         QHelpEvent help(QEvent::ToolTip,point,editor.viewport()->mapToGlobal(point));QApplication::sendEvent(editor.viewport(),&help);
@@ -8306,6 +9661,17 @@ a
         result=checkEditorSql("SELECT 'not closed",DatabaseKind::MySQL,{},{},cancel);QVERIFY(!result.diagnostics.isEmpty());QVERIFY(result.diagnostics[0].error);
         QString broken=QString("SELECT '")+QChar(0xd800)+"'; SELECT FROM";result=checkEditorSql(broken,DatabaseKind::MySQL,{},{},cancel);QVERIFY(!result.diagnostics.isEmpty());QCOMPARE(result.diagnostics[0].begin,broken.indexOf("FROM"));
         result=checkEditorSql("CREATE TABLE t(a int,a int)",DatabaseKind::PostgreSQL,{},{},cancel);QVERIFY(!result.diagnostics.isEmpty());QVERIFY(result.diagnostics[0].error);
+        result = checkEditorSql("CREATE TABLE t(a int, b int); ALTER TABLE t ADD COLUMN a int; "
+                                "ALTER TABLE t RENAME COLUMN b TO a;",
+                                DatabaseKind::HighGo, {}, {}, cancel);
+        QCOMPARE(result.diagnostics.size(), 2);
+        for (const auto &mark : result.diagnostics) {
+            QVERIFY(mark.warning);
+            QVERIFY(!mark.error);
+            QVERIFY(!mark.metadata);
+            QVERIFY(mark.message.contains("同名字段"));
+        }
+        QVERIFY(result.status.startsWith("2 处脚本警告"));
         const QString scalarBatch = "DECLARE @amount INT = 2; SELECT @amount += 3; SELECT @amount;";
         result = checkEditorSql(scalarBatch, DatabaseKind::SQLServer, {}, {}, cancel);
         QVERIFY(result.diagnostics.isEmpty());
@@ -8822,6 +10188,18 @@ a
         QCOMPARE(QApplication::clipboard()->text(), QString("WHERE active = 1"));
         QCOMPARE(tabs->count(), tabCount);
         QCOMPARE(window.findChild<QueryService*>()->sessionCount(), 0);
+
+        updateQuerySnippets(store, [](auto &library) { library.groups.front().name = "Updated reports"; });
+        auto *reporting = navigation->findCatalogItem(profile.id, [](const auto &node) {
+            return node.kind == "snippetGroup" && node.key == "reporting";
+        });
+        QVERIFY(reporting);
+        tree->setCurrentItem(reporting);
+        reporting->setExpanded(true);
+        navigation->expandCatalog(reporting, true);
+        auto *refreshed = tree->currentItem();
+        QVERIFY(refreshed && refreshed->isExpanded());
+        QCOMPARE(refreshed->text(0), QString("Updated reports"));
     }
 
     void queryLibraryStoresSqlWithoutExecutingIt() {
@@ -12002,26 +13380,37 @@ a
         }
     }
 
+    void namespacePickersFollowSystemObjectVisibility_data() {
+        QTest::addColumn<bool>("highGo");
+        QTest::newRow("postgresql") << false;
+        QTest::newRow("highgo") << true;
+    }
+
     void namespacePickersFollowSystemObjectVisibility() {
         using namespace quesail;
+        QFETCH(bool, highGo);
+        const QString systemSchema = highGo ? "dbms_output" : "pg_catalog";
         QTemporaryDir directory;
         QVERIFY(directory.isValid());
         ConnectionProfile profile;
         profile.id = "owned-pg";
         profile.name = "Owned picker fixture";
-        profile.driver = DatabaseKind::PostgreSQL;
+        profile.driver = highGo ? DatabaseKind::HighGo : DatabaseKind::PostgreSQL;
         profile.database = "business";
         ProfileStore(localStorePath(directory.path())).saveWorkspace({{profile}, {}});
         struct DraftPage final : WorkspacePane {
+            QString schema;
             QJsonObject sessionState() const override {
                 return {{"kind", "query"}, {"profileId", "owned-pg"}, {"database", "business"},
-                        {"schema", "pg_catalog"}, {"sql", "SELECT 1"}};
+                        {"schema", schema}, {"sql", "SELECT 1"}};
             }
         };
         {
             QMainWindow holder;
             QTabWidget tabs;
-            tabs.addTab(new DraftPage, "Owned query");
+            auto *draft = new DraftPage;
+            draft->schema = systemSchema;
+            tabs.addTab(draft, "Owned query");
             WorkspaceSessionStore(directory.path()).save(holder, tabs, true);
         }
 
@@ -12034,14 +13423,14 @@ a
         QCOMPARE(preferences->text(), QString("首选项"));
         QCOMPARE(preferences->menuRole(), QAction::PreferencesRole);
         QCOMPARE(pane->profileId, profile.id);
-        QCOMPARE(pane->schema, QString("pg_catalog"));
+        QCOMPARE(pane->schema, systemSchema);
 
         CatalogResult databases;
         databases.nodes = {{"database", "business", "business"},
                            {"database", "template1", "template1"}};
         CatalogResult schemas;
         schemas.nodes = {{"schema", "public", "business", "public"},
-                         {"schema", "pg_catalog", "business", "pg_catalog"}};
+                         {"schema", systemSchema, "business", systemSchema}};
         const auto publishCatalog = [&] {
             navigation->catalogLoaded(profile.id, {"connection"}, databases);
             navigation->catalogLoaded(profile.id, {"database", "business", "business"}, schemas);
@@ -12063,20 +13452,20 @@ a
         };
         publishCatalog();
         QVERIFY(pane->databaseContext->findText("template1") >= 0);
-        QVERIFY(pane->schemaContext->findData("pg_catalog") >= 0);
+        QVERIFY(pane->schemaContext->findData(systemSchema) >= 0);
 
         showSystemObjects(false);
         publishCatalog();
         QCOMPARE(pane->databaseContext->findText("template1"), -1);
         QVERIFY(pane->databaseContext->findData("business") >= 0);
-        QCOMPARE(pane->schemaContext->findText("pg_catalog"), -1);
+        QCOMPARE(pane->schemaContext->findText(systemSchema), -1);
         QVERIFY(pane->schemaContext->findData("public") >= 0);
-        QCOMPARE(pane->schemaContext->currentText(), QString("pg_catalog"));
-        QCOMPARE(pane->schema, QString("pg_catalog"));
+        QCOMPARE(pane->schemaContext->currentText(), systemSchema);
+        QCOMPARE(pane->schema, systemSchema);
 
         showSystemObjects(true);
         QVERIFY(pane->databaseContext->findData("template1") >= 0);
-        QVERIFY(pane->schemaContext->findData("pg_catalog") >= 0);
+        QVERIFY(pane->schemaContext->findData(systemSchema) >= 0);
     }
 
     void connectionManagementRowsStayAtBottomAfterCatalogRefresh() {
@@ -12976,6 +14365,95 @@ a
         QCOMPARE(restored.viewSettings()["filterExpression"].toString(), QString("id = 2"));
     }
 
+    void queryResultEditsAndInsertsInTheExistingGrid() {
+        using namespace quesail;
+        QTemporaryDir directory;
+        ConnectionProfile fixture;
+        fixture.database = ensureDemoDatabase(directory.path());
+        auto database = connectDatabase(fixture);
+        const auto cancel = cancellation();
+        QVERIFY(database->execute("CREATE TABLE inline_rows(id INTEGER PRIMARY KEY, label TEXT NOT NULL DEFAULT 'default label')", {}, cancel).error.isEmpty());
+        QVERIFY(database->execute("INSERT INTO inline_rows VALUES (1, 'first'), (2, 'second')", {}, cancel).error.isEmpty());
+
+        MainWindow window(directory.path());
+        window.resize(1250, 850);
+        window.show();
+        auto* tabs = window.findChild<QTabWidget*>("queryTabs");
+        auto* pane = qobject_cast<QueryPane*>(tabs->currentWidget());
+        auto* service = window.findChild<QueryService*>();
+        QVERIFY(pane && service);
+        QSignalSpy queried(service, &QueryService::completed);
+        QSignalSpy committed(service, &QueryService::dataCommitCompleted);
+        auto* source = pane->findChild<QToolButton*>("queryEditSourceTable");
+        const auto run = [&](const QString& sql) { pane->editor->setPlainText(sql); pane->run->click(); };
+        run("SELECT * FROM main.inline_rows;");
+        QTRY_COMPARE(queried.size(), 1);
+        QCOMPARE(source->text(), QString("编辑结果"));
+        pane->model->setSortColumn(0, Qt::DescendingOrder);
+        pane->model->setFilter(ResultModel::Filter{0, ResultModel::FilterOperator::Equals, "2"});
+        const auto tabCount = tabs->count();
+        auto* grid = pane->table;
+        source->click();
+        QCOMPARE(tabs->count(), tabCount);
+        QCOMPARE(pane->resultTabs->currentWidget(), grid);
+        QVERIFY(!QApplication::activeModalWidget());
+        auto* edit = pane->findChild<CachedQueryRowsEditor*>("queryResultEditor");
+        QVERIFY(edit && edit->isVisible());
+        auto* model = qobject_cast<DataGridModel*>(grid->model());
+        QVERIFY(model);
+        QCOMPARE(model->rowCount(), 1);
+        QCOMPARE(model->index(0, 0).data(Qt::UserRole).toInt(), 2);
+        QVERIFY(!pane->run->isEnabled());
+
+        const auto cell = model->index(0, 1);
+        grid->setCurrentIndex(cell);
+        const auto cellPoint = grid->visualRect(cell).center();
+        QTest::mouseClick(grid->viewport(), Qt::LeftButton, Qt::NoModifier, cellPoint);
+        QTest::mouseDClick(grid->viewport(), Qt::LeftButton, Qt::NoModifier, cellPoint);
+        QTRY_VERIFY(grid->isEditingCell());
+        auto* field = grid->findChild<QLineEdit*>();
+        QVERIFY(field);
+        field->setText("discard me");
+        QTest::keyClick(field, Qt::Key_Return);
+        QTRY_COMPARE(model->index(0, 1).data(Qt::EditRole).toString(), QString("discard me"));
+        edit->findChild<QToolButton*>("discardCachedQueryRows")->click();
+        QCOMPARE(model->index(0, 1).data(Qt::EditRole).toString(), QString("second"));
+        QVERIFY(model->setData(model->index(0, 1), "changed"));
+        auto* add = edit->findChild<QToolButton*>("insertCachedQueryRow");
+        auto* commit = edit->findChild<QToolButton*>("commitCachedQueryRows");
+        QVERIFY(add && commit && add->isEnabled());
+        add->click();
+        QCOMPARE(model->rowCount(), 2);
+        QVERIFY(model->setData(model->index(1, 0), 1));
+        commit->click();
+        QTRY_COMPARE(committed.size(), 1);
+        QVERIFY(pane->editingResultRows());
+        QCOMPARE(model->pendingCount(), 2);
+        const auto original = database->execute("SELECT label FROM inline_rows WHERE id = 2", {}, cancel);
+        QCOMPARE(original.rows.front().front().toString(), QString("second"));
+
+        QVERIFY(model->setData(model->index(1, 0), 3));
+        commit->click();
+        QTRY_COMPARE(committed.size(), 2);
+        QTRY_VERIFY(!pane->editingResultRows());
+        QCOMPARE(grid->model(), pane->model);
+        QVERIFY(source->isHidden());
+        QVERIFY(pane->summary->text().contains("已提交"));
+        const auto saved = database->execute("SELECT label FROM inline_rows ORDER BY id", {}, cancel);
+        QCOMPARE(saved.rows, (QVector<QVector<QVariant>>{{"first"}, {"changed"}, {"default label"}}));
+
+        run("SELECT * FROM main.inline_rows WHERE id = 100;");
+        QTRY_COMPARE(queried.size(), 2);
+        QCOMPARE(pane->model->rowCount(), 0);
+        QCOMPARE(source->text(), QString("编辑结果"));
+        source->click();
+        QVERIFY(pane->editingResultRows());
+        auto* emptyEdit = pane->findChild<CachedQueryRowsEditor*>("queryResultEditor");
+        QVERIFY(emptyEdit->findChild<QToolButton*>("insertCachedQueryRow")->isEnabled());
+        emptyEdit->findChild<QToolButton*>("closeCachedQueryRows")->click();
+        QVERIFY(!pane->editingResultRows());
+    }
+
     void queryResultOpensFreshScopedTableDataWithItsFilter() {
         QTemporaryDir directory;
         quesail::ConnectionProfile fixture;
@@ -13598,6 +15076,46 @@ a
         QCOMPARE(!result->releasePage.isEmpty(), hasUpdate);
         if (hasUpdate)
             QCOMPARE(result->releasePage, QUrl("https://github.com/duhbbx/Quesail/releases/tag/v0.53.100"));
+    }
+
+    void githubReleasePageUsesHeadAndIgnoresOldApiCooldown() {
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        const auto store = quesail::localStorePath(directory.path());
+        quesail::LocalStore(store).putDocument("github-update-retry-after",
+            QByteArray::number(QDateTime::currentSecsSinceEpoch() + 3600));
+        QTcpServer server;
+        QVERIFY(server.listen(QHostAddress::LocalHost));
+        QByteArray request;
+        QByteArray location("https://github.com/duhbbx/Quesail/releases/tag/v0.59.10");
+        connect(&server, &QTcpServer::newConnection, &server, [&] {
+            auto *socket = server.nextPendingConnection();
+            connect(socket, &QTcpSocket::readyRead, socket, [&, socket] {
+                request += socket->readAll();
+                if (!request.contains("\r\n\r\n")) return;
+                socket->write("HTTP/1.1 302 Found\r\nLocation: " + location +
+                              "\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                socket->disconnectFromHost();
+            });
+        });
+        const QUrl endpoint(QString("http://127.0.0.1:%1/releases/latest").arg(server.serverPort()));
+        ReleaseChecker checker("0.59.9", endpoint, store, ReleaseChecker::Source::PublicPage);
+        std::optional<ReleaseCheckResult> result;
+        connect(&checker, &ReleaseChecker::finished, this, [&](const auto &value) { result = value; });
+        checker.check();
+        QTRY_VERIFY(result.has_value());
+        QVERIFY(request.startsWith("HEAD /releases/latest "));
+        QVERIFY(result->error.isEmpty());
+        QCOMPARE(result->latestVersion, QString("0.59.10"));
+        QCOMPARE(result->releasePage, QUrl(QString::fromLatin1(location)));
+
+        request.clear();
+        result.reset();
+        location = "https://github.com/another/repository/releases/tag/v0.99.0";
+        checker.check();
+        QTRY_VERIFY(result.has_value());
+        QVERIFY(!result->error.isEmpty());
+        QVERIFY(result->releasePage.isEmpty());
     }
 
     void githubReleaseCheckHonorsCooldown_data() {

@@ -1,6 +1,7 @@
 #include "quesail/database_sql.hpp"
 #include "quesail/metadata_cache.hpp"
 #include "query_pane.hpp"
+#include "data_pane.hpp"
 #include "quesail/etcd_commands.hpp"
 #include "neo4j_graph_view.hpp"
 #include "workspace_session_store.hpp"
@@ -10,11 +11,11 @@
 #include "quesail/search_index.hpp"
 #include "quesail/vector_service.hpp"
 #include <algorithm>
-#include <QDateTime>
 #include "message_dialog.hpp"
 #include <QFileInfo>
 #include <QFormLayout>
 #include <QHeaderView>
+#include <QScrollBar>
 #include <QSignalBlocker>
 #include <QScopedValueRollback>
 #include <QRunnable>
@@ -294,7 +295,7 @@ void QueryPane::updateEditorContext(const quesail::ConnectionProfile &profile) {
 }
 
 bool QueryPane::canRun(bool exclusiveOperation) const {
-    return scriptReady() && !exclusiveOperation && !executing && !safetyReviewPending_ &&
+    return scriptReady() && !exclusiveOperation && !executing && !safetyReviewPending_ && !resultEditor_ &&
         !property("closingWorkspace").toBool();
 }
 
@@ -380,7 +381,8 @@ QString QueryPane::statementAtCursor(int *documentStart) const {
     }
     const auto sql = editor->textSnapshot();
     const auto bytes = sql.toUtf8();
-    const auto spans = quesail::sql::splitStatements(bytes.toStdString(), statementDialect_);
+    const auto spans = quesail::sql::splitStatements(bytes.toStdString(), statementDialect_,
+        {quesail::sql::ScriptLimits{}.bytes, quesail::sql::maxQueryStatements});
     if (spans.empty())
         return {};
     const auto offset = std::size_t(sql.left(editor->textCursor().position()).toUtf8().size());
@@ -443,6 +445,7 @@ void QueryPane::resetSession() {
     editor->setRedisKeys({});
     sessionContextChanged = false;
     dataSource_.reset();
+    if (resultEditor_) resultEditor_->invalidate();
     updateResultColumnActions();
     transactionState = quesail::TransactionState::Idle;
     executing = false;
@@ -461,14 +464,21 @@ void QueryPane::resetResultDetails() {
 
 QTableView* QueryPane::activeResultGrid() const {
     auto* grid = qobject_cast<QTableView*>(resultTabs->currentWidget());
-    return grid && dynamic_cast<ResultModel*>(grid->model()) && grid->model()->columnCount() > 0
+    return grid && (dynamic_cast<ResultModel*>(grid->model()) || (resultEditor_ && grid == table)) &&
+        grid->model()->columnCount() > 0
         ? grid : nullptr;
 }
 
 void QueryPane::updateResultColumnActions() {
     const auto* grid = activeResultGrid();
-    const auto* data = grid ? static_cast<const ResultModel*>(grid->model()) : nullptr;
+    const auto* data = grid ? dynamic_cast<const ResultModel*>(grid->model()) : nullptr;
     const bool available = data != nullptr;
+    if (resultEditor_) {
+        resultEditor_->setVisible(resultTabs->currentWidget() == table);
+        resultEditor_->updateActions();
+    }
+    if (kind == quesail::WorkspaceTabKind::Query)
+        exportButton->setEnabled(!resultEditor_);
     if (kind != quesail::WorkspaceTabKind::Query) {
         for (auto* control : {resultFilter_, resultSort_, resultColumns_, resultColumnJump_, exportButton})
             control->setVisible(available);
@@ -479,13 +489,13 @@ void QueryPane::updateResultColumnActions() {
     resultFilteredRows_->setVisible(data && data->hasFilter() && !previewing_);
     if (data && data->hasFilter())
         resultFilteredRows_->setText(QString("匹配 %1 / %2 行").arg(data->rowCount()).arg(data->result().rows.size()));
-    resultColumns_->setEnabled(available);
-    resultColumnJump_->setEnabled(available);
+    resultColumns_->setEnabled(grid != nullptr);
+    resultColumnJump_->setEnabled(grid != nullptr);
     const bool hasSource = dataSource_ && resultTabs->currentWidget() == table && available;
     resultSource_->setVisible(hasSource);
     const bool cachedAutocommit=hasSource && dataSource_->editableSnapshot &&
         transactionState==quesail::TransactionState::Unavailable;
-    resultSource_->setEnabled(hasSource && canRun(activity_.exclusiveOperation) &&
+    resultSource_->setEnabled(hasSource && canRun(activity_.exclusiveOperation) && !property("bindingQueryParameters").toBool() &&
         (transactionState==quesail::TransactionState::Idle || cachedAutocommit) && !sessionContextChanged);
     if (hasSource) {
         QStringList location{dataSource_->database};
@@ -501,13 +511,75 @@ void QueryPane::updateResultColumnActions() {
 void QueryPane::invalidateResultEditing() {
     dataSource_.reset();
     recordResultProfile_.clear();
+    if (resultEditor_) resultEditor_->invalidate();
     updateResultColumnActions();
     emit statusRequested("请重新运行查询，读取最新结果");
+}
+
+bool QueryPane::hasResultEdits() const { return resultEditor_ && (resultEditor_->dirty() || table->isEditingCell()); }
+bool QueryPane::committingResultEdits() const { return resultEditor_ && resultEditor_->busy(); }
+
+void QueryPane::finishResultCellEditing() {
+    if (resultEditor_) resultEditor_->finishCellEditing();
+}
+
+void QueryPane::replacePrimaryResultModel(QAbstractItemModel* replacement) {
+    const auto header = table->horizontalHeader()->saveState();
+    const int row = table->currentIndex().row(), column = table->currentIndex().column();
+    auto* vertical = table->verticalScrollBar();
+    auto* horizontal = table->horizontalScrollBar();
+    const int top = vertical->value(), left = horizontal->value();
+    auto* oldSelection = table->selectionModel();
+    table->setModel(replacement);
+    if (oldSelection && oldSelection->parent() == table) oldSelection->deleteLater();
+    table->horizontalHeader()->restoreState(header);
+    if (row >= 0 && column >= 0)
+        table->setCurrentIndex(replacement->index(row, column));
+    vertical->setValue(top);
+    horizontal->setValue(left);
+}
+
+void QueryPane::editResultRows(quesail::QueryService& service, const quesail::ConnectionProfile& profile,
+                               const quesail::EditableQuerySnapshot& snapshot,
+                               std::function<std::optional<quesail::ConnectionProfile>()> resolveProfile) {
+    if (!resultSource_->isEnabled() || resultTabs->currentWidget() != table || resultEditor_ ||
+        property("bindingQueryParameters").toBool() || !dataSource_ || dataSource_->editableSnapshot.get() != &snapshot)
+        return;
+    resultReadDelegate_ = table->itemDelegate();
+    resultEditor_ = new CachedQueryRowsEditor(*table, *model, service, profile, snapshot, std::move(resolveProfile));
+    static_cast<QVBoxLayout*>(resultArea->layout())->insertWidget(1, resultEditor_);
+    replacePrimaryResultModel(resultEditor_->model());
+    resultEditor_->attach();
+    connect(resultEditor_, &CachedQueryRowsEditor::activityChanged, this, &QueryPane::resultEditActivityChanged);
+    connect(resultEditor_, &CachedQueryRowsEditor::closed, this, [this](const QString& status, bool stale) {
+        auto* closing = std::exchange(resultEditor_, nullptr);
+        closing->hide();
+        table->setItemDelegate(resultReadDelegate_);
+        table->setEditTriggers(QAbstractItemView::NoEditTriggers);
+        table->setEnabled(true);
+        replacePrimaryResultModel(model);
+        closing->deleteLater();
+        if (stale) {
+            invalidateResultEditing();
+            summary->setWordWrap(true);
+            summary->setText(status);
+            emit statusRequested(status);
+        }
+        updateWorkspaceActivity(activity_);
+        emit resultEditActivityChanged();
+    });
+    table->setFocus();
+    updateWorkspaceActivity(activity_);
+    emit resultEditActivityChanged();
 }
 
 void QueryPane::prepareResultGrid(quesail::ui::ObjectGrid* grid) {
     auto* source = static_cast<ResultModel*>(grid->model());
     quesail::ui::configureResultGrid(grid,[this,source,grid](QMenu& menu,const QModelIndex& index) {
+        if (resultEditor_ && grid == table) {
+            resultEditor_->appendCellActions(menu, index);
+            return;
+        }
         using namespace quesail;
         using Icon = ui::QuickActionIcon;
         const auto records=source->result().cachedRecordKind;
@@ -688,7 +760,7 @@ void QueryPane::prepareResultGrid(quesail::ui::ObjectGrid* grid) {
 
 void QueryPane::showResultSortMenu(QTableView& grid, int column, const QPoint& screenPosition) {
     if (executing || previewing_ || column < 0) return;
-    const auto source = QPointer<ResultModel>(static_cast<ResultModel*>(grid.model()));
+    const auto source = QPointer<ResultModel>(dynamic_cast<ResultModel*>(grid.model()));
     if (!source || column >= source->columnCount()) return;
     using Icon = quesail::ui::QuickActionIcon;
     quesail::ui::ContextMenu menu(&grid);
@@ -715,7 +787,7 @@ void QueryPane::showResultSortMenu(QTableView& grid, int column, const QPoint& s
 
 void QueryPane::editResultFilter(QTableView& grid) {
     if (executing || previewing_) return;
-    const auto source = QPointer<ResultModel>(static_cast<ResultModel*>(grid.model()));
+    const auto source = QPointer<ResultModel>(dynamic_cast<ResultModel*>(grid.model()));
     if (!source || source->columnCount() == 0) return;
     using Op = ResultModel::FilterOperator;
     using Icon = quesail::ui::QuickActionIcon;
@@ -1009,6 +1081,7 @@ qint64 QueryPane::cachedResultBytes() const {
 }
 
 void QueryPane::discardCachedResults() {
+    if (resultEditor_) return;
     model->setResult({});
     for (int i = resultTabs->count() - 1; i >= 0; --i) {
         auto *page = resultTabs->widget(i);
@@ -1031,8 +1104,10 @@ void QueryPane::startExecution(bool analyzeOnly, quesail::TransactionAction acti
     updateResultColumnActions();
     if (action != quesail::TransactionAction::None)
         return;
-    if (!analyzeOnly)
+    if (!analyzeOnly) {
+        summary->setWordWrap(false);
         summary->setText("正在执行…");
+    }
     if (kind == quesail::WorkspaceTabKind::Query)
         analysis->setPlainText(analyzeOnly ? "正在本地解析 · SQL 未执行" : "正在解析和执行…");
     else
@@ -1139,13 +1214,12 @@ void QueryPane::applyOutcome(const quesail::QueryOutcome &outcome,
             if (outcome.estimatedPlan.request.genericParameters)
                 messages->appendPlainText("执行计划使用占位符估算，参数值未发送。");
         }
-        messages->appendPlainText(QDateTime::currentDateTime().toString("yyyy-MM-dd HH:mm:ss") +
-                                  "  " + summaryText);
+        messages->appendOutcome(summaryText, !outcome.result.cancelled && !outcome.result.error.isEmpty());
     } else {
         summary->setWordWrap(!outcome.result.error.isEmpty());
     }
     if (hasResults)
-        summary->setText(summaryText);
+        summary->setText(query && !outcome.result.cancelled && !outcome.result.error.isEmpty() ? QString{} : summaryText);
     if (hasResults) {
         resultExportContext = profile ? quesail::ui::exportContext(*profile, outcome.database, schema)
                                       : scriptExportContext();

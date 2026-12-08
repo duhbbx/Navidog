@@ -1,4 +1,5 @@
 #pragma once
+#include "quesail/sql_file_task.hpp"
 #include "quesail/ai_profiles.hpp"
 #include <QHash>
 #include "workspace_tab_settings.hpp"
@@ -7,6 +8,8 @@
 #include "quesail/sql/compiler/formatter.hpp"
 #include "quesail/sql/optimizer/optimizer.hpp"
 #include <QString>
+#include <functional>
+#include <memory>
 class QWidget;
 class AgentMcpRuntime;
 enum class SshCursorStyle { Remote, Block, Bar, Underline };
@@ -34,6 +37,8 @@ struct ApplicationSettings {
        autoMetadata = true, editorCompletion = true, automaticUpdateCheck = true;
   int completionMinPrefix = 1;
   int editorFontSize = 12, editorIndentWidth = 4, queryRowLimit = 1000;
+  int queryStatementLimit = quesail::sql::defaultQueryStatements;
+  int sqlFileStatementLimit = quesail::defaultSqlFileStatements;
   quesail::QuerySafetyPolicy querySafety;
   DatabaseConsoleSettings databaseConsole;
   ObjectNavigationSettings objectNavigation;
@@ -67,9 +72,25 @@ void saveApplicationSettings(const QString &path, const ApplicationSettings &);
 inline constexpr int aiSettingsCategory = 10;
 inline constexpr int mcpSettingsCategory = 11;
 
+class ApplicationSettingsEditor {
+public:
+    ApplicationSettingsEditor(QWidget *parent, const QString &path, const ApplicationSettings &initial,
+                              QHash<QString, quesail::AiProfileSecrets> *secrets = nullptr,
+                              AgentMcpRuntime *runtime = nullptr);
+    ~ApplicationSettingsEditor();
+    bool open(quesail::sql::compiler::Dialect dialect, std::function<QString()> sample, int category,
+              const QVector<quesail::ConnectionProfile> &profiles, const QString &connection = {},
+              const QString &database = {});
+    const ApplicationSettings &settings() const;
+private:
+    struct State;
+    std::unique_ptr<State> state_;
+};
+
 bool editApplicationSettings(QWidget *, const QString &path,
                              quesail::sql::compiler::Dialect,
                              const QString &sample, int category = 0,
                              QHash<QString, quesail::AiProfileSecrets> *aiSessionSecrets = nullptr,
                              AgentMcpRuntime *mcpRuntime = nullptr,
-                             const QVector<quesail::ConnectionProfile> &profiles = {});
+                             const QVector<quesail::ConnectionProfile> &profiles = {},
+                             const QString &mcpConnection = {}, const QString &mcpDatabase = {});

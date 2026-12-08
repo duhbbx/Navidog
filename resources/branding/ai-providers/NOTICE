@@ -1,0 +1,6 @@
+Provider artwork sourced from the DBX project (https://github.com/t8y2/dbx),
+commit 601dd24429b39ecf886caf77c2158d4b8e907c00,
+apps/desktop/public/icons/ai. The original SVGs were rendered to PNG, with
+some files renamed to match Quesail's provider names. See LICENSE.
+Logos identify their respective providers. Trademark rights remain with
+the respective owners.

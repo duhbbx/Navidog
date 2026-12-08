@@ -230,6 +230,8 @@ void configureResultGrid(ObjectGrid* grid, std::function<void(QMenu&, const QMod
     auto* copy=new QShortcut(QKeySequence::Copy,grid);copy->setContext(Qt::WidgetWithChildrenShortcut);QObject::connect(copy,&QShortcut::activated,grid,[grid]{copySelection(grid,false);});
     auto* inspect=new QShortcut(QKeySequence(Qt::Key_F2),grid);inspect->setContext(Qt::WidgetWithChildrenShortcut);QObject::connect(inspect,&QShortcut::activated,grid,[grid]{inspectCell(grid,grid->currentIndex());});
     QObject::connect(grid,&QTableView::doubleClicked,grid,[grid](const QModelIndex& index) {
+        if (grid->editTriggers().testFlag(QAbstractItemView::DoubleClicked) && (index.flags() & Qt::ItemIsEditable))
+            return;
         grid->afterDoubleClick(index,[grid](const QModelIndex& activated) { inspectCell(grid,activated); });
     });
     grid->setContextMenuPolicy(Qt::CustomContextMenu);

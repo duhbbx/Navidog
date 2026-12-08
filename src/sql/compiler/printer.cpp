@@ -7970,6 +7970,12 @@ void Printer::sequence(const ModelStatement &q, const ModelDdl &d) {
   const bool oceanBase = dialect == Dialect::OceanBase;
   if ((oceanBase || program.sourceDialect == Dialect::OceanBase) && dialect != program.sourceDialect)
     fail("OceanBase sequences require native storage and allocation semantics");
+  if (!d.postgresSequenceType.empty()) {
+    if (!pg() || !usesCoreSqlGrammar(targetExtension))
+      fail("PostgreSQL typed sequences require a compatible target");
+    put(" AS ");
+    put(d.postgresSequenceType);
+  }
   if (d.mariaDbSequenceType) {
     if (!maria) fail("MariaDB typed sequences require native integer bounds");
     put(" AS ");

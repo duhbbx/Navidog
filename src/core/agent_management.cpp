@@ -42,6 +42,7 @@ AgentPreferences loadAgentPreferences(const QString &workspace) {
     prefs.desktopControls = config.value("desktopControls").toBool();
     prefs.auditLimit = std::clamp(config.value("auditLimit").toInt(200), 10, 500);
     prefs.queryTimeoutSeconds = std::clamp(config.value("queryTimeoutSeconds").toInt(10), 1, 60);
+    prefs.queryStatementLimit = std::clamp(config.value("queryStatementLimit").toInt(1), 1, maxAgentReadStatements);
     for (const auto &tool : config.value("disabledTools").toArray()) {
         const auto name = tool.toString();
         if (!name.isEmpty())
@@ -54,33 +55,87 @@ void saveAgentPreferences(const QString &workspace, const AgentPreferences &pref
     LocalStore(workspace).putDocument(preferencesKey, QJsonDocument(QJsonObject{
         {"audit", preferences.audit}, {"desktopControls", preferences.desktopControls}, {"auditLimit", std::clamp(preferences.auditLimit, 10, 500)},
         {"disabledTools", QJsonArray::fromStringList(preferences.disabledTools)},
-        {"queryTimeoutSeconds", std::clamp(preferences.queryTimeoutSeconds, 1, 60)}}).toJson(QJsonDocument::Compact));
+        {"queryTimeoutSeconds", std::clamp(preferences.queryTimeoutSeconds, 1, 60)},
+        {"queryStatementLimit", std::clamp(preferences.queryStatementLimit, 1, maxAgentReadStatements)}}).toJson(QJsonDocument::Compact));
+}
+
+QJsonObject agentReadQueryDefinition(QJsonObject tool, int statementLimit) {
+    if (tool.value("name") != "quesail_query" || statementLimit == 1)
+        return tool;
+    tool.insert("description", QStringLiteral(
+        "Run up to %1 read-only queries in one call. Each must be a SQLite SELECT or read-only WITH, "
+        "or a restricted server SELECT when explicitly permitted. A batch returns a results array in execution order; "
+        "the row limit applies per statement. Use quesail_schemas for PostgreSQL or HighGo schema names and database context.").arg(statementLimit));
+    auto schema = tool.value("inputSchema").toObject();
+    auto properties = schema.value("properties").toObject();
+    auto sql = properties.value("sql").toObject();
+    sql.insert("description", "Read-only SELECT statements separated by semicolons");
+    properties.insert("sql", sql);
+    schema.insert("properties", properties);
+    tool.insert("inputSchema", schema);
+    return tool;
+}
+
+QJsonObject agentMcpQueryDefinition(QJsonObject tool, bool scoped) {
+    const auto name = tool.value("name").toString();
+    if (name == "quesail_connections" || name == "quesail_schemas" ||
+        name.startsWith("quesail_redis_") || name.startsWith("quesail_mongo_"))
+        return tool;
+    auto schema = tool.value("inputSchema").toObject();
+    auto properties = schema.value("properties").toObject();
+    properties.insert("session", QJsonObject{{"type", "string"}, {"description", "Optional pinned read-only session ID"}});
+    if (!scoped) {
+        QJsonArray required;
+        for (const auto &key : schema.value("required").toArray())
+            if (key != "connection") required.append(key);
+        schema.insert("required", required);
+    }
+    schema.insert("properties", properties);
+    tool.insert("inputSchema", schema);
+    return tool;
 }
 
 QJsonArray visibleAgentTools(const QString &workspace, const AgentScope &scope) {
     try {
         const auto configured = loadAgentPreferences(workspace);
         QJsonArray visible;
-        DatabaseKind driver = DatabaseKind::Unknown;
+        std::optional<ConnectionProfile> selected;
         if (!scope.connection.isEmpty() && QFileInfo(workspace).isFile()) {
-            for (const auto &profile : ProfileStore(workspace).load())
-                if (profile.id == scope.connection)
-                    driver = profile.driver;
+            for (const auto &profile : ProfileStore(workspace).load()) {
+                if (profile.id != scope.connection) continue;
+                selected = profile;
+                break;
+            }
         }
+        const auto policy = selected ? loadAgentPolicy(workspace) : QJsonObject{};
         const auto list = scope.connection.isEmpty() ? agentToolDefinitions() : scopedAgentToolDefinitions(scope);
         for (const auto &tool : list) {
             const auto name = tool.toObject().value("name").toString();
             if (configured.disabledTools.contains(name))
                 continue;
-            if (driver != DatabaseKind::Unknown && name != "quesail_connections") {
-                const bool redis = isRedisFamily(driver);
-                const bool mongo = isMongoFamily(driver);
-                if ((redis || mongo) && !name.startsWith(redis ? "quesail_redis_" : "quesail_mongo_"))
-                    continue;
-                if (!redis && !mongo && (name.startsWith("quesail_redis_") || name.startsWith("quesail_mongo_")))
-                    continue;
+            if (selected && name != "quesail_connections") {
+                const auto &profile = *selected;
+                const auto database = scope.database.isEmpty() ? profile.database : scope.database;
+                const auto permission = agentDatabasePermission(policy, profile, database);
+                if (permission == AgentPermission::Disabled) continue;
+                const bool read = agentAllowsRead(permission);
+                if (isRedisFamily(profile.driver)) {
+                    if (!read || !name.startsWith("quesail_redis_")) continue;
+                } else if (isMongoFamily(profile.driver)) {
+                    if (!name.startsWith("quesail_mongo_") || (!read && name != "quesail_mongo_collections"))
+                        continue;
+                } else {
+                    if (!agentSupportsSchema(profile) || name.startsWith("quesail_redis_") || name.startsWith("quesail_mongo_"))
+                        continue;
+                    if (name == "quesail_schemas" && !agentSupportsSchemaCatalog(profile))
+                        continue;
+                    if ((name == "quesail_sample" || name == "quesail_select") && (!read || !agentSupportsQuery(profile)))
+                        continue;
+                    if (name == "quesail_query" && (!read || (profile.driver != DatabaseKind::SQLite && !agentRemoteSqlAllowed(policy, profile))))
+                        continue;
+                }
             }
-            visible.append(tool);
+            visible.append(agentReadQueryDefinition(tool.toObject(), configured.queryStatementLimit));
         }
         return visible;
     } catch (const std::exception &) {
