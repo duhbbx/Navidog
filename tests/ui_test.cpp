@@ -1,5 +1,4 @@
 #include "task_center.hpp"
-#include <QDockWidget>
 #include "ssh_terminal.hpp"
 #include "ssh_pane.hpp"
 #include "redis_browser_pane.hpp"
@@ -200,8 +199,27 @@ private slots:
         auto *action = window.findChild<QAction *>("menuAiAssistant");
         QVERIFY(action);
         action->trigger();
-        auto *assistant = window.findChild<QDockWidget *>("aiAssistant");
+        auto *assistant = window.findChild<AiAssistant *>("aiAssistant");
         QVERIFY(assistant && assistant->isVisible());
+        auto *sidebar = window.findChild<QSplitter *>("aiWorkspaceSplitter");
+        auto *mode = assistant->findChild<QComboBox *>("aiMode");
+        auto *model = assistant->findChild<QComboBox *>("aiActiveModel");
+        auto *send = assistant->findChild<QPushButton *>("aiSend");
+        auto *expand = assistant->findChild<QPushButton *>("aiExpandConversation");
+        QVERIFY(sidebar && mode && model && send && expand);
+        QCOMPARE(sidebar->widget(1), static_cast<QWidget *>(assistant));
+        sidebar->setSizes({580, 330});
+        QCoreApplication::processEvents();
+        QCOMPARE(mode->geometry().center().y(), model->geometry().center().y());
+        QCOMPARE(model->geometry().center().y(), send->geometry().center().y());
+        expand->click();
+        QVERIFY(sidebar->widget(0)->isHidden());
+        expand->click();
+        QVERIFY(sidebar->widget(0)->isVisible());
+        action->trigger();
+        QVERIFY(assistant->isHidden());
+        action->trigger();
+        QVERIFY(assistant->isVisible());
         auto *question = assistant->findChild<QPlainTextEdit *>("aiQuestion");
         auto *attach = window.findChild<QAction *>("menuSendSelectionToAi");
         QVERIFY(attach);
@@ -282,16 +300,44 @@ private slots:
         QVERIFY(received.contains("fixture column missing"));
         QVERIFY(!received.contains("SELECT 99;"));
         assistant->findChild<QPushButton *>("aiStop")->click();
-        auto *turnHistory = assistant->findChild<QComboBox *>("aiHistory");
-        QCOMPARE(turnHistory->count(), 2);
-        QVERIFY(turnHistory->currentText().startsWith("未完成"));
+        auto *history = assistant->findChild<QPushButton *>("aiHistory");
+        QVERIFY(history && history->isEnabled());
         QVERIFY(assistant->findChild<QTextBrowser *>("aiResponse")->toPlainText().contains("已停止"));
-        turnHistory->setCurrentIndex(0);
+        history->click();
+        auto *historySearch = assistant->findChild<QLineEdit *>("aiHistorySearch");
+        auto *historyList = assistant->findChild<QListWidget *>("aiHistoryList");
+        QVERIFY(historySearch && historyList);
+        QCOMPARE(historyList->count(), 1);
+        historySearch->setText("没有匹配的内容");
+        QCOMPARE(historyList->item(0)->text(), QString("没有匹配的对话"));
+        historySearch->setText("测试 SQL");
+        QCOMPARE(historyList->count(), 1);
+        QCOMPARE(historyList->item(0)->text().section('\n', 0, 0), QString("写一条测试 SQL"));
+        assistant->findChild<QPushButton *>("aiHistoryPin")->click();
+        QVERIFY(historyList->item(0)->text().startsWith("置顶"));
+        if (const auto path = qEnvironmentVariable("QUESAIL_AI_ASSISTANT_CAPTURE"); !path.isEmpty()) {
+            QCoreApplication::processEvents();
+            QVERIFY(assistant->findChild<QFrame *>("aiHistoryPopup")->grab().save(QDir(path).filePath("ai-history.png")));
+        }
+        QTimer::singleShot(0, assistant, [assistant] {
+            auto *editor = assistant->findChild<QDialog *>("aiChatTextDialog");
+            QVERIFY(editor);
+            editor->findChild<QLineEdit *>("aiChatTextValue")->setText("SQL 草稿验证");
+            editor->findChild<QDialogButtonBox *>()->button(QDialogButtonBox::Save)->click();
+        });
+        assistant->findChild<QPushButton *>("aiHistoryRename")->click();
+        QCOMPARE(assistant->findChild<QLabel *>("aiConversationTitle")->text(), QString("SQL 草稿验证"));
+        history->click();
+        historySearch->setText("草稿验证");
+        QTest::keyClick(historySearch, Qt::Key_Return);
+        auto *prior = assistant->findChild<QPushButton *>("aiPreviousTurn");
+        QVERIFY(prior && prior->isEnabled());
+        prior->click();
         QVERIFY(open->isEnabled());
         auto prefs = quesail::loadAiAssistantPreferences(quesail::localStorePath(directory.path()));
         prefs.draftTarget = quesail::AiDraftTarget::MatchingEditor;
         quesail::saveAiAssistantPreferences(quesail::localStorePath(directory.path()), prefs);
-        static_cast<AiAssistant *>(assistant)->reloadModelSettings();
+        assistant->reloadModelSettings();
         const auto count = tabs->count();
         open->click();
         QCOMPARE(tabs->count(), count);
@@ -354,11 +400,24 @@ private slots:
         auto *assistant = new AiAssistant(dir.path(), [&] { return context; }, [] { return QVector<ConnectionProfile>{}; },
             [](const auto &, const auto &, auto) { return false; }, [](const auto &) { return false; },
             [](const auto &) { return std::optional<ConnectionProfile>{}; }, sessionSecrets, [] {}, [] {}, &host);
-        host.addDockWidget(Qt::RightDockWidgetArea, assistant);
+        host.setCentralWidget(assistant);
         host.show();
         host.activateWindow();
         auto *question = assistant->findChild<QPlainTextEdit *>("aiQuestion");
-        QVERIFY(question);
+        auto *modelPicker = assistant->findChild<QComboBox *>("aiActiveModel");
+        QVERIFY(question && modelPicker);
+        const auto manual = modelPicker->findText("手动输入模型 ID");
+        QVERIFY(manual >= 0);
+        QTimer::singleShot(0, assistant, [assistant] {
+            auto *editor = assistant->findChild<QDialog *>("aiChatTextDialog");
+            QVERIFY(editor);
+            editor->findChild<QLineEdit *>("aiChatTextValue")->setText("fixture-temporary-model");
+            editor->findChild<QDialogButtonBox *>()->button(QDialogButtonBox::Save)->click();
+        });
+        QVERIFY(QMetaObject::invokeMethod(modelPicker, "activated", Qt::DirectConnection, Q_ARG(int, manual)));
+        QCOMPARE(modelPicker->currentText(), QString("fixture-temporary-model"));
+        QCOMPARE(loadAiProfiles(workspace).entries.front().model, QString("fixture"));
+        QApplication::setActiveWindow(&host);
         question->setFocus();
         QTRY_VERIFY(question->hasFocus());
         QTest::keyClicks(question, "Inspect @cus");
@@ -385,6 +444,7 @@ private slots:
         assistant->findChild<QPushButton *>("aiSend")->click();
         QTRY_VERIFY(received.contains("fixture-template-instructions"));
         QVERIFY(received.contains("fixture-global-instructions"));
+        QVERIFY(received.contains("fixture-temporary-model"));
         QVERIFY(received.contains("fixture-preview"));
         QVERIFY(received.contains("customer_id"));
         QVERIFY(!received.contains("customers_private"));
@@ -412,7 +472,7 @@ private slots:
         MainWindow window(directory.path(), nullptr, nullptr, false);
         window.show();
         window.findChild<QAction *>("menuAiAssistant")->trigger();
-        auto *assistant = window.findChild<QDockWidget *>("aiAssistant");
+        auto *assistant = window.findChild<AiAssistant *>("aiAssistant");
         QVERIFY(assistant && !assistant->findChild<QPushButton *>("aiModelSettings"));
         const auto edit = [&](bool commit) {
             QTimer::singleShot(0, &window, [&window, &directory, commit] {
@@ -504,7 +564,7 @@ private slots:
         QCOMPARE(assistant->findChild<QComboBox *>("aiActiveModel")->currentData().toString(), second.id);
         QCOMPARE(assistant->findChild<QPlainTextEdit *>("aiQuestion")->font().pointSize(), 16);
         assistant->findChild<QPushButton *>("aiNewChat")->click();
-        QVERIFY(assistant->findChild<QComboBox *>("aiMode")->currentData().toBool());
+        QCOMPARE(assistant->findChild<QComboBox *>("aiMode")->currentData().toString(), QString("agent"));
     }
 
     void mcpPreferencesShowAndSaveCapabilities() {

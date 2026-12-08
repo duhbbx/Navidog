@@ -20,6 +20,7 @@ enum class CqlTableAction;
 }
 class ApplicationHelp;
 class AiAssistant;
+class QSplitter;
 class AgentMcpRuntime;
 class ConnectionController;
 class EditorSqlTools;
@@ -82,9 +83,12 @@ class MainWindow final : public QMainWindow {
     quesail::ui::TaskCenter* taskCenter_;
     std::unique_ptr<MetadataController> metadata_;
     AiAssistant *aiAssistant_ = nullptr;
+    QSplitter *aiWorkspaceSplitter_ = nullptr;
+    QList<int> aiWorkspaceSizes_;
     AgentMcpRuntime *mcpRuntime_ = nullptr;
     QHash<QString, quesail::AiProfileSecrets> aiSessionSecrets_;
     void openAiAssistant();
+    void toggleAiAssistant();
     std::unique_ptr<EditorSqlTools> editorSqlTools_;
     ConnectionController *connectionController_;
     QuerySessionController *querySessions_;

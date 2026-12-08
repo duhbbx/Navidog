@@ -12,6 +12,7 @@ public:
     explicit QuickEntryBar(QWidget *parent = nullptr);
 
     void setNewConnectionEnabled(bool enabled);
+    void setAiAssistantVisible(bool visible);
     void setSelectedCategory(const QString &kind);
     void setModelActions(const QList<QAction *> &actions);
 
@@ -27,7 +28,7 @@ signals:
     void aiRequested();
 
 private:
-    QToolButton *connectionButton_;
+    QToolButton *connectionButton_, *aiButton_;
     QMenu *modelMenu_;
     QHash<QString, QToolButton *> categoryButtons_;
 };

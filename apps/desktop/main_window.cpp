@@ -274,7 +274,11 @@ MainWindow::MainWindow(const QString &dataDirectory, QWidget *parent,
     });
 
     // 添加到工作区域
-    split->addWidget(workspace);
+    aiWorkspaceSplitter_ = new QSplitter(Qt::Horizontal);
+    aiWorkspaceSplitter_->setObjectName("aiWorkspaceSplitter");
+    aiWorkspaceSplitter_->setChildrenCollapsible(false);
+    aiWorkspaceSplitter_->addWidget(workspace);
+    split->addWidget(aiWorkspaceSplitter_);
     split->setSizes({260, 1120});
     rootLayout->addWidget(split);
     setCentralWidget(root);
@@ -529,7 +533,7 @@ MainWindow::MainWindow(const QString &dataDirectory, QWidget *parent,
             &MainWindow::showQuickBackup);
     connect(quickEntries_, &QuickEntryBar::automationRequested, this,
             &MainWindow::showQuickAutomation);
-    connect(quickEntries_, &QuickEntryBar::aiRequested, this, &MainWindow::openAiAssistant);
+    connect(quickEntries_, &QuickEntryBar::aiRequested, this, &MainWindow::toggleAiAssistant);
     connect(quickEntries_, &QuickEntryBar::biRequested, this,
             &MainWindow::showQuickBi);
     connect(navigation_, &NavigationPane::serverAccountsRequested, this,
@@ -996,13 +1000,37 @@ void MainWindow::openAiAssistant() {
             [this](const QString &id) { return connectionController_->authenticatedProfile(id); },
             aiSessionSecrets_, [this] { showSettings(aiSettingsCategory); },
             [this] { showSettings(mcpSettingsCategory); }, this);
-        addDockWidget(Qt::RightDockWidgetArea, aiAssistant_);
-        resizeDocks({aiAssistant_}, {405}, Qt::Horizontal);
+        aiWorkspaceSplitter_->addWidget(aiAssistant_);
+        aiWorkspaceSplitter_->setStretchFactor(0, 1);
+        aiWorkspaceSplitter_->setStretchFactor(1, 0);
+        aiWorkspaceSplitter_->setSizes({qMax(300, aiWorkspaceSplitter_->width() - 405), 405});
+        connect(aiAssistant_, &AiAssistant::expansionChanged, this, [this](bool expanded) {
+            auto *queries = aiWorkspaceSplitter_->widget(0);
+            if (expanded)
+                aiWorkspaceSizes_ = aiWorkspaceSplitter_->sizes();
+            queries->setVisible(!expanded);
+            if (!expanded && aiWorkspaceSizes_.size() == 2)
+                aiWorkspaceSplitter_->setSizes(aiWorkspaceSizes_);
+        });
         connect(tabs_, &QTabWidget::currentChanged, aiAssistant_, [this] { aiAssistant_->refreshContext(); });
     }
     aiAssistant_->show();
-    aiAssistant_->raise();
+    quickEntries_->setAiAssistantVisible(true);
+    if (auto *entry = findChild<QAction *>("menuAiAssistant"))
+        entry->setChecked(true);
     aiAssistant_->refreshContext();
+}
+
+void MainWindow::toggleAiAssistant() {
+    if (aiAssistant_ && !aiAssistant_->isHidden()) {
+        aiAssistant_->setExpanded(false);
+        aiAssistant_->hide();
+        quickEntries_->setAiAssistantVisible(false);
+        if (auto *entry = findChild<QAction *>("menuAiAssistant"))
+            entry->setChecked(false);
+    } else {
+        openAiAssistant();
+    }
 }
 
 void MainWindow::newQuery(const QString &sql, const QString &explicitProfile,
@@ -2851,8 +2879,9 @@ void MainWindow::setupMenus() {
     settings->setMenuRole(QAction::PreferencesRole);
     settings->setShortcut(QKeySequence("Ctrl+,"));
     tools->addSeparator();
-    auto *assistant = addIconAction(*tools, Icon::Message, "AI 助手", this, &MainWindow::openAiAssistant);
+    auto *assistant = addIconAction(*tools, Icon::Message, "AI 助手", this, &MainWindow::toggleAiAssistant);
     assistant->setObjectName("menuAiAssistant");
+    assistant->setCheckable(true);
     assistant->setShortcut(QKeySequence("Ctrl+Shift+I"));
     addIconAction(*query, Icon::Message, "发送 SQL 选区给 AI", this, [this] {
         openAiAssistant();

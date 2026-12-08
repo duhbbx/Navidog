@@ -2,7 +2,7 @@
 
 #include "quesail/metadata_cache.hpp"
 #include "quesail/ai_profiles.hpp"
-#include <QDockWidget>
+#include <QWidget>
 #include <QSet>
 #include <functional>
 
@@ -12,8 +12,11 @@ class QTextBrowser;
 class QStackedWidget;
 class QPushButton;
 class QCheckBox;
-class QComboBox;
-namespace quesail { class AiAgent; class AiLocalCli; }
+class QFrame;
+class QLineEdit;
+class QListWidget;
+class QTimer;
+namespace quesail { class AiAgent; class AiLocalCli; namespace ui { class ContextSelect; } }
 
 struct AiQueryContext {
     QString profileId, profileName, identity, database, schema, selection;
@@ -23,7 +26,8 @@ struct AiQueryContext {
     QJsonObject result;
 };
 
-class AiAssistant final : public QDockWidget {
+class AiAssistant final : public QWidget {
+    Q_OBJECT
 public:
     using Context = std::function<AiQueryContext()>;
     using Profiles = std::function<QVector<quesail::ConnectionProfile>()>;
@@ -38,10 +42,34 @@ public:
     void refreshContext();
     void reloadModelSettings();
     void includeEditorSelection(bool fixError = false);
+    void setExpanded(bool expanded);
+
+signals:
+    void expansionChanged(bool expanded);
+
+protected:
+    void showEvent(QShowEvent *event) override;
+    void hideEvent(QHideEvent *event) override;
+    void resizeEvent(QResizeEvent *event) override;
 
 private:
     QWidget *createQuestionPage();
-    QWidget *createToolsPage();
+    void beginConversation();
+    void openHistory();
+    void updateHistoryItems();
+    void selectConversation(const QString &session);
+    void renameConversation(const QString &session);
+    void pinConversation(const QString &session);
+    void deleteConversation(const QString &session);
+    void reopenQuestion(const QString &session);
+    QString conversationTitle(const QString &session) const;
+    void updateConversationHeader();
+    int adjacentTurn(int direction) const;
+    void editModelId();
+    void editReasoning();
+    QString activeModelName(const quesail::AiProfile &profile) const;
+    bool agentMode() const;
+    void setDefaultMode();
     void showReviews();
     void showRequestPreview();
     void send();
@@ -84,7 +112,8 @@ private:
     Credentials credentials_;
     struct Turn {
         AiQueryContext context;
-        QString modelId, session, question, answer, timestamp, error, trace;
+        QString modelId, modelName, session, title, question, answer, timestamp, error, trace;
+        bool pinned = false;
     };
     QVector<Turn> turns_;
     std::optional<Turn> pending_;
@@ -94,17 +123,23 @@ private:
     quesail::AiCompletion *client_;
     quesail::AiAgent *agent_;
     quesail::AiLocalCli *local_;
-    QLabel *contextIcon_, *contextLabel_, *status_, *toolsStatus_, *asked_;
+    QLabel *contextIcon_, *contextLabel_, *status_, *asked_, *conversationTitle_;
     QPlainTextEdit *question_, *trace_;
     QTextBrowser *answer_;
     QStackedWidget *results_;
     QWidget *empty_, *replyPage_;
     QCheckBox *includeSelection_, *includeSchema_, *includeHistory_, *includeError_, *includeResult_, *keepHistory_;
-    QComboBox *mode_, *modelPicker_, *task_;
+    quesail::ui::ContextSelect *mode_, *modelPicker_;
     QLabel *attachmentsLabel_;
     QWidget *editorAttachmentRow_;
     QLabel *editorAttachmentLabel_;
-    QComboBox *history_;
+    QTimer *refreshTimer_;
+    int selectedTurn_ = -1;
+    QFrame *historyPopup_ = nullptr;
+    QLineEdit *historySearch_;
+    QListWidget *historyList_;
+    QPushButton *historyButton_, *expandButton_, *previousTurn_, *nextTurn_;
+    QHash<QString, QString> requestModels_, requestReasoning_;
     QPushButton *preview_, *send_, *stop_, *openSql_, *clear_, *newChat_, *attach_, *copy_, *export_;
     QAction *sendShortcut_ = nullptr;
 };

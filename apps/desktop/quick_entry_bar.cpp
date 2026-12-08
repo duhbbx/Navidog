@@ -62,8 +62,9 @@ QuickEntryBar::QuickEntryBar(QWidget *parent) : OverflowStrip(parent) {
     connect(addAction("BI", "openBi", Icon::Bi), &QToolButton::clicked,
             this, &QuickEntryBar::biRequested);
 
-    connect(addAction("AI 助手", "openAiAssistant", Icon::Message), &QToolButton::clicked,
-            this, &QuickEntryBar::aiRequested);
+    aiButton_ = addAction("AI 助手", "openAiAssistant", Icon::Message);
+    aiButton_->setCheckable(true);
+    connect(aiButton_, &QToolButton::clicked, this, &QuickEntryBar::aiRequested);
 
     complete(actions);
     row()->addStretch();
@@ -73,6 +74,11 @@ void QuickEntryBar::setNewConnectionEnabled(bool enabled) {
     connectionButton_->setEnabled(enabled);
 }
 
+
+void QuickEntryBar::setAiAssistantVisible(bool visible) {
+    aiButton_->setChecked(visible);
+    aiButton_->setToolTip(visible ? QStringLiteral("隐藏 AI 助手") : QStringLiteral("显示 AI 助手"));
+}
 
 void QuickEntryBar::setSelectedCategory(const QString &kind) {
     for (auto entry = categoryButtons_.cbegin(); entry != categoryButtons_.cend(); ++entry) {
