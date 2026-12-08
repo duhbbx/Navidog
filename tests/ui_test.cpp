@@ -1043,7 +1043,8 @@ printf '%s\n' '{"type":"item.completed","item":{"type":"agent_message","text":"C
         QCOMPARE(example->findChild<QLabel *>("aiSqlTitle")->text(), QString("SQL 草稿"));
         QCOMPARE(example->findChild<QPlainTextEdit *>("aiSqlText")->toPlainText(), sampleSql + "\n\n" + extraSampleSql);
         auto *openExample = example->findChild<QPushButton *>("aiOpenDraft");
-        QVERIFY(openExample && openExample->isVisible() && openExample->isEnabled());
+        QVERIFY(openExample);
+        QTRY_VERIFY(openExample->isVisible() && openExample->isEnabled());
         openExample->click();
         auto *exampleTab = qobject_cast<QueryPane *>(tabs->currentWidget());
         QVERIFY(exampleTab && exampleTab != original);
