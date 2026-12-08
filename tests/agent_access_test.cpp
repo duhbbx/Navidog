@@ -1637,7 +1637,7 @@ private slots:
                 complete({{{"state", "failed"}, {"dispatched", true}, {"rolledBack", true},
                            {"executionUnknown", true}, {"committed", false},
                            {"failedStatement", 2}, {"rows", QJsonArray{"private-row-fixture"}},
-                           {"detail", QString(7000, 'v')}}, {}, {}}, true);
+                           {"detail", QStringLiteral("Original database error. ") + QString(7000, 'v')}}, {}, {}}, true);
             });
         QTRY_COMPARE(completed.size(), 1);
         QCOMPARE(requests.size(), 3);
@@ -1651,7 +1651,8 @@ private slots:
         QVERIFY(summary.contains("\"failedStatement\":2"));
         QVERIFY(summary.contains("\"canRetry\":false"));
         QVERIFY(!summary.contains("private-row-fixture"));
-        QVERIFY(!summary.contains(QString(100, 'v')));
+        QVERIFY(summary.contains("Original database error."));
+        QVERIFY(!summary.contains(QString(680, 'v')));
         const auto lastTool = requests.last().value("messages").toArray().last().toObject();
         const auto denied = QJsonDocument::fromJson(lastTool.value("content").toString().toUtf8()).object();
         QCOMPARE(denied.value("error").toObject().value("code").toString(), QString("SQL_ALREADY_DISPATCHED"));
