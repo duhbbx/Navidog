@@ -698,6 +698,9 @@ printf '%s\n' '{"type":"item.completed","item":{"type":"agent_message","text":"C
             clients->setCurrentIndex(2);
             const auto config = QJsonDocument::fromJson(tabs->findChild<QPlainTextEdit *>("mcpConfigPreview")->toPlainText().toUtf8()).object();
             QCOMPARE(config.value("servers").toObject().value("quesail").toObject().value("type").toString(), QString("stdio"));
+            clients->setCurrentIndex(3);
+            const auto codex = tabs->findChild<QPlainTextEdit *>("mcpConfigPreview")->toPlainText();
+            QVERIFY(codex.contains("[mcp_servers.quesail]") && codex.contains("quesail-cli"));
             tabs->findChild<QSpinBox *>("mcpQueryTimeout")->setValue(25);
             if (const auto path = qEnvironmentVariable("QUESAIL_AI_PREFERENCES_CAPTURE"); !path.isEmpty()) {
                 QCoreApplication::processEvents();
@@ -709,13 +712,25 @@ printf '%s\n' '{"type":"item.completed","item":{"type":"agent_message","text":"C
             QCOMPARE(matches.size(), 1);
             matches.front()->setCheckState(0, Qt::Unchecked);
             tabs->setCurrentIndex(2);
+            auto *defaultPermission = tabs->currentWidget()->findChild<QComboBox *>("mcpDefaultPermission");
+            auto *overridePermission = tabs->currentWidget()->findChild<QComboBox *>("mcpConnectionPermission");
+            auto *driverIcon = tabs->currentWidget()->findChild<QLabel *>("mcpConnectionDriverIcon");
+            QVERIFY(defaultPermission && overridePermission && driverIcon);
+            QCOMPARE(overridePermission->currentData().toInt(), int(AgentPermission::Inherit));
+            QCOMPARE(driverIcon->pixmap().toImage(), quesail::ui::databaseIcon(connection.driver).pixmap(22, 22).toImage());
+            defaultPermission->setCurrentIndex(defaultPermission->findData(int(AgentPermission::DataWrite)));
             for (auto *select : tabs->currentWidget()->findChildren<QComboBox *>())
                 if (select->accessibleName().startsWith(connection.name)) select->setCurrentIndex(select->findData(int(AgentPermission::ReadOnly)));
+            if (const auto path = qEnvironmentVariable("QUESAIL_AI_PREFERENCES_CAPTURE"); !path.isEmpty()) {
+                QCoreApplication::processEvents();
+                QVERIFY(dialog->grab().save(QDir(path).filePath("mcp-permissions.png")));
+            }
             dialog->findChild<QDialogButtonBox *>()->button(QDialogButtonBox::Save)->click();
         });
         window.findChild<QAction *>("applicationSettingsAction")->trigger();
         QCOMPARE(loadAgentPreferences(workspace).queryTimeoutSeconds, 25);
         QVERIFY(loadAgentPreferences(workspace).disabledTools.contains("quesail_query"));
+        QCOMPARE(agentDefaultPermission(loadAgentPolicy(workspace)), AgentPermission::DataWrite);
         QCOMPARE(agentPermission(loadAgentPolicy(workspace), connection), AgentPermission::ReadOnly);
     }
 

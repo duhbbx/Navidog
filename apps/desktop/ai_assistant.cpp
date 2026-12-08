@@ -1182,8 +1182,10 @@ QWidget *AiAssistant::createQuestionPage() {
             "quesail_query tool for one read-only query, then explain its actual result. If the tool or scope "
             "cannot execute the SQL, explain the limitation without claiming execution.");
     addMode(Icon::Protection, "agent/review", "Agent", "申请写入审核", "agent",
-            "When the current user explicitly requests a database change, use quesail_propose_sql to submit "
-            "one supported statement for human approval. A proposal does not execute the statement.");
+            "When the current user explicitly requests a database change, confirm the current target using "
+            "quesail_connections, which is bound to the active conversation. Submit related supported changes "
+            "in one ordered script using quesail_propose_sql, up to 12 statements when the permission allows it. "
+            "Report the pending review instead of claiming the script ran.");
     connect(mode_, qOverload<int>(&QComboBox::currentIndexChanged), this, [this] {
         mode_->setToolTip(mode_->currentText());
         refreshContext();
@@ -1801,8 +1803,15 @@ void AiAssistant::showReviews() {
     QJsonObject current;
     const auto show = [&] {
         current = queue.currentIndex() < 0 ? QJsonObject{} : records.at(queue.currentIndex()).toObject();
-        scope->setText(QStringList{current.value("name").toString(), current.value("database").toString(),
-                                  current.value("schema").toString()}.filter(QRegularExpression(".+")).join(" / "));
+        auto target = QStringList{current.value("name").toString(), current.value("database").toString(),
+                                  current.value("schema").toString()}.filter(QRegularExpression(".+")).join(" / ");
+        if (!current.isEmpty()) {
+            const auto count = current.value("statements").toInt(1);
+            target += QString(" · %1 条语句").arg(count);
+            if (count > 1)
+                target += "\n脚本依次执行，遇错停止。已执行语句遵循连接的事务设置。";
+        }
+        scope->setText(target);
         reason->setText(current.value("reason").toString());
         sql.setPlainText(current.value("sql").toString());
         approve.setEnabled(current.value("state") == "pending");
@@ -2048,12 +2057,13 @@ void AiAssistant::send() {
                 return;
             }
             if (requestWriteReview &&
-                (!agentWriteReviewAllowed(policy, *active) || loadAgentPreferences(workspace).disabledTools.contains("quesail_propose_sql"))) {
-                setStatus("请在首选项 → MCP 中为此连接启用「允许提交写入审核」及对应工具。");
+                (agentReviewPermission(policy, *active, context.database.isEmpty() ? active->database : context.database) == AgentPermission::Disabled ||
+                 loadAgentPreferences(workspace).disabledTools.contains("quesail_propose_sql"))) {
+                setStatus("请在首选项 → MCP → 连接授权中为当前库启用「数据读写」或「完全访问」，并启用 SQL 审核工具。");
                 return;
             }
             if (mode_->currentData().toString() == "agent/execute") {
-                if (permission != AgentPermission::ReadOnly) {
+                if (!agentAllowsRead(permission)) {
                     setStatus("请在首选项 → MCP → 连接授权中为此连接启用只读查询。");
                     return;
                 }

@@ -16,6 +16,7 @@
 #include <QJsonDocument>
 #include <QProcess>
 #include <QScrollArea>
+#include <QSignalBlocker>
 #include <QStandardItemModel>
 
 using namespace quesail;
@@ -29,6 +30,21 @@ QLabel *label(const QString &text = {}) {
     result->setTextInteractionFlags(Qt::TextSelectableByMouse);
     result->setWordWrap(true);
     return result;
+}
+
+QString permissionLabel(AgentPermission mode) {
+    switch (mode) {
+    case AgentPermission::Inherit: return "继承";
+    case AgentPermission::Schema: return "仅结构";
+    case AgentPermission::ReadOnly: return "只读";
+    case AgentPermission::DataWrite: return "数据读写";
+    case AgentPermission::FullAccess: return "完全访问";
+    default: return "关闭";
+    }
+}
+
+void addPermission(Select *select, AgentPermission permission) {
+    select->addItem(permissionLabel(permission), int(permission));
 }
 
 void showAudit(QWidget *parent, const QString &workspace) {
@@ -120,6 +136,7 @@ QString toolDescription(const QString &name, const QString &fallback) {
     static const QHash<QString, QString> descriptions{
         {"quesail_connections", "列出已授权的连接"}, {"quesail_objects", "浏览表和视图"},
         {"quesail_context", "读取用于模型上下文的表结构"}, {"quesail_describe", "查看字段、注释和主键"},
+        {"quesail_table_objects", "通过 Quesail 目录读取表的索引、触发器和约束"},
         {"quesail_query", "执行一条受限只读查询"}, {"quesail_sample", "读取指定列的少量示例数据"},
         {"quesail_select", "按条件筛选、排序或聚合"}, {"quesail_open_session", "建立固定的只读快照"},
         {"quesail_close_session", "释放只读快照"}, {"quesail_redis_scan", "分页查找 Redis 键"},
@@ -186,12 +203,6 @@ public:
                 optionsChanged_ = false;
             }
             if (grantsChanged_) {
-                for (const auto &row : grants_) {
-                    setAgentPermission(policy_, row.profile, AgentPermission(row.permission->currentData().toInt()));
-                    setAgentDatabaseScopes(policy_, row.profile, row.scopes);
-                    setAgentWriteReview(policy_, row.profile, row.review->isChecked());
-                    setAgentRemoteSql(policy_, row.profile, row.remote->isChecked());
-                }
                 saveAgentPolicy(workspace_, policy_);
                 grantsChanged_ = false;
             }
@@ -300,7 +311,7 @@ private:
         boxLayout->setContentsMargins(0, 0, 0, 0);
         boxLayout->addWidget(clientRow);
         boxLayout->addWidget(preview);
-        form->addRow("接入配置", box, "HTTP 令牌仅在复制配置时加入。数据库访问范围在「连接授权」中设置。", true);
+        form->addRow("接入配置", box, "Codex 等客户端统一连接 Quesail MCP。服务使用 Quesail 已配置的数据库驱动和连接授权。HTTP 令牌在复制配置时加入。", true);
         connect(timeout_, qOverload<int>(&QSpinBox::valueChanged), this, [this] { optionsChanged_ = true; });
         const auto refresh = [this, transport, runtimeActions, port, start, address, client, copy, preview] {
             const bool http = transport->currentData().toBool();
@@ -428,8 +439,23 @@ private:
         page->setObjectName("settingsPage");
         auto *layout = new QVBoxLayout(page);
         layout->setContentsMargins(2, 12, 3, 0);
-        layout->addWidget(label("选择「执行只读查询」可让 Agent 读取已授权范围。远程 SQL 还需勾选「允许执行受限 SELECT」。"));
-        layout->addWidget(label("勾选「允许提交写入审核」后，Agent 可提交一条 SQL，由你在桌面审核并执行。"));
+        auto *defaults = new QFrame;
+        defaults->setObjectName("preferenceGroup");
+        auto *global = new QGridLayout(defaults);
+        global->setContentsMargins(12, 8, 12, 8);
+        global->addWidget(heading("MCP 全局默认权限"), 0, 0);
+        global->setColumnStretch(0, 1);
+        auto *defaultPermission = new Select;
+        defaultPermission->setObjectName("mcpDefaultPermission");
+        defaultPermission->setAccessibleName("MCP 全局默认权限");
+        for (const auto mode : {AgentPermission::Disabled, AgentPermission::ReadOnly, AgentPermission::DataWrite, AgentPermission::FullAccess})
+            addPermission(defaultPermission, mode);
+        defaultPermission->setCurrentIndex(defaultPermission->findData(int(agentDefaultPermission(policy_))));
+        global->addWidget(defaultPermission, 0, 1);
+        auto *description = label();
+        description->setObjectName("preferenceHelp");
+        global->addWidget(description, 1, 0, 1, 2);
+        layout->addWidget(defaults);
         auto *filters = new QHBoxLayout;
         auto *search = new TextInput;
         search->setPlaceholderText("搜索连接、数据库或驱动");
@@ -452,31 +478,35 @@ private:
             auto *grid = new QGridLayout(panel);
             grid->setContentsMargins(10, 6, 10, 6);
             auto *icon = new QLabel;
-            icon->setPixmap(quickActionIcon(Icon::Database, false).pixmap(16));
+            icon->setPixmap(databaseIcon(profile.driver).pixmap(22, 22));
+            icon->setObjectName("mcpConnectionDriverIcon");
             grid->addWidget(icon, 0, 0);
             auto *name = label(profile.name);
             name->setObjectName("preferenceLabel");
             grid->addWidget(name, 0, 1);
-            auto *type = label(databaseKindName(profile.driver));
-            type->setObjectName("preferenceHelp");
-            grid->addWidget(type, 1, 1);
             grid->setColumnStretch(1, 1);
             auto *permission = new Select;
             permission->setAccessibleName(profile.name + " · MCP 权限");
-            permission->addItem("关闭", int(AgentPermission::Disabled));
-            if (agentSupportsSchema(profile)) permission->addItem("仅结构", int(AgentPermission::Schema));
-            if (agentSupportsQuery(profile)) permission->addItem("执行只读查询", int(AgentPermission::ReadOnly));
-            permission->setCurrentIndex(permission->findData(int(agentPermission(policy_, profile))));
-            permission->setEnabled(permission->count() > 1);
+            permission->setObjectName("mcpConnectionPermission");
+            addPermission(permission, AgentPermission::Inherit);
+            addPermission(permission, AgentPermission::Disabled);
+            if (agentSupportsSchema(profile)) addPermission(permission, AgentPermission::Schema);
+            if (agentSupportsQuery(profile)) addPermission(permission, AgentPermission::ReadOnly);
+            if (agentSupportsWriteReview(profile)) {
+                addPermission(permission, AgentPermission::DataWrite);
+                addPermission(permission, AgentPermission::FullAccess);
+            }
+            permission->setCurrentIndex(qMax(0, permission->findData(int(agentConnectionPermission(policy_, profile)))));
+            permission->setEnabled(agentSupportsSchema(profile));
             grid->addWidget(permission, 0, 2);
             auto *scope = action("数据库范围", Icon::Filter);
             scope->setVisible(agentSupportsDatabaseScopes(profile.driver));
             grid->addWidget(scope, 0, 3);
             auto *effective = label();
             effective->setObjectName("preferenceHelp");
-            grid->addWidget(effective, 1, 2, 1, 2);
+            grid->addWidget(effective, 1, 1, 1, 3);
             auto *options = new QHBoxLayout;
-            auto *review = new CheckBox("允许提交写入审核", panel);
+            auto *review = new CheckBox("保留旧版单条写入审核", panel);
             review->setVisible(agentSupportsWriteReview(profile));
             review->setChecked(agentWriteReviewAllowed(policy_, profile));
             options->addWidget(review);
@@ -495,18 +525,26 @@ private:
             rows->addWidget(panel);
             connect(scope, &QPushButton::clicked, this, [this, index] {
                 auto &row = grants_[index];
-                if (editAgentDatabaseScopes(this, row.profile.database,
-                    row.permission->currentData().toInt() == int(AgentPermission::ReadOnly), row.scopes)) {
+                if (editAgentDatabaseScopes(this, row.profile.database, agentPermission(policy_, row.profile), row.scopes)) {
+                    if (agentConnectionPermission(policy_, row.profile) == AgentPermission::Inherit)
+                        setAgentPermission(policy_, row.profile, AgentPermission::Inherit);
+                    setAgentDatabaseScopes(policy_, row.profile, row.scopes);
                     grantsChanged_ = true;
                     updateGrant(row);
                 }
             });
-            const auto executionGrantChanged = [this, index] {
+            connect(review, &QCheckBox::toggled, this, [this, index](bool enabled) {
+                auto &row = grants_[index];
+                setAgentWriteReview(policy_, row.profile, enabled);
                 grantsChanged_ = true;
-                updateGrant(grants_.at(index));
-            };
-            connect(review, &QCheckBox::toggled, this, executionGrantChanged);
-            connect(remote, &QCheckBox::toggled, this, executionGrantChanged);
+                updateGrant(row);
+            });
+            connect(remote, &QCheckBox::toggled, this, [this, index](bool enabled) {
+                auto &row = grants_[index];
+                setAgentRemoteSql(policy_, row.profile, enabled);
+                grantsChanged_ = true;
+                updateGrant(row);
+            });
             updateGrant(grants_.last());
         }
         rows->addStretch();
@@ -516,7 +554,7 @@ private:
             const auto query = search->text().trimmed();
             for (auto &row : grants_) {
                 updateGrant(row);
-                const auto permission = AgentPermission(row.permission->currentData().toInt());
+                const auto permission = agentPermission(policy_, row.profile);
                 bool found = row.profile.name.contains(query, Qt::CaseInsensitive) ||
                     databaseKindName(row.profile.driver).contains(query, Qt::CaseInsensitive) ||
                     row.profile.database.contains(query, Qt::CaseInsensitive);
@@ -528,36 +566,69 @@ private:
             empty->setText(grants_.isEmpty() ? "创建连接后可在这里授权。" : "没有符合条件的连接。");
             empty->setVisible(visible == 0);
         };
-        for (const auto &row : std::as_const(grants_)) {
-            connect(row.permission, qOverload<int>(&QComboBox::currentIndexChanged), this, [this, refresh] {
+        for (int index = 0; index < grants_.size(); ++index) {
+            connect(grants_[index].permission, qOverload<int>(&QComboBox::currentIndexChanged), this, [this, index, refresh] {
+                auto &row = grants_[index];
+                const auto mode = AgentPermission(row.permission->currentData().toInt());
+                setAgentPermission(policy_, row.profile, mode);
+                setAgentDatabaseScopes(policy_, row.profile, row.scopes);
+                if (mode == AgentPermission::ReadOnly) {
+                    setAgentWriteReview(policy_, row.profile, false);
+                    setAgentRemoteSql(policy_, row.profile, true);
+                }
                 grantsChanged_ = true;
                 refresh();
             });
         }
+        const auto updateDefault = [this, defaultPermission, description, refresh] {
+            const auto mode = AgentPermission(defaultPermission->currentData().toInt());
+            QString help;
+            switch (mode) {
+            case AgentPermission::ReadOnly: help = "允许读取结构和驱动支持的只读查询。"; break;
+            case AgentPermission::DataWrite: help = "允许查询及提交有范围限制的 INSERT、UPDATE 和 DELETE 脚本。写入在桌面审核后执行。"; break;
+            case AgentPermission::FullAccess: help = "允许提交包括建表、索引、触发器和全表变更的受支持脚本。执行仍由桌面审核确认。"; break;
+            default: help = "继承此设置的连接暂未授权。"; break;
+            }
+            description->setText(help + " 连接可单独覆盖此权限。");
+            refresh();
+        };
+        connect(defaultPermission, qOverload<int>(&QComboBox::currentIndexChanged), this, [this, defaultPermission, updateDefault] {
+            setAgentDefaultPermission(policy_, AgentPermission(defaultPermission->currentData().toInt()));
+            grantsChanged_ = true;
+            updateDefault();
+        });
         connect(search, &QLineEdit::textChanged, page, refresh);
         connect(allowed, &QCheckBox::toggled, page, refresh);
-        refresh();
+        updateDefault();
         return page;
     }
 
-    static void updateGrant(const GrantRow &row) {
-        const auto permission = AgentPermission(row.permission->currentData().toInt());
+    void updateGrant(const GrantRow &row) const {
+        const auto permission = agentPermission(policy_, row.profile);
+        const auto selected = agentConnectionPermission(policy_, row.profile);
         const bool granted = permission != AgentPermission::Disabled;
-        const bool query = permission == AgentPermission::ReadOnly;
+        const QSignalBlocker reviewBlocker(row.review);
+        const QSignalBlocker remoteBlocker(row.remote);
         row.scope->setEnabled(granted);
-        row.review->setEnabled(query);
-        row.remote->setEnabled(query);
+        const bool legacyReview = selected == AgentPermission::ReadOnly && agentWriteReviewAllowed(policy_, row.profile);
+        row.review->setVisible(legacyReview);
+        row.review->setChecked(legacyReview);
+        row.remote->setVisible(selected == AgentPermission::ReadOnly &&
+            (row.profile.driver == DatabaseKind::PostgreSQL || row.profile.driver == DatabaseKind::MySQL ||
+             row.profile.driver == DatabaseKind::MariaDB));
+        row.remote->setChecked(agentRemoteSqlAllowed(policy_, row.profile));
+        const auto driver = databaseKindName(row.profile.driver);
         if (!granted) {
-            row.effective->setText(row.permission->isEnabled() ? "未授权" : "驱动不提供 MCP 访问");
+            const auto detail = row.permission->isEnabled() ? QStringLiteral("未授权") : QStringLiteral("驱动不提供 MCP 访问");
+            row.effective->setText(QString("%1 · %2").arg(driver, detail));
             return;
         }
         const auto scope = row.scopes.isEmpty() ? QStringLiteral("连接默认数据库") :
             QString("已指定 %1 个数据库").arg(row.scopes.size());
-        QStringList grants{scope};
-        if (query && (row.profile.driver == DatabaseKind::SQLite || row.remote->isChecked()))
-            grants.append("可执行受限 SQL");
-        if (query && row.review->isChecked())
-            grants.append("可提交写入审核");
+        const auto source = selected == AgentPermission::Inherit ? "全局默认" : "连接设置";
+        QStringList grants{driver, QString("%1（%2）").arg(permissionLabel(permission), source), scope};
+        if (legacyReview)
+            grants.append("旧版单条写入审核");
         row.effective->setText(grants.join(" · "));
     }
 };
@@ -643,7 +714,7 @@ QWidget *createAgentMcpSettings(AgentMcpRuntime &runtime, const QVector<Connecti
     save = [page] { return page->save(); };
     return page;
 }
-bool editAgentDatabaseScopes(QWidget *parent, const QString &initial, bool readPermission, QJsonObject &scopes) {
+bool editAgentDatabaseScopes(QWidget *parent, const QString &initial, AgentPermission maximum, QJsonObject &scopes) {
     Dialog dialog(parent);
     dialog.setWindowTitle("授权数据库范围");
     dialog.resize(540, 390);
@@ -658,9 +729,10 @@ bool editAgentDatabaseScopes(QWidget *parent, const QString &initial, bool readP
     entry->setPlaceholderText(initial.isEmpty() ? "数据库名称" : initial);
     entry->setMaxLength(256);
     auto *permission = new Select;
-    permission->addItem("仅结构", "schema");
-    if (readPermission)
-        permission->addItem("只读查询", "read-only");
+    permission->addItem("继承连接权限", "inherit");
+    for (const auto mode : {AgentPermission::Schema, AgentPermission::ReadOnly, AgentPermission::DataWrite, AgentPermission::FullAccess})
+        if (mode <= maximum)
+            permission->addItem(permissionLabel(mode), agentPermissionKey(mode));
     auto *add = new PushButton("加入范围");
     auto *remove = new PushButton("移除");
     auto *row = new QHBoxLayout;
@@ -673,8 +745,11 @@ bool editAgentDatabaseScopes(QWidget *parent, const QString &initial, bool readP
     layout->addWidget(buttons);
     const auto populate = [&] {
         list->clear();
-        for (auto it = working.begin(); it != working.end(); ++it)
-            new QTreeWidgetItem(list, {it.key(), it.value() == "read-only" && readPermission ? "只读查询" : "仅结构"});
+        for (auto it = working.begin(); it != working.end(); ++it) {
+            const auto key = it.value().toString();
+            const auto index = permission->findData(key);
+            new QTreeWidgetItem(list, {it.key(), index >= 0 ? permission->itemText(index) : permissionLabel(maximum)});
+        }
     };
     populate();
     QObject::connect(add, &QPushButton::clicked, &dialog, [&] {

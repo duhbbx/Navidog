@@ -308,7 +308,7 @@ void QuerySessionController::dispatch(QueryPane &pane, const QString &sql, Mode 
         pane.setSafetyReviewPending(true);
         emit statusChanged("正在检查写入风险…");
         safety_.assess(target, options.schema, sql, options.bindings, policy, measure, false, stop,
-            [this, alive, target, sql, limits, options, stop, policy, revision, scopeDatabase, source]
+            [this, alive, target, sql, limits, options, stop, policy, revision, scopeDatabase, source, review]
             (QuerySafetyController::Findings findings) {
                 const auto valid = [&] {
                     return alive && safetyReviews_.value(alive.data()) == stop &&
@@ -341,6 +341,23 @@ void QuerySessionController::dispatch(QueryPane &pane, const QString &sql, Mode 
                     }
                     emit statusChanged(confirmed ? "SQL 或连接上下文已改变，请重新运行" : "已取消危险语句执行");
                     return;
+                }
+                if (!review.isEmpty()) {
+                    const auto reviewWorkspace = alive->property("aiReviewWorkspace").toString();
+                    const auto *liveProfile = profileFor(target.id);
+                    bool authorized = false;
+                    try {
+                        authorized = liveProfile && connections_.sshEnvironment(*liveProfile) != quesail::SshEnvironment::Production &&
+                            quesail::canExecuteAgentReview(reviewWorkspace, review, sql, *liveProfile,
+                                quesail::metadataDatabase(*liveProfile, scopeDatabase), options.schema);
+                        if (!authorized)
+                            quesail::updateAgentReviewResult(reviewWorkspace, review, "cancelled");
+                    } catch (const std::exception &) {}
+                    if (!authorized) {
+                        alive->setProperty("aiReviewId", QString());
+                        emit statusChanged("MCP 授权已变化，请重新提交 SQL 审核。");
+                        return;
+                    }
                 }
                 alive->editor->setLiveSafetyMarks({});
                 execute(*alive, target, sql, limits, options, source);

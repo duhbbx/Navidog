@@ -72,7 +72,7 @@ QJsonArray visibleAgentTools(const QString &workspace, const AgentScope &scope) 
             const auto name = tool.toObject().value("name").toString();
             if (configured.disabledTools.contains(name))
                 continue;
-            if (driver != DatabaseKind::Unknown) {
+            if (driver != DatabaseKind::Unknown && name != "quesail_connections") {
                 const bool redis = isRedisFamily(driver);
                 const bool mongo = isMongoFamily(driver);
                 if ((redis || mongo) && !name.startsWith(redis ? "quesail_redis_" : "quesail_mongo_"))

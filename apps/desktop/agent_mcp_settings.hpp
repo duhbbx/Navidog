@@ -3,7 +3,7 @@
 #include <QObject>
 #include <QString>
 #include <functional>
-#include "quesail/types.hpp"
+#include "quesail/agent_access.hpp"
 
 class QWidget;
 class QProcess;
@@ -32,4 +32,4 @@ private:
 
 QWidget *createAgentMcpSettings(AgentMcpRuntime &runtime, const QVector<quesail::ConnectionProfile> &profiles,
                                std::function<bool()> &save, QWidget *parent = nullptr);
-bool editAgentDatabaseScopes(QWidget *parent, const QString &initial, bool readPermission, QJsonObject &scopes);
+bool editAgentDatabaseScopes(QWidget *parent, const QString &initial, quesail::AgentPermission permission, QJsonObject &scopes);

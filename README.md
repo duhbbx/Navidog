@@ -13,6 +13,7 @@ Quesail is a native database workbench built with C++ and Qt Widgets. Manage con
 
 [0.57.43 TiDB object operations and table constraints](docs/release-0.57.43.md)
 
+- [0.58.93 MCP permission defaults and SQL script review](docs/release-0.58.93.md)
 - [0.58.92 SQL review from local AI models](docs/release-0.58.92.md)
 - [0.58.91 Streaming AI conversations and SQL execution permissions](docs/release-0.58.91.md)
 - [0.58.90 Embedded AI sidebar and conversation controls](docs/release-0.58.90.md)

@@ -2,6 +2,7 @@
 #include "quesail/agent_management.hpp"
 #include "quesail/database_sql.hpp"
 #include "quesail/profile_store.hpp"
+#include "quesail/query_safety.hpp"
 #include "quesail/secret_store.hpp"
 #include <QDateTime>
 #include <QFileInfo>
@@ -13,6 +14,7 @@ namespace quesail {
 namespace {
 constexpr auto reviewStore = "agent-sql-review-v2";
 constexpr int queueLimit = 24;
+constexpr int scriptBytes = 12000;
 constexpr qint64 lifetime = 60 * 60 * 1000;
 
 AgentToolResult failure(const QString &code, const QString &message) {
@@ -24,15 +26,12 @@ bool expires(const QJsonObject &row) {
            QDateTime::currentMSecsSinceEpoch() - qint64(row.value("created").toDouble()) > lifetime;
 }
 
-bool proposedStatement(DatabaseKind driver, const QString &database, const QString &schema, const QString &text) {
+bool proposedStatement(DatabaseKind driver, const QString &database, const QString &schema,
+                       std::string_view source, AgentPermission permission) {
     const auto dialect = compilerProfileFor(driver);
-    if (!dialect || text.contains(QChar::Null) || text.trimmed().isEmpty() || text.toUtf8().size() > 12000)
+    if (!dialect)
         return false;
-    const auto bytes = text.toUtf8();
-    std::string scriptError;
-    if (!sql::isSingleStatement(bytes.toStdString(), scriptDialect(driver), scriptError))
-        return false;
-    const auto parsed = sql::compiler::compile(dialect->dialect, bytes.toStdString());
+    const auto parsed = sql::compiler::compile(dialect->dialect, std::string(source));
     if (!parsed->syntaxValid || parsed->statements.size() != 1)
         return false;
     const auto expected = driver == DatabaseKind::PostgreSQL ? (schema.isEmpty() ? QString("public") : schema) :
@@ -62,6 +61,24 @@ bool proposedStatement(DatabaseKind driver, const QString &database, const QStri
     for (std::size_t id = 1; id <= parsed->ast.queryCount(); ++id)
         if (!checkTables(parsed->ast.query(sql::compiler::QueryId(id))))
             return false;
+    if (permission == AgentPermission::DataWrite) {
+        if (!statement.target)
+            return false;
+        if (statement.kind == Kind::Insert)
+            return true;
+        if ((statement.kind != Kind::Update && statement.kind != Kind::Delete) || !statement.where)
+            return false;
+        const auto findings = inspectQuerySafety(driver, QString::fromUtf8(source.data(), qsizetype(source.size())), {});
+        return !findings.isEmpty() && std::all_of(findings.cbegin(), findings.cend(), [](const auto &finding) {
+            return !finding.syntaxError && finding.risk == QueryRisk::None;
+        });
+    }
+    if (statement.trigger && permission == AgentPermission::FullAccess) {
+        const auto &trigger = *statement.trigger;
+        return !trigger.temporary && !trigger.definer && qualified(trigger.name) && qualified(trigger.target) &&
+               (!trigger.postgres || (qualified(trigger.postgres->function) &&
+                                       qualified(trigger.postgres->referencedTable)));
+    }
     switch (statement.kind) {
     case Kind::Insert:
     case Kind::Update:
@@ -96,9 +113,25 @@ bool proposedStatement(DatabaseKind driver, const QString &database, const QStri
     }
 }
 
-bool scopeAllows(const QJsonObject &policy, const ConnectionProfile &profile, const QString &database) {
-    const auto scopes = agentDatabaseScopes(policy, profile);
-    return scopes.isEmpty() ? database == profile.database : scopes.value(database) == "read-only";
+int proposedScript(const QString &workspace, const QJsonObject &policy, const ConnectionProfile &profile,
+                   const QString &database, const QString &schema, const QString &text) {
+    const auto permission = agentReviewPermission(policy, profile, database);
+    if (permission == AgentPermission::Disabled || agentIsProtectedConnection(profile, workspace) ||
+        text.contains(QChar::Null) || schema.size() > 256)
+        return 0;
+    const auto source = text.toUtf8().toStdString();
+    if (source.empty() || source.size() > scriptBytes)
+        return 0;
+    const auto dialect = scriptDialect(profile.driver);
+    try {
+        const auto spans = sql::splitStatements(source, dialect, {scriptBytes, size_t(agentReviewStatementLimit(permission))});
+        for (const auto &span : spans)
+            if (!proposedStatement(profile.driver, database, schema, sql::statementSource(source, span, dialect), permission))
+                return 0;
+        return int(spans.size());
+    } catch (const std::exception &) {
+        return 0;
+    }
 }
 
 QJsonObject definition(const QString &name, const QString &description, const QJsonObject &properties,
@@ -114,7 +147,7 @@ QJsonObject text(const QString &description, int limit) {
 }
 
 QJsonObject proposalTool() {
-    return definition("quesail_propose_sql", "Submit one DML or DDL statement to a human in Quesail. A proposal never executes SQL.",
+    return definition("quesail_propose_sql", "Submit one SQL approval request in Quesail. Data Write accepts bounded DML. Full Access also accepts supported DDL, including triggers. Batch up to 12 statements in one request. The user sees the full script before executing it.",
         {{"connection", text("Authorized connection ID", 256)}, {"database", text("Authorized database", 256)},
          {"schema", text("Selected schema", 256)}, {"sql", text("Exact SQL for human review", 12000)},
          {"reason", text("Why this change is requested", 1024)}}, {"connection", "sql"}, false);
@@ -192,18 +225,20 @@ AgentToolResult runAgentReviewTool(const QString &workspace, const QString &name
     const auto policy = loadAgentPolicy(workspace);
     const auto profiles = ProfileStore(workspace).load();
     const auto profile = std::find_if(profiles.cbegin(), profiles.cend(), [&id](const auto &p) { return p.id == id; });
-    if (profile == profiles.cend() || !agentWriteReviewAllowed(policy, *profile))
+    if (profile == profiles.cend() || !agentWriteReviewAllowed(policy, *profile) || agentIsProtectedConnection(*profile, workspace))
         return failure("ACCESS_DENIED", "This connection does not accept SQL review requests.");
     const auto database = arguments.value("database").toString(profile->database);
-    if (!scopeAllows(policy, *profile, database))
+    if (agentReviewPermission(policy, *profile, database) == AgentPermission::Disabled)
         return failure("DATABASE_OUT_OF_SCOPE", "This database scope does not accept SQL review requests.");
     const auto sql = arguments.value("sql").toString();
-    if (!proposedStatement(profile->driver, database, arguments.value("schema").toString(), sql))
-        return failure("INVALID_SQL", "Submit one supported DML or table, view or index change in the authorized namespace.");
+    const auto schema = arguments.value("schema").toString();
+    const auto count = proposedScript(workspace, policy, *profile, database, schema, sql);
+    if (!count)
+        return failure("INVALID_SQL", "The script has unsupported SQL, exceeds 12 statements, crosses the authorized scope, or requires a higher permission. Legacy review grants allow one statement.");
     const auto review = QUuid::createUuid().toString(QUuid::Id128);
     const QJsonObject record{{"id", review}, {"connection", id}, {"identity", agentProfileIdentity(*profile)},
-        {"name", profile->name}, {"database", database}, {"schema", arguments.value("schema").toString().left(256)},
-        {"sql", sql}, {"reason", arguments.value("reason").toString().left(1024)}, {"state", "pending"},
+        {"name", profile->name}, {"database", database}, {"schema", schema},
+        {"sql", sql}, {"statements", count}, {"reason", arguments.value("reason").toString().left(1024)}, {"state", "pending"},
         {"created", double(QDateTime::currentMSecsSinceEpoch())}};
     bool appended = false;
     mutateWorkspaceSecret(workspace, reviewStore, [&](const QByteArray &old) {
@@ -231,7 +266,7 @@ AgentToolResult runAgentReviewTool(const QString &workspace, const QString &name
     });
     if (!appended)
         return failure("REVIEW_QUEUE_FULL", "Resolve pending SQL reviews in Quesail before submitting another.");
-    return {QJsonObject{{"id", review}, {"state", "pending"}}, {}, {}};
+    return {QJsonObject{{"id", review}, {"state", "pending"}, {"statements", count}}, {}, {}};
 }
 
 QJsonObject authorizeAgentReview(const QString &workspace, const QString &id, const QString &expectedSql, bool approve) {
@@ -252,7 +287,8 @@ QJsonObject authorizeAgentReview(const QString &workspace, const QString &id, co
                 const auto profile = std::find_if(profiles.cbegin(), profiles.cend(),
                     [&connection](const auto &p) { return p.id == connection; });
                 if (profile == profiles.cend() || agentProfileIdentity(*profile) != record.value("identity").toString() ||
-                    !agentWriteReviewAllowed(policy, *profile) || !scopeAllows(policy, *profile, record.value("database").toString()))
+                    !proposedScript(workspace, policy, *profile, record.value("database").toString(),
+                                    record.value("schema").toString(), expectedSql))
                     return old;
             }
             record.insert("state", approve ? "approved" : "rejected");
@@ -270,7 +306,7 @@ bool canExecuteAgentReview(const QString &workspace, const QString &id, const QS
     if (loadAgentPreferences(workspace).disabledTools.contains("quesail_propose_sql"))
         return false;
     const auto policy = loadAgentPolicy(workspace);
-    if (!agentWriteReviewAllowed(policy, profile) || !scopeAllows(policy, profile, database))
+    if (!proposedScript(workspace, policy, profile, database, schema, sql))
         return false;
     for (const auto &entry : agentReviews(workspace)) {
         const auto row = entry.toObject();

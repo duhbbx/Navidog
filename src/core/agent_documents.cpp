@@ -87,7 +87,7 @@ AgentToolResult runAgentDocumentTool(const QString &workspace, const QString &na
     if (selected == profiles.cend() || agentPermission(policy, *selected) == AgentPermission::Disabled ||
         (redis ? !isRedisFamily(selected->driver) : !isMongoFamily(selected->driver)))
         return fail("ACCESS_DENIED", "The workspace did not authorize this database connection.");
-    if (agentDocumentToolReadsData(name) && agentPermission(policy, *selected) != AgentPermission::ReadOnly)
+    if (agentDocumentToolReadsData(name) && !agentAllowsRead(agentPermission(policy, *selected)))
         return fail("QUERY_NOT_ALLOWED", "An explicit read grant is required for keys and documents.");
     const auto database = arguments.value("database").toString(selected->database);
     if (database != selected->database || (!redis && (database.isEmpty() || isSystemMongoDatabase(database))))

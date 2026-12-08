@@ -9,6 +9,7 @@
 #include "quesail/database.hpp"
 #include "quesail/local_store.hpp"
 #include "quesail/profile_store.hpp"
+#include "quesail/query_service.hpp"
 #include <QDir>
 #include <QJsonDocument>
 #include <QProcess>
@@ -210,7 +211,7 @@ private slots:
         QCOMPARE(init.value("result").toObject().value("protocolVersion").toString(), QString("2025-06-18"));
         QVERIFY(send(child, {{"jsonrpc", "2.0"}, {"method", "notifications/initialized"}}));
         QVERIFY(send(child, {{"jsonrpc", "2.0"}, {"id", 2}, {"method", "tools/list"}}));
-        QCOMPARE(receive(child).value("result").toObject().value("tools").toArray().size(), 15);
+        QCOMPARE(receive(child).value("result").toObject().value("tools").toArray().size(), 16);
         const QJsonObject list{{"jsonrpc", "2.0"}, {"id", 3}, {"method", "tools/call"},
             {"params", QJsonObject{{"name", "quesail_connections"}}}};
         QVERIFY(send(child, list));
@@ -270,6 +271,10 @@ private slots:
                     reviewTool = tool;
             }
             QCOMPARE(!reviewTool.isEmpty(), allowReview);
+            const auto current = rpcCall(child, "quesail_connections", {}, 6).value("connections").toArray();
+            QCOMPARE(current.size(), 1);
+            QCOMPARE(current.first().toObject().value("schema").toString(), QString("main"));
+            QCOMPARE(current.first().toObject().value("id").toString(), f.profile.id);
             if (allowReview) {
                 const auto properties = reviewTool.value("inputSchema").toObject().value("properties").toObject();
                 QCOMPARE(properties.keys(), QStringList({"reason", "sql"}));
@@ -417,6 +422,86 @@ private slots:
         updateAgentReviewResult(f.workspace, id, "cancelled");
         QCOMPARE(runAgentReviewTool(f.workspace, "quesail_review_status", {{"id", id}}).data.value("state").toString(),
                  QString("cancelled"));
+    }
+
+    void inheritedPermissionsAndReviewedSchemaScript() {
+        Fixture f;
+        f.create();
+        auto other = f.profile;
+        other.id = "other-shared-connection";
+        ProfileStore(f.workspace).save({f.profile, other});
+        QJsonObject policy;
+        QCOMPARE(agentPermission(policy, f.profile), AgentPermission::Disabled);
+        setAgentDefaultPermission(policy, AgentPermission::DataWrite);
+        setAgentPermission(policy, other, AgentPermission::Disabled);
+        QCOMPARE(agentConnectionPermission(policy, f.profile), AgentPermission::Inherit);
+        QCOMPARE(agentPermission(policy, f.profile), AgentPermission::DataWrite);
+        QCOMPARE(agentPermission(policy, other), AgentPermission::Disabled);
+        saveAgentPolicy(f.workspace, policy);
+
+        const AgentScope scope{f.profile.id, f.profile.database, "main"};
+        const auto submit = [&](const QString &sql) { return submitScopedAgentReview(f.workspace, scope, {{"sql", sql}}); };
+        QCOMPARE(submit("UPDATE agent_values SET note='all'").code, QString("INVALID_SQL"));
+        QCOMPARE(submit("DELETE FROM agent_values WHERE 1=1").code, QString("INVALID_SQL"));
+        QCOMPARE(submit("CREATE TABLE review_first(id INTEGER PRIMARY KEY)").code, QString("INVALID_SQL"));
+        QVERIFY(submit("UPDATE agent_values SET note='one' WHERE id=1"));
+
+        setAgentDefaultPermission(policy, AgentPermission::FullAccess);
+        setAgentPermission(policy, other, AgentPermission::ReadOnly);
+        saveAgentPolicy(f.workspace, policy);
+        const auto discovered = runScopedAgentTool(f.workspace, scope, "quesail_connections", {});
+        QVERIFY(discovered);
+        const auto current = discovered.data.value("connections").toArray();
+        QCOMPARE(current.size(), 1);
+        QCOMPARE(current.first().toObject().value("id").toString(), f.profile.id);
+        QCOMPARE(current.first().toObject().value("permission").toString(), QString("full-access"));
+        QVERIFY(current.first().toObject().value("writeReview").toBool());
+        QCOMPARE(current.first().toObject().value("maxReviewStatements").toInt(), 12);
+        QCOMPARE(submit("CREATE TABLE temp.cross_scope(id INTEGER);").code, QString("INVALID_SQL"));
+
+        const QString script =
+            "CREATE TABLE review_first(id INTEGER PRIMARY KEY);\n"
+            "CREATE TABLE review_second(id INTEGER PRIMARY KEY);\n"
+            "CREATE TABLE review_third(id INTEGER PRIMARY KEY);\n"
+            "CREATE INDEX review_lookup ON review_second(id);\n"
+            "CREATE TRIGGER review_copy AFTER INSERT ON review_first BEGIN "
+            "INSERT INTO review_third(id) VALUES (NEW.id); END;";
+        const auto requested = submit(script);
+        QVERIFY2(requested, qPrintable(requested.code + " " + requested.message));
+        QCOMPARE(requested.data.value("statements").toInt(), 5);
+        const auto id = requested.data.value("id").toString();
+        const auto objects = [&] {
+            return runScopedAgentTool(f.workspace, scope, "quesail_objects", {{"filter", "review_"}});
+        };
+        QVERIFY(objects().data.value("objects").toArray().isEmpty());
+        setAgentDefaultPermission(policy, AgentPermission::ReadOnly);
+        saveAgentPolicy(f.workspace, policy);
+        QVERIFY(authorizeAgentReview(f.workspace, id, script, true).isEmpty());
+        setAgentDefaultPermission(policy, AgentPermission::FullAccess);
+        saveAgentPolicy(f.workspace, policy);
+        QVERIFY(!authorizeAgentReview(f.workspace, id, script, true).isEmpty());
+        QVERIFY(canExecuteAgentReview(f.workspace, id, script, f.profile, f.profile.database, "main"));
+
+        QueryService service;
+        QSignalSpy executed(&service, &QueryService::completed);
+        QVERIFY(service.run(f.profile, script));
+        QTRY_COMPARE(executed.size(), 1);
+        const auto outcome = executed.first().first().value<QueryOutcome>();
+        QVERIFY2(outcome.result.error.isEmpty(), qPrintable(outcome.result.error));
+        QCOMPARE(outcome.executedStatements, 5);
+        QCOMPARE(objects().data.value("objects").toArray().size(), 3);
+        const auto indexes = runScopedAgentTool(f.workspace, scope, "quesail_table_objects", {{"object", "review_second"}, {"kind", "indexes"}});
+        QVERIFY2(indexes, qPrintable(indexes.code + " " + indexes.message));
+        const auto indexObjects = indexes.data.value("objects").toArray();
+        QVERIFY(std::any_of(indexObjects.cbegin(), indexObjects.cend(), [](const auto &item) {
+            return item.toObject().value("name") == "review_lookup";
+        }));
+        const auto triggers = runScopedAgentTool(f.workspace, scope, "quesail_table_objects", {{"object", "review_first"}, {"kind", "triggers"}});
+        QVERIFY2(triggers, qPrintable(triggers.code + " " + triggers.message));
+        const auto triggerObjects = triggers.data.value("objects").toArray();
+        QVERIFY(std::any_of(triggerObjects.cbegin(), triggerObjects.cend(), [](const auto &item) {
+            return item.toObject().value("name") == "review_copy";
+        }));
     }
 
     void encryptedModelProfileAndSkillReference() {
