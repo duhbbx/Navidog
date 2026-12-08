@@ -19,7 +19,8 @@ public:
     ~AiLocalCli() override;
     bool active() const;
     void run(AiCliKind kind, const QString &executable, const QString &model, const QString &prompt,
-             const QString &directory = {}, const AgentScope &scope = {}, bool requestWriteReview = false);
+             const QString &directory = {}, const AgentScope &scope = {}, bool requestWriteReview = false,
+             bool finalMessageOnly = false);
     void probe(AiCliKind kind, const QString &executable);
     void cancel();
 
@@ -44,7 +45,7 @@ private:
     QSet<QString> reviewCalls_;
     QString error_;
     AiCliKind kind_ = AiCliKind::Codex;
-    bool probe_ = false, cancelled_ = false;
+    bool probe_ = false, cancelled_ = false, finalMessageOnly_ = false;
 };
 
 }

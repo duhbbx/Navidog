@@ -490,6 +490,10 @@ private slots:
         saveAgentPolicy(f.workspace, policy);
         QVERIFY(!authorizeAgentReview(f.workspace, id, script, true).isEmpty());
         QVERIFY(canExecuteAgentReview(f.workspace, id, script, f.profile, f.profile.database, "main"));
+        QVERIFY(canExecuteAgentReview(f.workspace, id, script, f.profile, f.profile.database, {}));
+        QVERIFY(!canExecuteAgentReview(f.workspace, id, script, f.profile, f.profile.database, "temp"));
+        QVERIFY(canExecuteAgentDirectSql(f.workspace, "DELETE FROM main.agent_values", f.profile, f.profile.database, "main"));
+        QVERIFY(!canExecuteAgentDirectSql(f.workspace, "DELETE FROM main.agent_values", f.profile, f.profile.database, "temp"));
 
         QueryService service;
         QSignalSpy executed(&service, &QueryService::completed);
@@ -937,6 +941,10 @@ private slots:
         QVERIFY(aiCompletionEndpoint("http://provider.example/v1").isEmpty());
         QVERIFY(aiCompletionEndpoint("https://u:p@provider.example/v1").isEmpty());
         QVERIFY(aiCompletionEndpoint("https://provider.example/v1?key=private").isEmpty());
+        QCOMPARE(aiExecutableSql("```sql\r\nCREATE TABLE a(id INT);\r\nINSERT INTO a VALUES (1);\r\n```\r\n"),
+                 QString("CREATE TABLE a(id INT);\nINSERT INTO a VALUES (1);"));
+        QVERIFY(aiExecutableSql("Example only\n```sql\nCREATE TABLE a(id INT);\n```").isEmpty());
+        QVERIFY(aiExecutableSql("```sql\nCREATE TABLE a(id INT);\n```\n```sql\nDROP TABLE a;\n```").isEmpty());
         QCOMPARE(aiSqlDraft("First\n```sql\nSELECT 1;\n```\nNext\n```SQL\nSELECT 2;\n```"),
                  QString("SELECT 1;\n\nSELECT 2;"));
 

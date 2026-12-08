@@ -638,7 +638,8 @@ printf '%s\n' '{"type":"item.completed","item":{"type":"agent_message","text":"C
         saveAgentPolicy(workspace, policy);
 
         const QString reviewSql = "CREATE TABLE chat_reviewed (id INTEGER);";
-        const QString directSql = "CREATE TABLE chat_direct (id INTEGER);\nINSERT INTO chat_direct VALUES (7);";
+        const QString directSql = "CREATE TABLE main.chat_direct (id INTEGER);\nINSERT INTO main.chat_direct VALUES (7);";
+        const QString sampleSql = "CREATE TABLE main.chat_example (id INTEGER);";
         QVERIFY(!canExecuteAgentDirectSql(workspace, directSql, first, second.database, {}));
         const auto review = submitScopedAgentReview(workspace, {first.id, first.database, {}}, {{"sql", reviewSql}});
         QVERIFY2(bool(review), qPrintable(review.message));
@@ -654,9 +655,20 @@ printf '%s\n' '{"type":"item.completed","item":{"type":"agent_message","text":"C
                 QJsonObject{{"type", "text"}, {"text", QString::fromUtf8(QJsonDocument(review.json()).toJson(QJsonDocument::Compact))}}
             }}}}});
         script += packet({{"type", "agent_message"}, {"text", "请查看这次写入申请。"}});
-        script += "REVIEW\n;;\n*) cat <<'DIRECT'\n";
-        script += packet({{"type", "agent_message"}, {"text", "**已准备脚本**\n\n```sql\n" + directSql + "\n```\n"}});
-        script += "DIRECT\n;;\nesac\n";
+        script += "REVIEW\n;;\n*)\n"
+                  "dir=$(dirname \"$0\")\n"
+                  "i=0; until test -f \"$dir/release-direct\"; do\n"
+                  "  test \"$i\" -lt 150 || exit 1\n"
+                  "  i=$((i + 1)); sleep 0.05\n"
+                  "done\n"
+                  "if grep -q risk_fixture_only \"$dir/last-prompt\"; then cat <<'RISK'\n";
+        script += packet({{"type", "agent_message"}, {"text", "```sql\nDELETE FROM main.chat_direct;\n```\n"}});
+        script += "RISK\nelif grep -q explain_fixture_only \"$dir/last-prompt\"; then cat <<'SAMPLE'\n";
+        script += packet({{"type", "agent_message"}, {"text", "这是草稿。\n\n```sql\n" + sampleSql + "\n```\n"}});
+        script += "SAMPLE\nelse cat <<'DIRECT'\n";
+        script += packet({{"type", "agent_message"}, {"text", "我会先检查当前数据库。"}});
+        script += packet({{"type", "agent_message"}, {"text", "```sql\n" + directSql + "\n```\n"}});
+        script += "DIRECT\nfi\n;;\nesac\n";
         QVERIFY(fixture.write(script) == script.size());
         QVERIFY(fixture.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
         fixture.close();
@@ -733,48 +745,59 @@ printf '%s\n' '{"type":"item.completed","item":{"type":"agent_message","text":"C
         QCOMPARE(agentReviews(workspace).first().toObject().value("state").toString(), QString("executed"));
         QVERIFY(tableExists(first, "chat_reviewed"));
 
+        const auto gatePath = directory.filePath("release-direct");
+        const auto releaseReply = [&gatePath] {
+            QFile gate(gatePath);
+            return gate.open(QIODevice::WriteOnly);
+        };
         tabs->setCurrentWidget(original);
         QVERIFY(mode->findData("agent/direct") >= 0);
         mode->setCurrentIndex(mode->findData("agent/direct"));
+        // Object tabs supply SQLite's explicit main schema; query editors use the implicit default.
+        original->schema = "main";
         question->setPlainText("直接执行建表并插入一行");
         send->click();
+        QTRY_VERIFY(!send->isVisible());
+        window.findChild<QToolButton *>("newQuery")->click();
+        auto *otherTab = qobject_cast<QueryPane *>(tabs->currentWidget());
+        QVERIFY(otherTab && otherTab != original);
+        otherTab->profileId = second.id;
+        otherTab->database = second.database;
+        QVERIFY(!tableExists(first, "chat_direct"));
+        QVERIFY(releaseReply());
         QTRY_VERIFY(send->isVisible() && assistant->findChildren<QFrame *>("aiSqlAction").size() == 2);
         auto *directCard = assistant->findChildren<QFrame *>("aiSqlAction").last();
         QVERIFY(directCard->property("direct").toBool());
+        QVERIFY(!directCard->findChild<QPushButton *>("aiSqlConfirm"));
         auto *directScript = directCard->findChild<QPlainTextEdit *>("aiSqlText");
         QCOMPARE(directScript->toPlainText(), directSql);
         QVERIFY(directScript->isReadOnly());
         QTRY_VERIFY(!directScript->document()->lastBlock().layout()->formats().isEmpty());
-        QCOMPARE(directCard->findChild<QLabel *>("aiSqlState")->text(), QString("待执行"));
-        const auto readyIcon = statusImage(directCard);
-        QVERIFY(!readyIcon.isNull() && readyIcon != pendingIcon && readyIcon != executedIcon);
+        QTRY_COMPARE(directCard->findChild<QLabel *>("aiSqlState")->text(), QString("已执行"));
+        QCOMPARE(statusImage(directCard), executedIcon);
         auto selection = directScript->textCursor();
         selection.select(QTextCursor::WordUnderCursor);
         directScript->setTextCursor(selection);
         QVERIFY(selection.hasSelection());
         directCard->findChild<QPushButton *>("aiSqlCopy")->click();
         QCOMPARE(QApplication::clipboard()->text(), directSql);
-        QVERIFY(!tableExists(first, "chat_direct"));
-
-        window.findChild<QToolButton *>("newQuery")->click();
-        auto *otherTab = qobject_cast<QueryPane *>(tabs->currentWidget());
-        QVERIFY(otherTab && otherTab != original);
-        otherTab->profileId = second.id;
-        otherTab->database = second.database;
         if (const auto path = qEnvironmentVariable("QUESAIL_AI_INLINE_CAPTURE"); !path.isEmpty())
             QVERIFY(assistant->grab().save(QDir(path).filePath("ai-inline-direct.png")));
-        directCard->findChild<QPushButton *>("aiSqlConfirm")->click();
-        QTRY_COMPARE(directCard->findChild<QLabel *>("aiSqlState")->text(), QString("已执行"));
-        QVERIFY(!directCard->findChild<QPushButton *>("aiSqlConfirm")->isEnabled());
         QCOMPARE(agentReviews(workspace).size(), 1);
         const auto verified = connectDatabase(first)->execute("SELECT id FROM chat_direct", {}, cancellation());
         QCOMPARE(verified.rows.size(), 1);
         QCOMPARE(verified.rows.first().first().toInt(), 7);
         QVERIFY(!tableExists(second, "chat_direct"));
 
+        QVERIFY(QFile::remove(gatePath));
         tabs->setCurrentWidget(original);
+        original->schema = "main";
         question->setPlainText("再次准备脚本");
         send->click();
+        QTRY_VERIFY(!send->isVisible());
+        setAgentPermission(policy, first, AgentPermission::ReadOnly);
+        saveAgentPolicy(workspace, policy);
+        QVERIFY(releaseReply());
         QTRY_VERIFY(send->isVisible() && assistant->findChildren<QFrame *>("aiSqlAction").size() == 3);
         auto *revokedCard = assistant->findChildren<QFrame *>("aiSqlAction").last();
         QFile prompt(directory.filePath("last-prompt"));
@@ -782,11 +805,36 @@ printf '%s\n' '{"type":"item.completed","item":{"type":"agent_message","text":"C
         const auto replay = prompt.readAll();
         QVERIFY(replay.contains(R"({"action":"write_review","state":"executed"})"));
         QVERIFY(replay.contains(R"({"action":"direct_execution","state":"executed"})"));
-        setAgentPermission(policy, first, AgentPermission::ReadOnly);
-        saveAgentPolicy(workspace, policy);
-        revokedCard->findChild<QPushButton *>("aiSqlConfirm")->click();
-        QTRY_VERIFY(revokedCard->findChild<QLabel *>("aiSqlState")->text().startsWith("无法执行"));
+        QTRY_VERIFY(revokedCard->findChild<QLabel *>("aiSqlState")->text().contains("缺少「数据读写」"));
         QCOMPARE(agentReviews(workspace).size(), 1);
+
+        setAgentPermission(policy, first, AgentPermission::FullAccess);
+        saveAgentPolicy(workspace, policy);
+        question->setPlainText("只解释，不执行 explain_fixture_only");
+        send->click();
+        QTRY_VERIFY(send->isVisible() && assistant->findChildren<QFrame *>("aiSqlAction").size() == 4);
+        auto *example = assistant->findChildren<QFrame *>("aiSqlAction").last();
+        QTRY_VERIFY(example->findChild<QLabel *>("aiSqlState")->text().startsWith("未执行"));
+        QVERIFY(!tableExists(first, "chat_example"));
+
+        QTimer confirmation;
+        bool askedToConfirm = false;
+        connect(&confirmation, &QTimer::timeout, &window, [&] {
+            auto *dialog = window.findChild<quesail::ui::MessageDialog *>("confirmQuerySafety");
+            if (dialog && dialog->isVisible()) {
+                askedToConfirm = true;
+                dialog->reject();
+            }
+        });
+        confirmation.start(10);
+        question->setPlainText("清空表 risk_fixture_only");
+        send->click();
+        QTRY_VERIFY(askedToConfirm);
+        confirmation.stop();
+        QTRY_VERIFY(send->isVisible() && assistant->findChildren<QFrame *>("aiSqlAction").size() == 5);
+        auto *highRisk = assistant->findChildren<QFrame *>("aiSqlAction").last();
+        QTRY_COMPARE(highRisk->findChild<QLabel *>("aiSqlState")->text(), QString("已取消"));
+        QCOMPARE(connectDatabase(first)->execute("SELECT id FROM chat_direct", {}, cancellation()).rows.size(), 1);
 
         const auto rejected = submitScopedAgentReview(workspace, {second.id, second.database, {}},
                                                        {{"sql", "CREATE TABLE chat_rejected (id INTEGER);"}});
@@ -802,7 +850,7 @@ printf '%s\n' '{"type":"item.completed","item":{"type":"agent_message","text":"C
         QVERIFY(showPending != actions.cend());
         (*showPending)->trigger();
         const auto cards = assistant->findChildren<QFrame *>("aiSqlAction");
-        QCOMPARE(cards.size(), 4);
+        QCOMPARE(cards.size(), 6);
         auto *rejectedCard = cards.last();
         QCOMPARE(statusImage(rejectedCard), pendingIcon);
         rejectedCard->findChild<QPushButton *>("aiSqlReject")->click();

@@ -42,7 +42,7 @@ public:
     using OpenDraft = std::function<bool(const AiQueryContext &, const QString &, quesail::AiDraftTarget)>;
     using Credentials = std::function<std::optional<quesail::ConnectionProfile>(const QString &)>;
     using ExecuteReview = std::function<bool(const QJsonObject &)>;
-    using ExecuteDirect = std::function<bool(const AiQueryContext &, const QString &,
+    using ExecuteDirect = std::function<QString(const AiQueryContext &, const QString &,
                                              std::function<void(const QString &)>)>;
 
     AiAssistant(const QString &directory, Context context, Profiles profiles, OpenDraft openDraft,
@@ -84,7 +84,7 @@ private:
     void showReviews();
     void attachReview(const QString &id);
     void refreshReviewCards();
-    void setDirectState(const QString &id, const QString &state);
+    void setDirectState(const QString &id, const QString &state, const QString &detail = {});
     QFrame *createReviewCard(const QJsonObject &record);
     QFrame *createSqlCard(const QString &title, const QString &target, const QString &sql,
                           quesail::DatabaseKind driver, const QString &id, bool direct, const QString &reason = {});
@@ -144,7 +144,7 @@ private:
         AiQueryContext context;
         QString modelId, modelName, modelTarget, session, title, question, answer, timestamp, error, trace;
         QStringList reviews;
-        QString directId, directState;
+        QString directId, directState, directDetail;
         bool requestReview = false;
         bool pinned = false;
     };

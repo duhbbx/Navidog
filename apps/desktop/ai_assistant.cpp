@@ -78,7 +78,8 @@ SqlCardStatus sqlCardStatus(const QString &state) {
     const QColor success("#107f78"), waiting("#935819"), progress("#236bb4");
     const QColor neutral("#456079"), problem("#a64652");
     if (state == "pending") return {"待审核", Icon::Events, waiting};
-    if (state == "ready") return {"待执行", Icon::Run, neutral};
+    if (state == "ready") return {"等待自动执行", Icon::Run, neutral};
+    if (state == "not_run") return {"未执行", Icon::Stop, neutral};
     if (state == "approved" || state == "running") return {"执行处理中", Icon::Refresh, progress};
     if (state == "rejected") return {"已拒绝", Icon::Close, problem};
     if (state == "executed") return {"已执行", Icon::Check, success};
@@ -86,7 +87,7 @@ SqlCardStatus sqlCardStatus(const QString &state) {
     if (state == "expired") return {"已过期", Icon::Events, neutral};
     if (state == "failed") return {"执行失败 · 详情见查询页", Icon::Info, problem};
     if (state == "cancelled") return {"已取消", Icon::Stop, neutral};
-    if (state == "blocked") return {"无法执行 · 请检查 SQL 和连接授权", Icon::Info, problem};
+    if (state == "blocked") return {"无法执行", Icon::Info, problem};
     if (state == "edited") return {"SQL 或连接范围已变化", Icon::Info, waiting};
     if (state == "unknown") return {"执行结果未保存", Icon::Info, neutral};
     return {"申请已不可用", Icon::Info, neutral};
@@ -103,17 +104,20 @@ QJsonObject reviewRecord(const QString &directory, const QString &id) {
     return {};
 }
 
-void updateSqlCard(QFrame *card, const QString &state) {
-    if (card->property("sqlState").isValid() && card->property("sqlState").toString() == state)
+void updateSqlCard(QFrame *card, const QString &state, const QString &detail = {}) {
+    if (card->property("sqlState").isValid() && card->property("sqlState").toString() == state &&
+        card->property("sqlStateDetail").toString() == detail)
         return;
     card->setProperty("sqlState", state);
+    card->setProperty("sqlStateDetail", detail);
     const auto status = sqlCardStatus(state);
     auto *label = card->findChild<QLabel *>("aiSqlState");
-    label->setText(status.label);
+    label->setText(detail.isEmpty() ? status.label : status.label + " · " + detail);
     label->setStyleSheet(QString("color: %1;").arg(status.color.name()));
     auto *glyph = card->findChild<QLabel *>("aiSqlStateIcon");
     glyph->setPixmap(quickActionIcon(status.icon, false, status.color).pixmap(glyph->size()));
-    card->findChild<QPushButton *>("aiSqlConfirm")->setEnabled(state == "pending" || state == "ready");
+    if (auto *confirm = card->findChild<QPushButton *>("aiSqlConfirm"))
+        confirm->setEnabled(state == "pending");
     if (auto *reject = card->findChild<QPushButton *>("aiSqlReject"))
         reject->setEnabled(state == "pending");
 }
@@ -590,6 +594,13 @@ void AiAssistant::finishTurn(const QString &answer, const QString &error) {
         pending_->answer = answer;
     pending_->error = error;
     pending_->trace = trace_->toPlainText().left(32000);
+    const auto directSql = error.isEmpty() && !pending_->directId.isEmpty() ?
+        aiExecutableSql(pending_->answer) : QString{};
+    if (!pending_->directId.isEmpty() && directSql.isEmpty()) {
+        pending_->directState = "not_run";
+        if (error.isEmpty())
+            pending_->directDetail = "自动执行需要模型单独返回一段完整的 SQL。";
+    }
     turns_.append(std::move(*pending_));
     pending_.reset();
     bool evictedFromConversation = false;
@@ -624,6 +635,18 @@ void AiAssistant::finishTurn(const QString &answer, const QString &error) {
     if (!error.isEmpty())
         question_->setPlainText(turns_.back().question);
     saveHistory();
+    if (!directSql.isEmpty()) {
+        const auto id = turns_.back().directId;
+        const auto context = turns_.back().context;
+        setDirectState(id, "running");
+        const QPointer<AiAssistant> self(this);
+        const auto detail = executeDirect_ ? executeDirect_(context, directSql, [self, id](const QString &state) {
+            if (self)
+                self->setDirectState(id, state, state == "blocked" ? QString("执行前的目标范围或授权已变化。") : QString{});
+        }) : QString("查询执行器暂不可用。");
+        if (self && !detail.isEmpty())
+            self->setDirectState(id, "blocked", detail);
+    }
 }
 
 void AiAssistant::fail(const QString &error) {
@@ -950,9 +973,12 @@ void AiAssistant::loadHistory() {
             turn.reviews.append(id.toString());
         turn.directId = row.value("directId").toString();
         turn.directState = row.value("directState").toString();
+        turn.directDetail = row.value("directDetail").toString();
         turn.context.executionIdentity = row.value("executionIdentity").toString();
         if (turn.directState == "running")
             turn.directState = "unknown";
+        if (turn.directState == "ready")
+            turn.directState = "not_run";
         if (turn.question.isEmpty() || (turn.answer.isEmpty() && turn.error.isEmpty() && turn.reviews.isEmpty()))
             continue;
         const auto savedTarget = row.value("manualContext").toObject();
@@ -1000,6 +1026,8 @@ void AiAssistant::saveHistory() {
                 if (!turn.directId.isEmpty()) {
                     item.insert("directId", turn.directId);
                     item.insert("directState", turn.directState);
+                    if (!turn.directDetail.isEmpty())
+                        item.insert("directDetail", turn.directDetail);
                     item.insert("executionIdentity", context.executionIdentity);
                     if (!aiSqlDraft(turn.answer, true).isEmpty())
                         item.insert("answer", turn.answer);
@@ -1500,12 +1528,14 @@ QWidget *AiAssistant::createQuestionPage() {
             "in one ordered script using quesail_propose_sql, up to 12 statements when the permission allows it. "
             "Report the pending review instead of claiming the script ran.");
     addMode(Icon::Run, "agent/direct", "Agent", "直接执行 SQL", "agent",
-            "Use the bound database context and authorized read tools if needed. When asked to run a database change, "
-            "return exactly one fenced sql block containing the complete executable DML or DDL script. "
-            "The desktop presents that script for the user to run. Do not submit an approval or claim it ran. "
-            "If the request or target is ambiguous, ask instead of returning executable SQL.");
+            "For a database change explicitly requested in the latest user message, use the bound database scope "
+            "and authorized read tools as needed. Return exactly one fenced sql block with the executable DML or DDL "
+            "as the entire final reply, without commentary. Quesail will attempt to run that SQL automatically. "
+            "For a request to explain, preview, or generate an example, or if the target is ambiguous, answer in prose "
+            "without a fenced SQL block. Do not create a review or claim that SQL already ran.");
     connect(mode_, qOverload<int>(&QComboBox::currentIndexChanged), this, [this] {
-        mode_->setToolTip(mode_->currentText());
+        mode_->setToolTip(mode_->currentData().toString() == "agent/direct" ?
+            QString("发送后自动执行当前库授权的 SQL。高风险语句遵循查询安全设置。") : mode_->currentText());
         refreshContext();
     });
     commands->addWidget(mode_, 2);
@@ -1921,8 +1951,10 @@ QWidget *AiAssistant::appendTranscriptTurn(const Turn &turn, bool waiting) {
     questionRow->addWidget(asked, 1);
     layout->addLayout(questionRow);
 
-    const auto directSql = !waiting && turn.error.isEmpty() && !turn.directId.isEmpty() ?
-        aiSqlDraft(turn.answer, true) : QString{};
+    const bool displayDirectSql = !waiting && turn.error.isEmpty() && !turn.directId.isEmpty();
+    const auto executableSql = displayDirectSql ? aiExecutableSql(turn.answer) : QString{};
+    const auto directSql = displayDirectSql && executableSql.isEmpty() ?
+        aiSqlDraft(turn.answer, true) : executableSql;
     if (waiting) {
         streamStatus_ = plainLabel(agentMode() ? "Agent 正在处理" : "正在等待回复");
         streamStatus_->setProperty("aiSecondary", true);
@@ -1934,14 +1966,16 @@ QWidget *AiAssistant::appendTranscriptTurn(const Turn &turn, bool waiting) {
         pendingReply_ = reply;
         layout->addWidget(reply);
     } else {
-        auto *reply = new ChatReply(chatFont_);
-        reply->setObjectName("aiResponse");
-        reply->setAccessibleName(turn.error.isEmpty() ? "AI 回复" : "请求未完成");
-        if (!turn.answer.isEmpty())
-            reply->render(turn.answer, turn.context.driver);
-        else
-            reply->setPlainText(turn.error);
-        layout->addWidget(reply);
+        if (executableSql.isEmpty()) {
+            auto *reply = new ChatReply(chatFont_);
+            reply->setObjectName("aiResponse");
+            reply->setAccessibleName(turn.error.isEmpty() ? "AI 回复" : "请求未完成");
+            if (!turn.answer.isEmpty())
+                reply->render(turn.answer, turn.context.driver);
+            else
+                reply->setPlainText(turn.error);
+            layout->addWidget(reply);
+        }
         if (!turn.answer.isEmpty() && !turn.error.isEmpty()) {
             auto *feedback = plainLabel(turn.error);
             feedback->setProperty("aiSecondary", true);
@@ -1983,14 +2017,19 @@ QWidget *AiAssistant::appendTranscriptTurn(const Turn &turn, bool waiting) {
                 dialog.exec();
             });
         }
-        actionRow->addStretch();
-        auto *copy = iconButton(Icon::Copy, !turn.answer.isEmpty() ? "复制 Markdown" : "复制错误");
-        copy->setObjectName("aiCopyReply");
-        connect(copy, &QPushButton::clicked, this, [text = turn.answer.isEmpty() ? turn.error : turn.answer] {
-            QApplication::clipboard()->setText(text);
-        });
-        actionRow->addWidget(copy);
-        layout->addLayout(actionRow);
+        if (executableSql.isEmpty()) {
+            actionRow->addStretch();
+            auto *copy = iconButton(Icon::Copy, !turn.answer.isEmpty() ? "复制 Markdown" : "复制错误");
+            copy->setObjectName("aiCopyReply");
+            connect(copy, &QPushButton::clicked, this, [text = turn.answer.isEmpty() ? turn.error : turn.answer] {
+                QApplication::clipboard()->setText(text);
+            });
+            actionRow->addWidget(copy);
+        }
+        if (actionRow->isEmpty())
+            delete actionRow;
+        else
+            layout->addLayout(actionRow);
     }
     for (const auto &id : turn.reviews) {
         const auto record = reviewRecord(directory_, id);
@@ -2000,20 +2039,10 @@ QWidget *AiAssistant::appendTranscriptTurn(const Turn &turn, bool waiting) {
     if (!directSql.isEmpty()) {
         auto *card = createSqlCard("执行 SQL", contextTitle(turn.context), directSql, turn.context.driver, turn.directId, true);
         card->setToolTip(turn.context.database.toHtmlEscaped());
-        updateSqlCard(card, turn.directState);
-        connect(card->findChild<QPushButton *>("aiSqlConfirm"), &QPushButton::clicked, this,
-                [this, id = turn.directId, context = turn.context, sql = directSql] {
-            setDirectState(id, "running");
-            const QPointer<AiAssistant> self(this);
-            if (!executeDirect_ || !executeDirect_(context, sql, [self, id](const QString &state) {
-                if (self)
-                    self->setDirectState(id, state);
-            }))
-                setDirectState(id, "blocked");
-        });
+        updateSqlCard(card, turn.directState, turn.directDetail);
         layout->addWidget(card);
     } else if (!waiting && !turn.directId.isEmpty() && turn.error.isEmpty()) {
-        auto *note = plainLabel("执行卡片需要一段完整的 SQL 代码块。");
+        auto *note = plainLabel("本轮没有自动执行 SQL。");
         note->setProperty("aiSecondary", true);
         layout->addWidget(note);
     }
@@ -2199,17 +2228,17 @@ QFrame *AiAssistant::createSqlCard(const QString &title, const QString &target, 
     state->setObjectName("aiSqlState");
     status->addWidget(state, 1);
     layout->addLayout(status);
-    auto *actions = new QHBoxLayout;
-    actions->addStretch();
     if (!direct) {
+        auto *actions = new QHBoxLayout;
+        actions->addStretch();
         auto *reject = new PushButton("拒绝");
         reject->setObjectName("aiSqlReject");
         actions->addWidget(reject);
+        auto *confirm = new PushButton("批准并执行");
+        confirm->setObjectName("aiSqlConfirm");
+        actions->addWidget(confirm);
+        layout->addLayout(actions);
     }
-    auto *confirm = new PushButton(direct ? "直接执行" : "批准并执行");
-    confirm->setObjectName("aiSqlConfirm");
-    actions->addWidget(confirm);
-    layout->addLayout(actions);
     return card;
 }
 
@@ -2286,17 +2315,18 @@ void AiAssistant::refreshReviewCards() {
     } catch (const std::exception &) {}
 }
 
-void AiAssistant::setDirectState(const QString &id, const QString &state) {
+void AiAssistant::setDirectState(const QString &id, const QString &state, const QString &detail) {
     for (auto &turn : turns_) {
         if (turn.directId == id) {
             turn.directState = state;
+            turn.directDetail = detail;
             saveHistory();
             break;
         }
     }
     for (auto *card : transcriptScroll_->findChildren<QFrame *>("aiSqlAction"))
         if (card->property("direct").toBool() && card->property("sqlId") == id)
-            updateSqlCard(card, state);
+            updateSqlCard(card, state, detail);
 }
 
 void AiAssistant::showReviews() {
@@ -2679,7 +2709,7 @@ void AiAssistant::send() {
             const auto message = entry.toObject();
             prompt += message.value("role").toString() + ":\n" + message.value("content").toString() + "\n\n";
         }
-        local_->run(aiCliKind(profile.provider), profile.executable, profile.model, prompt, directory_, scope, requestWriteReview);
+        local_->run(aiCliKind(profile.provider), profile.executable, profile.model, prompt, directory_, scope, requestWriteReview, direct);
         return;
     }
 

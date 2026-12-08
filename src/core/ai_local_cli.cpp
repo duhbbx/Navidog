@@ -164,7 +164,7 @@ void AiLocalCli::probe(AiCliKind kind, const QString &executable) {
 }
 
 void AiLocalCli::run(AiCliKind kind, const QString &executable, const QString &model, const QString &prompt,
-                     const QString &directory, const AgentScope &scope, bool requestWriteReview) {
+                     const QString &directory, const AgentScope &scope, bool requestWriteReview, bool finalMessageOnly) {
     if (active()) {
         emit failed(QStringLiteral("上一轮 AI CLI 尚未退出，请稍后重试。"));
         return;
@@ -179,6 +179,7 @@ void AiLocalCli::run(AiCliKind kind, const QString &executable, const QString &m
         return;
     }
     kind_ = kind;
+    finalMessageOnly_ = finalMessageOnly;
     const auto args = bridgeArguments(directory, scope, requestWriteReview);
     start(aiCliExecutable(kind, executable), kind == AiCliKind::Codex ?
         codexArguments(model, bridge, args, requestWriteReview) : claudeArguments(model, bridge, args), prompt.toUtf8(), false);
@@ -244,17 +245,28 @@ void AiLocalCli::collect() {
 
 void AiLocalCli::parseCodexEvent(const QByteArray &line) {
     const auto event = QJsonDocument::fromJson(line).object();
+    if (finalMessageOnly_ && event.value("type") == "turn.failed")
+        answer_.clear();
     if (event.value("type") != "item.completed")
         return;
     const auto item = event.value("item").toObject();
     if (item.value("type") == "agent_message") {
         const auto text = item.value("text").toString();
-        const auto part = (answer_.isEmpty() ? QString() : QString("\n\n")) + text;
-        if (answer_.size() + part.size() < outputLimit) {
-            answer_ += part;
-            emit answerDelta(part);
+        if (finalMessageOnly_) {
+            answer_ = text.size() < outputLimit ? text : QString{};
+            emit answerReset();
+            emit answerDelta(answer_);
+        } else {
+            const auto part = (answer_.isEmpty() ? QString() : QString("\n\n")) + text;
+            if (answer_.size() + part.size() < outputLimit) {
+                answer_ += part;
+                emit answerDelta(part);
+            }
         }
+        return;
     }
+    if (finalMessageOnly_ && item.value("type") == "mcp_tool_call")
+        answer_.clear();
     if (item.value("type") != "mcp_tool_call" || item.value("server") != "quesail")
         return;
     const auto name = item.value("tool").toString();

@@ -21,6 +21,7 @@ QString aiApiKey(AiApi api);
 AiApi aiApiFromKey(const QString &key);
 QUrl aiCompletionEndpoint(const QString &input, AiApi api = AiApi::ChatCompletions);
 QString aiSqlDraft(const QString &answer, bool requireSingleBlock = false);
+QString aiExecutableSql(const QString &answer);
 bool isAiReasoningLevel(const QString &level);
 QJsonArray aiAssistantMessages(const QJsonObject &request, bool agent = false);
 

@@ -74,12 +74,18 @@ QUrl aiCompletionEndpoint(const QString &input, AiApi api) {
     return url;
 }
 
-QString aiSqlDraft(const QString &answer, bool requireSingleBlock) {
+namespace {
+const QRegularExpression &sqlFencePattern() {
     static const QRegularExpression fence(
         QStringLiteral(R"(^[ \t]*```sql[ \t]*\r?\n([\s\S]*?)^[ \t]*```[ \t]*(?:\r?\n|$))"),
         QRegularExpression::MultilineOption | QRegularExpression::CaseInsensitiveOption);
+    return fence;
+}
+}
+
+QString aiSqlDraft(const QString &answer, bool requireSingleBlock) {
     QStringList blocks;
-    auto matches = fence.globalMatch(answer);
+    auto matches = sqlFencePattern().globalMatch(answer);
     while (matches.hasNext()) {
         const auto block = matches.next().captured(1).trimmed();
         if (!block.isEmpty())
@@ -88,6 +94,14 @@ QString aiSqlDraft(const QString &answer, bool requireSingleBlock) {
     if (requireSingleBlock && blocks.size() != 1)
         return {};
     return blocks.join("\n\n");
+}
+
+QString aiExecutableSql(const QString &answer) {
+    const auto trimmed = answer.trimmed();
+    const auto match = sqlFencePattern().match(trimmed);
+    if (!match.hasMatch() || match.capturedStart() != 0 || match.capturedLength() != trimmed.size())
+        return {};
+    return match.captured(1).trimmed().replace("\r\n", "\n");
 }
 
 bool isAiReasoningLevel(const QString &level) {

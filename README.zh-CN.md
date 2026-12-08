@@ -6,6 +6,8 @@
 
 Quesail 是使用 C++ 和 Qt Widgets 开发的原生数据库工作台。可以在一个桌面应用里管理数据库连接、编写和执行 SQL、查看执行计划，以及设计关系数据库结构。
 
+[0.58.98 AI 直接执行 SQL 与 SQLite 默认范围修复](docs/release-0.58.98.md)
+
 [0.58.97 SQL 卡片状态图标、高亮和复制](docs/release-0.58.97.md)
 
 [0.58.96 AI 对话内审核和直接执行 SQL](docs/release-0.58.96.md)

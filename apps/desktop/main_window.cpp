@@ -1052,23 +1052,40 @@ void MainWindow::openAiAssistant() {
             aiSessionSecrets_, [this] { showSettings(aiSettingsCategory); },
             [this] { showSettings(mcpSettingsCategory); }, this);
         aiAssistant_->setDirectExecutor([this, runChatSql](const AiQueryContext &context, const QString &sql,
-                                                           QuerySessionController::SqlFinished finished) {
+                                                           QuerySessionController::SqlFinished finished) -> QString {
             const auto workspace = quesail::localStorePath(dataDirectory_);
-            const auto allowed = [workspace, context, sql](const auto &profile, const auto &database, const auto &schema) {
-                return profile.id == context.profileId && database == context.database && schema == context.schema &&
-                    quesail::agentProfileIdentity(profile) == context.executionIdentity &&
-                    quesail::canExecuteAgentDirectSql(workspace, sql, profile, database, schema);
+            const auto sameTarget = [context](const auto &profile, const auto &database, const auto &schema) {
+                return profile.id == context.profileId && database == context.database &&
+                    quesail::agentSqlSchemaMatches(profile.driver, context.schema, schema) &&
+                    quesail::agentProfileIdentity(profile) == context.executionIdentity;
             };
             const auto profile = std::find_if(profiles_.cbegin(), profiles_.cend(),
                 [&context](const auto &p) { return p.id == context.profileId; });
             try {
-                if (profile == profiles_.cend() || profile->readOnly ||
-                    connectionController_->sshEnvironment(*profile) == quesail::SshEnvironment::Production ||
-                    !allowed(*profile, context.database, context.schema))
-                    return false;
-                return runChatSql(context.profileId, context.database, context.schema, sql, allowed, std::move(finished));
+                if (profile == profiles_.cend() || !sameTarget(*profile, context.database, context.schema))
+                    return "原连接或数据库范围已变化。";
+                if (profile->readOnly)
+                    return "目标连接处于只读模式。";
+                if (connectionController_->sshEnvironment(*profile) == quesail::SshEnvironment::Production ||
+                    quesail::agentIsProtectedConnection(*profile, workspace))
+                    return "目标连接受保护。";
+                const auto permission = quesail::agentReviewPermission(quesail::loadAgentPolicy(workspace),
+                                                                       *profile, context.database);
+                if (permission < quesail::AgentPermission::DataWrite)
+                    return "当前库缺少「数据读写」或「完全访问」授权。";
+                if (!quesail::canExecuteAgentDirectSql(workspace, sql, *profile, context.database, context.schema))
+                    return permission == quesail::AgentPermission::DataWrite ?
+                        QString("「数据读写」仅允许受支持的插入和带有效筛选的更新或删除。") :
+                        QString("请检查 SQL 方言、目标范围及脚本的 12 条语句上限。");
+                const auto allowed = [workspace, sameTarget, sql](const auto &live, const auto &database, const auto &schema) {
+                    return sameTarget(live, database, schema) &&
+                        quesail::canExecuteAgentDirectSql(workspace, sql, live, database, schema);
+                };
+                if (runChatSql(context.profileId, context.database, context.schema, sql, allowed, std::move(finished)))
+                    return {};
+                return "查询页未能接收完整的 SQL。";
             } catch (const std::exception &) {
-                return false;
+                return "无法读取原连接的授权。";
             }
         });
         aiAssistant_->setContextSources(boundContext, [this](const QString &id) {

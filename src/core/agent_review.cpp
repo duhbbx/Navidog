@@ -117,7 +117,8 @@ int proposedScript(const QString &workspace, const QJsonObject &policy, const Co
                    const QString &database, const QString &schema, const QString &text) {
     const auto permission = agentReviewPermission(policy, profile, database);
     if (permission == AgentPermission::Disabled || agentIsProtectedConnection(profile, workspace) ||
-        text.contains(QChar::Null) || schema.size() > 256)
+        text.contains(QChar::Null) || schema.size() > 256 ||
+        (profile.driver == DatabaseKind::SQLite && !agentSqlSchemaMatches(profile.driver, {}, schema)))
         return 0;
     const auto source = text.toUtf8().toStdString();
     if (source.empty() || source.size() > scriptBytes)
@@ -301,6 +302,15 @@ QJsonObject authorizeAgentReview(const QString &workspace, const QString &id, co
     return authorized;
 }
 
+bool agentSqlSchemaMatches(DatabaseKind driver, const QString &expected, const QString &actual) {
+    if (driver != DatabaseKind::SQLite)
+        return expected == actual;
+    const auto mainSchema = [](const QString &schema) {
+        return schema.isEmpty() || schema.compare("main", Qt::CaseInsensitive) == 0;
+    };
+    return mainSchema(expected) && mainSchema(actual);
+}
+
 bool canExecuteAgentReview(const QString &workspace, const QString &id, const QString &sql,
                            const ConnectionProfile &profile, const QString &database, const QString &schema) {
     if (loadAgentPreferences(workspace).disabledTools.contains("quesail_propose_sql"))
@@ -312,7 +322,8 @@ bool canExecuteAgentReview(const QString &workspace, const QString &id, const QS
         const auto row = entry.toObject();
         if (row.value("id") == id && row.value("state") == "approved" &&
             row.value("connection") == profile.id && row.value("identity") == agentProfileIdentity(profile) &&
-            row.value("sql") == sql && row.value("database") == database && row.value("schema") == schema)
+            row.value("sql") == sql && row.value("database") == database &&
+            agentSqlSchemaMatches(profile.driver, row.value("schema").toString(), schema))
             return true;
     }
     return false;
