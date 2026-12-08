@@ -1479,6 +1479,78 @@ private slots:
         QVERIFY(codex.contains("\"--data-dir\",\"/data dir\",\"mcp\""));
     }
 
+    void modelStreamingSeparatesEnvelopeFromReplySize() {
+        QTcpServer server;
+        QVERIFY(server.listen(QHostAddress::LocalHost));
+        const auto frame = [](const QJsonObject &delta, const QString &reason = {}) {
+            QJsonObject choice{{"delta", delta}};
+            if (!reason.isEmpty())
+                choice.insert("finish_reason", reason);
+            const QJsonObject event{{"id", QString(160, 'f')}, {"choices", QJsonArray{choice}}};
+            return "data: " + QJsonDocument(event).toJson(QJsonDocument::Compact) + "\n\n";
+        };
+        const auto tool = [](const QString &arguments) {
+            return QJsonObject{{"tool_calls", QJsonArray{QJsonObject{{"index", 0}, {"id", "fixture-call"},
+                {"function", QJsonObject{{"name", "quesail_query"}, {"arguments", arguments}}}}}}};
+        };
+        const QString arguments = R"({"sql":"SELECT 1"})";
+        constexpr int repeatedFrames = 6000;
+        QByteArray body = frame({{"content", "x"}}).repeated(repeatedFrames) +
+            frame(tool(arguments), "tool_calls") + "data: [DONE]\n\n";
+        QVERIFY(body.size() > 1024 * 1024);
+        connect(&server, &QTcpServer::newConnection, &server, [&] {
+            auto *socket = server.nextPendingConnection();
+            const auto received = std::make_shared<QByteArray>();
+            connect(socket, &QTcpSocket::readyRead, socket, [&, socket, received] {
+                received->append(socket->readAll());
+                const auto start = received->indexOf("\r\n\r\n");
+                if (start < 0 || received->size() < start + 4 + httpHeader(*received, "content-length").toInt())
+                    return;
+                socket->write("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: " +
+                              QByteArray::number(body.size()) + "\r\nConnection: close\r\n\r\n" + body);
+                socket->disconnectFromHost();
+            });
+        });
+        AiCompletion client;
+        QSignalSpy replies(&client, &AiCompletion::replied);
+        QSignalSpy failures(&client, &AiCompletion::failed);
+        AiModelRequest model;
+        model.endpoint = aiCompletionEndpoint(QString("http://127.0.0.1:%1/v1").arg(server.serverPort()));
+        model.model = "fixture";
+        model.stream = true;
+        const auto messages = aiAssistantMessages({{"question", "Streaming fixture"}});
+        client.send(model, messages);
+        QTRY_COMPARE(replies.size(), 1);
+        QCOMPARE(failures.size(), 0);
+        const auto response = replies.first().first().toJsonObject();
+        QCOMPARE(response.value("content").toString(), QString(repeatedFrames, 'x'));
+        QCOMPARE(response.value("tool_calls").toArray().first().toObject().value("function").toObject()
+                    .value("arguments").toString(), arguments);
+
+        const auto oversized = QStringLiteral("{\"sql\":\"") + QString(1024 * 1024, 'x') + QStringLiteral("\"}");
+        body = frame(tool(oversized), "tool_calls") + "data: [DONE]\n\n";
+        client.send(model, messages);
+        QTRY_COMPARE(failures.size(), 1);
+        QCOMPARE(replies.size(), 1);
+        QVERIFY(failures.first().first().toString().contains("正文或工具参数"));
+    }
+
+    void streamingResponsesCountsRepeatedTextOnlyOnce() {
+        const QString text(640 * 1024, 'x');
+        const auto frame = [](const QJsonObject &event) {
+            return "data: " + QJsonDocument(event).toJson(QJsonDocument::Compact) + "\n\n";
+        };
+        AiStreamReply parser(AiApi::OpenAiResponses);
+        QCOMPARE(parser.append(frame({{"type", "response.output_text.delta"}, {"delta", text}})), text);
+        const QJsonObject item{{"type", "output_text"}, {"text", text}};
+        const QJsonObject message{{"type", "message"}, {"content", QJsonArray{item}}};
+        const QJsonObject response{{"status", "completed"}, {"output", QJsonArray{message}}};
+        parser.append(frame({{"type", "response.completed"}, {"response", response}}));
+        parser.finish();
+        QVERIFY2(parser.error().isEmpty(), qPrintable(parser.error()));
+        QCOMPARE(parser.message().value("content").toString(), text);
+    }
+
     void streamingProtocolReassemblesProviderEvents() {
         const auto feed = [](AiStreamReply &parser, const QByteArray &events) {
             QString text;

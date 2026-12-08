@@ -16,6 +16,7 @@
 namespace quesail {
 namespace {
 constexpr int responseLimit = 1024 * 1024;
+constexpr int streamTransportLimit = 64 * 1024 * 1024;
 
 bool isLoopback(const QString &host) {
     return host.compare("localhost", Qt::CaseInsensitive) == 0 || QHostAddress(host).isLoopback();
@@ -274,19 +275,26 @@ void AiCompletion::attempt(const QNetworkRequest &request, const QByteArray &bod
     const auto collect = [this, reply, response, bytesRead, stream, errorText, idle, isEventStream] {
         if (!errorText->isEmpty())
             return;
-        const auto chunk = reply->read(responseLimit + 1 - *bytesRead);
+        const bool eventStream = isEventStream();
+        const auto limit = eventStream ? streamTransportLimit : responseLimit;
+        const auto chunk = reply->read(limit + 1 - *bytesRead);
         *bytesRead += chunk.size();
-        if (*bytesRead > responseLimit) {
-            *errorText = QStringLiteral("模型回复超过大小限制。请缩小问题范围再试。");
-            reply->abort();
+        if (*bytesRead > limit) {
+            *errorText = eventStream ? QStringLiteral("模型流式响应超过传输上限。请分段生成。")
+                                    : QStringLiteral("模型回复超过大小限制。请缩小问题范围再试。");
+            if (!reply->isFinished())
+                reply->abort();
             return;
         }
-        if (isEventStream()) {
+        if (eventStream) {
             if (!chunk.isEmpty() && !reply->isFinished())
                 idle->start();
             const auto delta = stream->append(chunk);
+            *errorText = stream->error();
             if (!delta.isEmpty())
                 emit answerDelta(delta);
+            if (!errorText->isEmpty() && !reply->isFinished())
+                reply->abort();
         } else {
             response->append(chunk);
         }

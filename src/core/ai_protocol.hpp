@@ -19,14 +19,16 @@ private:
     QString chatEvent(const QJsonObject &value);
     QString responsesEvent(const QString &type, const QJsonObject &value);
     QString anthropicEvent(const QString &type, const QJsonObject &value);
+    bool accountContent(qsizetype bytes);
 
     AiApi api_;
     QByteArray buffer_, payload_, eventType_;
     QString text_, error_;
-    QJsonObject finalResponse_, usage_;
+    QJsonObject finalMessage_, usage_;
     QMap<int, QJsonObject> items_;
     QMap<int, QString> partialInputs_;
     QSet<int> openBlocks_;
+    qsizetype contentBytes_ = 0;
     bool done_ = false;
 };
 }
