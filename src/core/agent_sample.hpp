@@ -10,6 +10,7 @@ constexpr bool agentUsesPostgresSql(DatabaseKind kind) {
 }
 
 bool agentPostgresUserSchema(DatabaseKind kind, const QString &schema);
+QString quoteAgentCatalogIdentifier(const QString &name, DatabaseKind kind);
 bool agentSupportsSample(DatabaseKind kind);
 AgentToolResult readAgentSchemaCatalog(Database &db, DatabaseKind driver, const QString &schema,
                                        const QString &filter, int limit, const Cancellation &cancel);

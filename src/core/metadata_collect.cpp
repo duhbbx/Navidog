@@ -219,6 +219,8 @@ MetadataSnapshot collectMetadata(Database &db, const ConnectionProfile &p,
     return r;
   };
   QString tables, columns, routines, parameters, postgresRoutineColumns;
+  QString postgresRoutineKind = "p.prokind";
+  QString postgresRoutineType;
   QString oraclePackageRoutines, oraclePackageParameters, oracleMacros;
   auto sch = literal(schema, p), database = literal(p.database, p);
   if (isMySqlFamily(p.driver)) {
@@ -263,6 +265,17 @@ MetadataSnapshot collectMetadata(Database &db, const ConnectionProfile &p,
         " AND p.ordinal_position>0 ORDER BY r.routine_name,p.ordinal_position";
   } else if (usesNativePostgres(p.driver)) {
     auto path = query("SELECT unnest(current_schemas(true))", 64);
+    if (p.driver == DatabaseKind::HighGo) {
+      const auto modern = query(
+          "SELECT CASE WHEN EXISTS(SELECT 1 FROM pg_catalog.pg_attribute "
+          "WHERE attrelid='pg_catalog.pg_proc'::regclass AND attname='prokind' AND NOT attisdropped) "
+          "THEN 1 ELSE 0 END", 1);
+      if (modern.rows.value(0).value(0).toInt() == 0) {
+        postgresRoutineKind = "CASE WHEN p.proisagg THEN 'a' WHEN p.proiswindow THEN 'w' "
+                              "ELSE COALESCE(pg_catalog.to_jsonb(p)->>'protype','f') END";
+      }
+    }
+    postgresRoutineType = "CASE WHEN (" + postgresRoutineKind + ")='p' THEN 'procedure' ELSE 'function' END";
     if (schema.isEmpty())
       for (const auto &row : path.rows)
         out.searchPath << row[0].toString();
@@ -279,6 +292,9 @@ MetadataSnapshot collectMetadata(Database &db, const ConnectionProfile &p,
     const auto routineFilter = filter + (usesGaussWireCatalog(p.driver) ? " AND p.propackageid=0" : "");
     const QString generated=p.driver==DatabaseKind::PolarDbPostgres || p.driver==DatabaseKind::OpenTenBase || usesGaussWireCatalog(p.driver)
         ? "COALESCE(pg_catalog.to_jsonb(a)->>'attgenerated','')" : "a.attgenerated";
+    // Oracle compatibility treats the empty SQL literal as NULL.
+    const auto ordinaryColumn = p.driver == DatabaseKind::HighGo
+        ? "COALESCE(pg_catalog.length((" + generated + ")::text),0)=0" : generated + "=''";
     tables = "SELECT n.nspname,c.relname,CASE WHEN c.relkind='m' THEN 'materializedView' WHEN c.relkind='v' THEN "
              "'view' ELSE 'table' END,c.oid::text,"
              "CASE WHEN c.relkind='r' AND NOT c.relhassubclass THEN 1 ELSE 0 END,"
@@ -299,8 +315,9 @@ MetadataSnapshot collectMetadata(Database &db, const ConnectionProfile &p,
     columns =
         QStringLiteral("SELECT n.nspname,c.relname,a.attnum,a.attname,") +
         metadata_detail::postgresAttributeTypeSql +
-        ",CASE WHEN a.attnotnull AND "+generated+"='' THEN 1 ELSE 0 END,"
-        "CASE "+generated+" WHEN 's' THEN 'stored' WHEN 'v' THEN 'virtual' WHEN '' THEN 'ordinary' END,"
+        ",CASE WHEN a.attnotnull AND "+ordinaryColumn+" THEN 1 ELSE 0 END,"
+        "CASE WHEN "+generated+"='s' THEN 'stored' WHEN "+generated+"='v' THEN 'virtual' "
+        "WHEN "+ordinaryColumn+" THEN 'ordinary' END,"
         "pg_catalog.col_description(c.oid,a.attnum) "
         "FROM pg_attribute a JOIN pg_class c ON c.oid=a.attrelid "
         "JOIN pg_namespace n ON n.oid=c.relnamespace " + metadata_detail::postgresAttributeTypeJoins +
@@ -310,25 +327,24 @@ MetadataSnapshot collectMetadata(Database &db, const ConnectionProfile &p,
         " AND "
         "has_table_privilege(c.oid,'SELECT,INSERT,UPDATE,DELETE,REFERENCES') "
         "ORDER BY n.nspname,c.relname,a.attnum";
-    const QString count = "CASE WHEN p.prokind='p' THEN "
+    const QString count = "CASE WHEN (" + postgresRoutineKind + ")='p' THEN "
                           "COALESCE(array_length(p.proallargtypes,1),p."
                           "pronargs) ELSE p.pronargs END";
     routines =
-        "SELECT n.nspname,p.proname,CASE WHEN p.prokind='p' THEN 'procedure' "
-        "ELSE 'function' END,format_type(p.prorettype,NULL),p.oid::text," +
+        "SELECT n.nspname,p.proname," + postgresRoutineType + ",format_type(p.prorettype,NULL),p.oid::text," +
         count +
         "-p.pronargdefaults-CASE WHEN p.provariadic<>0 THEN 1 ELSE 0 END," +
         count +
-        ",CASE WHEN p.provariadic<>0 THEN 1 ELSE 0 END,p.prokind,p.provolatile,CASE WHEN p.proretset THEN 1 ELSE 0 END,"
+        ",CASE WHEN p.provariadic<>0 THEN 1 ELSE 0 END," + postgresRoutineKind +
+        ",p.provolatile,CASE WHEN p.proretset THEN 1 ELSE 0 END,"
         "pg_catalog.obj_description(p.oid,'pg_proc') FROM pg_proc p JOIN "
         "pg_namespace n ON n.oid=p.pronamespace WHERE " +
         routineFilter +
         " AND has_function_privilege(p.oid,'EXECUTE') ORDER BY "
         "n.nspname,p.proname,p.oid";
     parameters =
-        "SELECT n.nspname,p.proname,CASE WHEN p.prokind='p' THEN 'procedure' "
-        "ELSE 'function' "
-        "END,p.oid::text,a.ordinality,COALESCE(p.proargnames[a.ordinality],''),"
+        "SELECT n.nspname,p.proname," + postgresRoutineType +
+        ",p.oid::text,a.ordinality,COALESCE(p.proargnames[a.ordinality],''),"
         "format_type(a.type,NULL),COALESCE(p.proargmodes["
         "a.ordinality],'i'),CASE WHEN "
         "COALESCE(p.proargmodes[a.ordinality],'i') IN('i','b','v') THEN 1 ELSE "
@@ -344,7 +360,7 @@ MetadataSnapshot collectMetadata(Database &db, const ConnectionProfile &p,
         "WITH visible AS (SELECT n.nspname,p.oid,p.prorettype,p.proallargtypes,"
         "p.proargmodes,p.proargnames FROM pg_catalog.pg_proc p JOIN "
         "pg_catalog.pg_namespace n ON n.oid=p.pronamespace WHERE " + routineFilter +
-        " AND p.prokind='f' AND pg_catalog.has_function_privilege(p.oid,'EXECUTE')) "
+        " AND (" + postgresRoutineKind + ")='f' AND pg_catalog.has_function_privilege(p.oid,'EXECUTE')) "
         "SELECT v.nspname,v.oid::text,a.attnum::bigint,a.attname::text,"
         "pg_catalog.format_type(a.atttypid,a.atttypmod) FROM visible v "
         "JOIN pg_catalog.pg_type t ON t.oid=v.prorettype "
@@ -739,9 +755,9 @@ MetadataSnapshot collectMetadata(Database &db, const ConnectionProfile &p,
     readDefinitions("SELECT n.nspname,c.relname,'view','',pg_get_viewdef(c.oid,false) FROM pg_class c "
                     "JOIN pg_namespace n ON n.oid=c.relnamespace WHERE c.relkind IN('v','m')" + userSchemas +
                     " AND has_table_privilege(c.oid,'SELECT,INSERT,UPDATE,DELETE,REFERENCES') ORDER BY n.nspname,c.relname", false);
-    readDefinitions("SELECT n.nspname,p.proname,CASE WHEN p.prokind='p' THEN 'procedure' ELSE 'function' END,"
+    readDefinitions("SELECT n.nspname,p.proname," + postgresRoutineType + ","
                     "p.oid::text,pg_get_functiondef(p.oid) FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace "
-                    "WHERE p.prokind IN('f','p','w')" + userSchemas + " AND has_function_privilege(p.oid,'EXECUTE') "
+                    "WHERE (" + postgresRoutineKind + ") IN('f','p','w')" + userSchemas + " AND has_function_privilege(p.oid,'EXECUTE') "
                     "AND (pg_has_role(p.proowner,'USAGE') OR has_schema_privilege(n.oid,'CREATE')) "
                     "ORDER BY n.nspname,p.proname,p.oid", true);
   } else if (p.driver == DatabaseKind::SQLite) {
