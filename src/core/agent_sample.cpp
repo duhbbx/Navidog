@@ -90,7 +90,7 @@ bool buildSelect(const QJsonObject &args, DatabaseKind kind, TableSelect &out) {
         const auto name = value.toString();
         if (!out.columns.contains(name))
             out.columns.append(name);
-        return quoteIdentifier(name, kind);
+        return quoteAgentCatalogIdentifier(name, kind);
     };
     auto addKey = [&](const QString &value) {
         if (value.isEmpty() || out.select.contains(value))
@@ -116,7 +116,7 @@ bool buildSelect(const QJsonObject &args, DatabaseKind kind, TableSelect &out) {
         const auto expression = transform == "identity" ? col :
             agentUsesPostgresSql(kind) ? "CAST(" + col + " AS date)" : "DATE(" + col + ")";
         aliases.insert(name);
-        out.select.append(expression + " AS " + quoteIdentifier(name, kind));
+        out.select.append(expression + " AS " + quoteAgentCatalogIdentifier(name, kind));
         out.grouping.append(expression);
     }
     static const QSet<QString> functions{"count", "sum", "avg", "min", "max"};
@@ -131,7 +131,7 @@ bool buildSelect(const QJsonObject &args, DatabaseKind kind, TableSelect &out) {
             return false;
         aliases.insert(name);
         const auto qualifier = agentUsesPostgresSql(kind) ? QString("pg_catalog.") : QString();
-        out.select.append(qualifier + function.toUpper() + "(" + col + ") AS " + quoteIdentifier(name, kind));
+        out.select.append(qualifier + function.toUpper() + "(" + col + ") AS " + quoteAgentCatalogIdentifier(name, kind));
     }
     if (out.select.isEmpty())
         return false;
@@ -170,7 +170,7 @@ bool buildSelect(const QJsonObject &args, DatabaseKind kind, TableSelect &out) {
         if (!aliases.contains(name) || !fields(spec, {"key", "direction"}) ||
             (direction != "asc" && direction != "desc"))
             return false;
-        out.order.append(quoteIdentifier(name, kind) + " " + direction.toUpper());
+        out.order.append(quoteAgentCatalogIdentifier(name, kind) + " " + direction.toUpper());
     }
     return true;
 }
@@ -180,6 +180,11 @@ bool buildSelect(const QJsonObject &args, DatabaseKind kind, TableSelect &out) {
 bool agentPostgresUserSchema(DatabaseKind kind, const QString &schema) {
     return !schema.isEmpty() && !schema.startsWith("pg_") && schema != "information_schema" &&
         (kind != DatabaseKind::HighGo || !isSystemCatalogNode(kind, {"schema", schema, {}, schema}));
+}
+
+QString quoteAgentCatalogIdentifier(const QString &name, DatabaseKind kind) {
+    // Unicode-delimited identifiers keep exact catalog spelling under HighGo's Oracle case rules.
+    return quoteIdentifier(name, kind == DatabaseKind::HighGo ? DatabaseKind::IvorySql : kind);
 }
 
 bool agentSupportsSample(DatabaseKind kind) {
@@ -317,8 +322,8 @@ AgentToolResult sampleAgentTable(Database &db, const ConnectionProfile &profile,
 
     const auto rowLimit = args.value("limit").toInt(20);
     auto sql = QStringLiteral("SELECT %1 FROM %2%3.%4")
-        .arg(select.select.join(", "), postgres ? "ONLY " : "", quoteIdentifier(schema, kind),
-             quoteIdentifier(table, kind));
+        .arg(select.select.join(", "), postgres ? "ONLY " : "", quoteAgentCatalogIdentifier(schema, kind),
+             quoteAgentCatalogIdentifier(table, kind));
     if (!select.predicates.isEmpty())
         sql += " WHERE " + select.predicates.join(" AND ");
     if (!select.grouping.isEmpty())

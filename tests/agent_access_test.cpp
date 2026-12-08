@@ -10,6 +10,7 @@
 #include "quesail/database.hpp"
 #include "quesail/catalog.hpp"
 #include "quesail/local_store.hpp"
+#include "quesail/metadata_cache.hpp"
 #include "quesail/profile_store.hpp"
 #include "quesail/query_service.hpp"
 #include <QDir>
@@ -1193,6 +1194,78 @@ private slots:
             {{"sql", "SELECT nspname FROM pg_catalog.pg_namespace"}});
         QCOMPARE(raw.code, QString("UNSAFE_SELECT"));
         QVERIFY(raw.message.contains("quesail_schemas"));
+    }
+
+    void highGoOracleAgentCatalogFixture() {
+        const auto port = qEnvironmentVariableIntValue("QUESAIL_AGENT_HIGHGO_ORACLE_PORT");
+        if (!port)
+            QSKIP("Supply a disposable HighGo Oracle-mode server with quesail.test and quesail.fixture_probe.");
+        QTemporaryDir root;
+        QVERIFY(root.isValid());
+        const auto workspace = localStorePath(root.path());
+        ConnectionProfile profile;
+        profile.id = "highgo-oracle-catalog";
+        profile.name = "Disposable HighGo Oracle-mode fixture";
+        profile.driver = DatabaseKind::HighGo;
+        profile.host = "127.0.0.1";
+        profile.port = port;
+        profile.database = "postgres";
+        profile.user = "agentfixture";
+        profile.tls = false;
+        ProfileStore(workspace).save({profile});
+        auto runtime = profile;
+        runtime.password = qEnvironmentVariable("QUESAIL_AGENT_HIGHGO_ORACLE_PASSWORD");
+        QJsonObject policy;
+        setAgentPermission(policy, profile, AgentPermission::ReadOnly);
+        setAgentRemoteSql(policy, profile, true);
+        saveAgentPolicy(workspace, policy);
+        const AgentScope scope{profile.id, profile.database, "quesail"};
+        const auto call = [&](const QString &tool, const QJsonObject &args = {}) {
+            return runScopedAgentTool(workspace, scope, tool, args, {}, nullptr, &runtime);
+        };
+        const auto schemas = call("quesail_schemas");
+        QVERIFY2(schemas, qPrintable(schemas.code + ": " + schemas.message));
+        QCOMPARE(schemas.data.value("currentSchema").toString(), scope.schema);
+        try {
+            auto db = connectDatabase(runtime);
+            const auto snapshot = collectMetadata(*db, runtime, scope.schema, cancellation());
+            const auto table = std::find_if(snapshot.objects.cbegin(), snapshot.objects.cend(), [&scope](const auto &object) {
+                return object.schema == scope.schema && object.name == "test";
+            });
+            QVERIFY(table != snapshot.objects.cend());
+            QCOMPARE(table->columns.size(), 2);
+            QVERIFY(table->columns.first().nonNullKnown);
+        } catch (const std::exception &error) {
+            QFAIL(error.what());
+        }
+        const auto objects = call("quesail_objects", {{"filter", "test"}});
+        QVERIFY2(objects, qPrintable(objects.code + ": " + objects.message));
+        QCOMPARE(objects.data.value("objects").toArray().size(), 1);
+        const auto first = objects.data.value("objects").toArray().first().toObject();
+        QCOMPARE(first.value("name").toString(), QString("test"));
+        const auto context = call("quesail_context", {{"filter", "test"}});
+        QVERIFY2(context, qPrintable(context.code + ": " + context.message));
+        QCOMPARE(context.data.value("context").toArray().size(), 1);
+        const auto described = call("quesail_describe", {{"object", "test"}});
+        QVERIFY2(described, qPrintable(described.code + ": " + described.message));
+        QCOMPARE(described.data.value("columns").toArray().at(1).toObject().value("name").toString(), QString("label"));
+        QCOMPARE(described.data.value("knownPrimaryKey").toArray(), QJsonArray{"id"});
+        const auto procedures = call("quesail_objects", {{"kind", "procedure"}, {"filter", "fixture_probe"}});
+        QVERIFY2(procedures, qPrintable(procedures.code + ": " + procedures.message));
+        QCOMPARE(procedures.data.value("objects").toArray().size(), 1);
+
+        const auto raw = call("quesail_query", {{"sql", "SELECT * FROM quesail.test"}});
+        QVERIFY2(raw, qPrintable(raw.code + ": " + raw.message));
+        QCOMPARE(raw.data.value("rows").toArray().first().toArray().first().toString(), QString("7"));
+        QCOMPARE(call("quesail_query", {{"sql", "SELECT * FROM \"OTHER_SCHEMA\".test"}}).code,
+                 QString("UNSAFE_SELECT"));
+        const auto sample = call("quesail_sample", {{"object", "test"}, {"columns", QJsonArray{"label"}}});
+        QVERIFY2(sample, qPrintable(sample.code + ": " + sample.message));
+        QCOMPARE(sample.data.value("rows").toArray().first().toArray().first().toString(), QString("fixture"));
+        const auto select = call("quesail_select", {{"object", "test"}, {"columns", QJsonArray{"label"}},
+            {"where", QJsonArray{QJsonObject{{"column", "id"}, {"op", "eq"}, {"value", 7}}}}});
+        QVERIFY2(select, qPrintable(select.code + ": " + select.message));
+        QCOMPARE(select.data.value("rows").toArray().first().toArray().first().toString(), QString("fixture"));
     }
 
     void remoteSamplingFixture() {

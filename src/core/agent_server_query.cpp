@@ -160,7 +160,8 @@ AgentToolResult queryAgentServer(Database &db, const ConnectionProfile &profile,
             return {{}, "TABLE_NOT_SAMPLEABLE", "A relation is outside the safe base-table scope or has unsupported columns."};
     std::sort(tables.begin(), tables.end(), [](const auto &left, const auto &right) { return left.begin > right.begin; });
     for (const auto &source : std::as_const(tables)) {
-        const auto qualified = quoteIdentifier(source.schema, profile.driver) + '.' + quoteIdentifier(source.name, profile.driver);
+        const auto qualified = quoteAgentCatalogIdentifier(source.schema, profile.driver) + '.' +
+            quoteAgentCatalogIdentifier(source.name, profile.driver);
         bytes.replace(source.begin, source.size, (postgres ? "ONLY " + qualified : qualified).toUtf8());
     }
     const auto bounded = QStringLiteral("SELECT * FROM (%1) AS quesail_agent_result LIMIT %2")

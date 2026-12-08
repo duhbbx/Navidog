@@ -965,6 +965,7 @@ AgentToolResult runAgentTool(const QString &workspace, const QString &name, cons
         }
     }
 
+    bool readingObjectCatalog = false;
     try {
         auto owned = pin ? nullptr : connectDatabase(profile);
         auto *db = pin ? session->handle.get() : owned.get();
@@ -976,6 +977,7 @@ AgentToolResult runAgentTool(const QString &workspace, const QString &name, cons
         const auto schema = args.value("schema").toString();
         const auto filter = args.value("filter").toString();
         const auto kind = tableObjects ? QString{} : args.value("kind").toString();
+        readingObjectCatalog = true;
         const auto snapshot = collectMetadata(*db, profile, schema, deadline.token);
         if (deadline.token->load())
             return failure("TIMEOUT", "Schema inspection exceeded its time limit.");
@@ -1054,6 +1056,8 @@ AgentToolResult runAgentTool(const QString &workspace, const QString &name, cons
     } catch (const std::exception &error) {
         if (deadline.token->load())
             return failure("TIMEOUT", "Database inspection exceeded its time limit.");
+        if (readingObjectCatalog)
+            return failure("CATALOG_ERROR", "数据库连接已建立，对象目录读取失败。");
         return failure("DATABASE_ERROR", databaseError(error));
     }
 }
