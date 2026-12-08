@@ -217,6 +217,16 @@ bool isSystemSchema(K driver, const QString& schema) {
             name.startsWith("ux_toast") || name.startsWith("ux_temp_") || name.startsWith("plsql_debug"))
             return true;
     }
+    if (driver == K::HighGo) {
+        // Names created by HighGo's Oracle and MySQL compatibility features.
+        static const QSet<QString> compatibilitySchemas{
+            "dbms_alert", "dbms_assert", "dbms_output", "dbms_pipe", "dbms_random", "dbms_utility",
+            "mysql", "oracle", "oracle_catalog", "plunit", "plvchr", "plvdate", "plvlex",
+            "plvstr", "plvsubst", "utl_file", "wmsys"
+        };
+        if (compatibilitySchemas.contains(schema))
+            return true;
+    }
     if (usesPostgresCompatibleSql(driver)) {
         return schema == "information_schema" || schema == "pg_catalog" || schema == "pg_toast" ||
             schema.startsWith("pg_temp_") || schema.startsWith("pg_toast_temp_") ||

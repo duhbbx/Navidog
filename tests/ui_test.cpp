@@ -12867,26 +12867,37 @@ a
         }
     }
 
+    void namespacePickersFollowSystemObjectVisibility_data() {
+        QTest::addColumn<bool>("highGo");
+        QTest::newRow("postgresql") << false;
+        QTest::newRow("highgo") << true;
+    }
+
     void namespacePickersFollowSystemObjectVisibility() {
         using namespace quesail;
+        QFETCH(bool, highGo);
+        const QString systemSchema = highGo ? "dbms_output" : "pg_catalog";
         QTemporaryDir directory;
         QVERIFY(directory.isValid());
         ConnectionProfile profile;
         profile.id = "owned-pg";
         profile.name = "Owned picker fixture";
-        profile.driver = DatabaseKind::PostgreSQL;
+        profile.driver = highGo ? DatabaseKind::HighGo : DatabaseKind::PostgreSQL;
         profile.database = "business";
         ProfileStore(localStorePath(directory.path())).saveWorkspace({{profile}, {}});
         struct DraftPage final : WorkspacePane {
+            QString schema;
             QJsonObject sessionState() const override {
                 return {{"kind", "query"}, {"profileId", "owned-pg"}, {"database", "business"},
-                        {"schema", "pg_catalog"}, {"sql", "SELECT 1"}};
+                        {"schema", schema}, {"sql", "SELECT 1"}};
             }
         };
         {
             QMainWindow holder;
             QTabWidget tabs;
-            tabs.addTab(new DraftPage, "Owned query");
+            auto *draft = new DraftPage;
+            draft->schema = systemSchema;
+            tabs.addTab(draft, "Owned query");
             WorkspaceSessionStore(directory.path()).save(holder, tabs, true);
         }
 
@@ -12899,14 +12910,14 @@ a
         QCOMPARE(preferences->text(), QString("首选项"));
         QCOMPARE(preferences->menuRole(), QAction::PreferencesRole);
         QCOMPARE(pane->profileId, profile.id);
-        QCOMPARE(pane->schema, QString("pg_catalog"));
+        QCOMPARE(pane->schema, systemSchema);
 
         CatalogResult databases;
         databases.nodes = {{"database", "business", "business"},
                            {"database", "template1", "template1"}};
         CatalogResult schemas;
         schemas.nodes = {{"schema", "public", "business", "public"},
-                         {"schema", "pg_catalog", "business", "pg_catalog"}};
+                         {"schema", systemSchema, "business", systemSchema}};
         const auto publishCatalog = [&] {
             navigation->catalogLoaded(profile.id, {"connection"}, databases);
             navigation->catalogLoaded(profile.id, {"database", "business", "business"}, schemas);
@@ -12928,20 +12939,20 @@ a
         };
         publishCatalog();
         QVERIFY(pane->databaseContext->findText("template1") >= 0);
-        QVERIFY(pane->schemaContext->findData("pg_catalog") >= 0);
+        QVERIFY(pane->schemaContext->findData(systemSchema) >= 0);
 
         showSystemObjects(false);
         publishCatalog();
         QCOMPARE(pane->databaseContext->findText("template1"), -1);
         QVERIFY(pane->databaseContext->findData("business") >= 0);
-        QCOMPARE(pane->schemaContext->findText("pg_catalog"), -1);
+        QCOMPARE(pane->schemaContext->findText(systemSchema), -1);
         QVERIFY(pane->schemaContext->findData("public") >= 0);
-        QCOMPARE(pane->schemaContext->currentText(), QString("pg_catalog"));
-        QCOMPARE(pane->schema, QString("pg_catalog"));
+        QCOMPARE(pane->schemaContext->currentText(), systemSchema);
+        QCOMPARE(pane->schema, systemSchema);
 
         showSystemObjects(true);
         QVERIFY(pane->databaseContext->findData("template1") >= 0);
-        QVERIFY(pane->schemaContext->findData("pg_catalog") >= 0);
+        QVERIFY(pane->schemaContext->findData(systemSchema) >= 0);
     }
 
     void connectionManagementRowsStayAtBottomAfterCatalogRefresh() {

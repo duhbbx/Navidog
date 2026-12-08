@@ -142,6 +142,23 @@ private slots:
         }
     }
 
+    void highGoCompatibilitySchemasAreSystemObjects() {
+        using namespace quesail;
+        using K = DatabaseKind;
+        for (const auto &name : QStringList{"dbms_alert", "dbms_assert", "dbms_output", "dbms_pipe",
+                "dbms_random", "dbms_utility", "mysql", "oracle", "oracle_catalog", "plunit", "plvchr",
+                "plvdate", "plvlex", "plvstr", "plvsubst", "utl_file", "wmsys"}) {
+            QVERIFY2(isSystemCatalogNode(K::HighGo, {"schema", name, "business", name}), qPrintable(name));
+            QVERIFY2(isSystemCatalogNode(K::HighGo, {"function", "fixture", "business", name, "fixture"}),
+                     qPrintable(name));
+            QVERIFY2(!isSystemCatalogNode(K::PostgreSQL, {"schema", name, "business", name}), qPrintable(name));
+        }
+        for (const auto &name : QStringList{"public", "business", "dbms_application", "oracle_app", "MYSQL"})
+            QVERIFY2(!isSystemCatalogNode(K::HighGo, {"schema", name, "business", name}), qPrintable(name));
+        QVERIFY(isSystemCatalogNode(K::HighGo, {"schema", "pg_catalog", "business", "pg_catalog"}));
+        QVERIFY(isSystemCatalogNode(K::HighGo, {"schema", "hg_audit", "business", "hg_audit"}));
+    }
+
     void oceanBaseNamespaceVisibilityAndDeletionAreIndependent() {
         using namespace quesail;
         using K = DatabaseKind;
