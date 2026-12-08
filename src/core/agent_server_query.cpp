@@ -100,7 +100,7 @@ std::optional<QVector<BaseTable>> inspectSelect(const QByteArray &bytes, const C
         if (!permittedExpression(*program, program->ast.expression(ast::ExprId(id))))
             return {};
 
-    const bool postgres = profile.driver == DatabaseKind::PostgreSQL;
+    const bool postgres = agentUsesPostgresSql(profile.driver);
     const auto defaultSchema = postgres ? (scope.isEmpty() ? QString("public") : scope) : profile.database;
     QVector<BaseTable> tables;
     for (const auto &source : statement.tables) {
@@ -113,8 +113,8 @@ std::optional<QVector<BaseTable>> inspectSelect(const QByteArray &bytes, const C
         };
         const auto schema = source.name.size() == 2 ? identifier(source.name.front()) : defaultSchema;
         const auto table = identifier(source.name.back());
-        if (schema.isEmpty() || table.isEmpty() || (postgres && (schema.startsWith("pg_") ||
-            schema == "information_schema" || (!scope.isEmpty() && schema != scope))) ||
+        if (schema.isEmpty() || table.isEmpty() || (postgres && (!agentPostgresUserSchema(profile.driver, schema) ||
+            (!scope.isEmpty() && schema != scope))) ||
             (!postgres && schema != profile.database))
             return {};
         const auto begin = source.name.front().range.begin;
@@ -135,7 +135,7 @@ AgentToolResult queryAgentServer(Database &db, const ConnectionProfile &profile,
     const auto verified = inspectSelect(bytes, profile, scope);
     if (!verified)
         return {{}, "UNSAFE_SELECT", "Use one supported SELECT over authorized base tables with built-in functions, or use quesail_select."};
-    const bool postgres = profile.driver == DatabaseKind::PostgreSQL;
+    const bool postgres = agentUsesPostgresSql(profile.driver);
     if (!inSession) {
         const auto begin = db.execute(postgres ? "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY" :
             "START TRANSACTION READ ONLY", {}, cancel);

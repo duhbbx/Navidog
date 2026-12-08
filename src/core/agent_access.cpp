@@ -163,7 +163,7 @@ bool agentSupportsSchema(const ConnectionProfile &p) {
         return false;
     return p.driver == DatabaseKind::SQLite ||
            isMySqlFamily(p.driver) || usesUpstreamPostgres(p.driver) ||
-           isDistributedPostgres(p.driver) || usesOracleSql(p.driver) ||
+           isDistributedPostgres(p.driver) || p.driver == DatabaseKind::HighGo || usesOracleSql(p.driver) ||
            p.driver == DatabaseKind::SQLServer || p.driver == DatabaseKind::Dameng ||
            p.driver == DatabaseKind::Db2 || p.driver == DatabaseKind::Kingbase ||
            p.driver == DatabaseKind::GaussDb || p.driver == DatabaseKind::UxDb ||
@@ -286,7 +286,7 @@ void setAgentWriteReview(QJsonObject &policy, const ConnectionProfile &profile, 
 
 bool agentSupportsDatabaseScopes(DatabaseKind kind) {
     return isMySqlFamily(kind) || usesUpstreamPostgres(kind) || isDistributedPostgres(kind) ||
-           kind == DatabaseKind::SQLServer;
+           kind == DatabaseKind::HighGo || kind == DatabaseKind::SQLServer;
 }
 
 QJsonObject agentDatabaseScopes(const QJsonObject &policy, const ConnectionProfile &profile) {
@@ -496,7 +496,7 @@ QJsonArray agentToolDefinitions() {
             {{"connection", profile}, {"database", database}, {"schema", schema},
              {"sql", textProperty("One approved read-only SELECT statement", 16000)},
              {"limit", integerProperty(maxQueryRows, 50)}}, {"connection", "sql"}),
-        toolDefinition("quesail_sample", "Sample selected columns from one ordinary SQLite, PostgreSQL, MySQL or MariaDB table. A read-only grant is required.",
+        toolDefinition("quesail_sample", "Sample selected columns from one ordinary SQLite, PostgreSQL, HighGo, MySQL or MariaDB table. A read-only grant is required.",
             {{"connection", profile}, {"database", database}, {"schema", schema},
              {"object", textProperty("Exact table name returned by quesail_objects", maxScope)},
              {"columns", QJsonObject{{"type", "array"}, {"items", textProperty("Exact column name", maxScope)},
@@ -756,7 +756,7 @@ AgentToolResult runAgentTool(const QString &workspace, const QString &name, cons
     if ((query || sample || opening || session) && !agentAllowsRead(permission))
         return failure("QUERY_NOT_ALLOWED", "This database scope is shared for schema inspection only.");
     if (opening && !agentSupportsSample(selected->driver))
-        return failure("SESSION_UNSUPPORTED", "Read-only sessions are available on SQLite, PostgreSQL, MySQL and MariaDB.");
+        return failure("SESSION_UNSUPPORTED", "Read-only sessions are available on SQLite, PostgreSQL, HighGo, MySQL and MariaDB.");
     const auto requestedSchema = args.value("schema").toString();
     if (session && session->handle &&
         (session->connection != id || session->identity != profileIdentity(*selected) ||
@@ -789,9 +789,7 @@ AgentToolResult runAgentTool(const QString &workspace, const QString &name, cons
     if (profile.driver == DatabaseKind::SQLite) {
         profile.readOnly = true;
         profile.database = QFileInfo(profile.database).canonicalFilePath();
-    } else if ((isMySqlFamily(profile.driver) || usesUpstreamPostgres(profile.driver) ||
-                isDistributedPostgres(profile.driver) || profile.driver == DatabaseKind::SQLServer) &&
-               profile.database.isEmpty()) {
+    } else if (agentSupportsDatabaseScopes(profile.driver) && profile.database.isEmpty()) {
         return failure("DATABASE_REQUIRED", "Set the initial database for this connection in Quesail, then share it again.");
     }
 
@@ -799,7 +797,7 @@ AgentToolResult runAgentTool(const QString &workspace, const QString &name, cons
     if (opening) {
         try {
             auto db = connectDatabase(profile);
-            const bool postgres = profile.driver == DatabaseKind::PostgreSQL;
+            const bool postgres = agentUsesPostgresSql(profile.driver);
             const bool sqlite = profile.driver == DatabaseKind::SQLite;
             const auto begin = db->execute(postgres ? "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY" :
                 sqlite ? "BEGIN" : "START TRANSACTION WITH CONSISTENT SNAPSHOT, READ ONLY", {}, deadline.token);

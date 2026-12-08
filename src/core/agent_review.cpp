@@ -1,4 +1,5 @@
 #include "quesail/agent_review.hpp"
+#include "agent_sample.hpp"
 #include "quesail/agent_management.hpp"
 #include "quesail/database_sql.hpp"
 #include "quesail/profile_store.hpp"
@@ -34,8 +35,10 @@ bool proposedStatement(DatabaseKind driver, const QString &database, const QStri
     const auto parsed = sql::compiler::compile(dialect->dialect, std::string(source));
     if (!parsed->syntaxValid || parsed->statements.size() != 1)
         return false;
-    const auto expected = driver == DatabaseKind::PostgreSQL ? (schema.isEmpty() ? QString("public") : schema) :
+    const auto expected = agentUsesPostgresSql(driver) ? (schema.isEmpty() ? QString("public") : schema) :
                           driver == DatabaseKind::SQLite ? QString("main") : database;
+    if (driver == DatabaseKind::HighGo && !agentPostgresUserSchema(driver, expected))
+        return false;
     const auto qualified = [&](const sql::compiler::QualifiedName &name) {
         if (name.size() > 2)
             return false;

@@ -424,6 +424,50 @@ private slots:
                  QString("cancelled"));
     }
 
+    void highGoUsesPostgresMcpPermissionsAndSchema() {
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        const auto workspace = localStorePath(directory.path());
+        ConnectionProfile profile;
+        profile.driver = DatabaseKind::HighGo;
+        profile.id = "highgo-mcp-permissions";
+        profile.name = "HighGo fixture";
+        profile.database = "highgo";
+        ProfileStore(workspace).save({profile});
+
+        QJsonObject policy;
+        setAgentDefaultPermission(policy, AgentPermission::FullAccess);
+        QCOMPARE(agentPermission(policy, profile), AgentPermission::FullAccess);
+        QCOMPARE(agentReviewPermission(policy, profile, "reporting"), AgentPermission::Disabled);
+        setAgentDatabaseScopes(policy, profile, {{"reporting", "inherit"}});
+        saveAgentPolicy(workspace, policy);
+
+        const AgentScope scope{profile.id, "reporting", "app"};
+        const auto discovered = runScopedAgentTool(workspace, scope, "quesail_connections", {});
+        QVERIFY2(discovered, qPrintable(discovered.code + " " + discovered.message));
+        const auto target = discovered.data.value("connections").toArray().first().toObject();
+        QCOMPARE(target.value("driver").toString(), QString("highgo"));
+        QCOMPARE(target.value("database").toString(), scope.database);
+        QCOMPARE(target.value("reviewPermission").toString(), QString("full-access"));
+
+        const QString ddl = "CREATE TABLE app.agent_items (id INTEGER PRIMARY KEY)";
+        QVERIFY(canExecuteAgentDirectSql(workspace, ddl, profile, scope.database, scope.schema));
+        QVERIFY(!canExecuteAgentDirectSql(workspace, ddl, profile, scope.database, "other"));
+        QVERIFY(!canExecuteAgentDirectSql(workspace, "CREATE TABLE hg_audit.agent_items (id INTEGER)",
+                                          profile, scope.database, "hg_audit"));
+        const auto review = submitScopedAgentReview(workspace, scope, {{"sql", ddl}});
+        QVERIFY2(review, qPrintable(review.code + " " + review.message));
+
+        setAgentDatabaseScopes(policy, profile, {{scope.database, "data-write"}});
+        saveAgentPolicy(workspace, policy);
+        const QString update = "UPDATE app.agent_items SET id=2 WHERE id=1";
+        QVERIFY(canExecuteAgentDirectSql(workspace, update, profile, scope.database, scope.schema));
+        QVERIFY(!canExecuteAgentDirectSql(workspace, ddl, profile, scope.database, scope.schema));
+        QVERIFY(!canExecuteAgentDirectSql(workspace, update, profile, profile.database, scope.schema));
+        profile.readOnly = true;
+        QVERIFY(!canExecuteAgentDirectSql(workspace, update, profile, scope.database, scope.schema));
+    }
+
     void inheritedPermissionsAndReviewedSchemaScript() {
         Fixture f;
         f.create();
@@ -549,7 +593,8 @@ private slots:
     void remoteSamplingFixture() {
         const auto kind = databaseKindFromKey(qEnvironmentVariable("QUESAIL_AGENT_FIXTURE_DRIVER"));
         const auto port = qEnvironmentVariableIntValue("QUESAIL_AGENT_FIXTURE_PORT");
-        if (!port || (kind != DatabaseKind::PostgreSQL && kind != DatabaseKind::MySQL && kind != DatabaseKind::MariaDB))
+        if (!port || (kind != DatabaseKind::PostgreSQL && kind != DatabaseKind::HighGo &&
+                      kind != DatabaseKind::MySQL && kind != DatabaseKind::MariaDB))
             QSKIP("Set the fixture driver and localhost port to test a disposable server.");
         QTemporaryDir root;
         QVERIFY(root.isValid());
@@ -593,6 +638,14 @@ private slots:
         QCOMPARE(counts.data.value("parameters").toArray(), QJsonArray{"second"});
         setAgentRemoteSql(policy, p, true);
         saveAgentPolicy(workspace, policy);
+        if (kind == DatabaseKind::HighGo) {
+            auto systemSample = sample;
+            systemSample.insert("schema", "hg_audit");
+            systemSample.insert("object", "mcp_system_probe");
+            QCOMPARE(runAgentTool(workspace, "quesail_sample", systemSample).code, QString("SCOPE_DENIED"));
+            QCOMPARE(runAgentTool(workspace, "quesail_query", {{"connection", p.id},
+                {"sql", "SELECT * FROM hg_audit.mcp_system_probe"}}).code, QString("UNSAFE_SELECT"));
+        }
         const auto select = runAgentTool(workspace, "quesail_query", {{"connection", p.id},
             {"sql", "SELECT count(*) AS total FROM agent_values a JOIN agent_values b ON a.id = b.id WHERE a.id > 0"}});
         QVERIFY2(select, QJsonDocument(select.json()).toJson().constData());

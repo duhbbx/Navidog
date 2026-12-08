@@ -864,7 +864,7 @@ void AiAssistant::chooseContext() {
             database = profile->database;
         const bool editable = profile && !profile->http.enabled &&
             (usesUpstreamPostgres(profile->driver) || isDistributedPostgres(profile->driver) ||
-             usesSchemaAtConnection(profile->driver) || profile->driver == DatabaseKind::DuckDb ||
+             profile->driver == DatabaseKind::HighGo || usesSchemaAtConnection(profile->driver) || profile->driver == DatabaseKind::DuckDb ||
              profile->driver == DatabaseKind::SQLServer);
         schemas->setEnabled(editable);
         schemas->setEditable(editable);
