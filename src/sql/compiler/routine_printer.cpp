@@ -408,6 +408,8 @@ class RoutineEmitter {
     if (ast().volatility == "STABLE" && target != ast().dialect)
       fail(ast().origin, "STABLE snapshot/volatility semantics need an "
                          "explicit target policy");
+    if (ast().postgresStrict && !pg())
+      fail(ast().origin, "PostgreSQL null-input behavior requires an explicit target policy");
     if (mssql() && ast().securityDefiner)
       fail(ast().origin, "SQL Server EXECUTE AS requires an explicit target "
                          "principal mapping");
@@ -457,6 +459,8 @@ class RoutineEmitter {
       if (target != ast().dialect && symbol.mode != ParameterMode::In)
         fail(symbol.origin, "OUT/INOUT calling conventions require explicit "
                             "caller/signature conversion");
+      if (symbol.postgresVariadic && !pg())
+        fail(symbol.origin, "VARIADIC requires an explicit target calling convention");
     }
     if (!errors.empty())
       throw EmitFailure{errors.front()};
@@ -2357,7 +2361,9 @@ public:
           header += ", ";
         const auto id = ast().parameters[i];
         const auto &p = ast().symbols[id];
-        if ((mysql() && !ast().function) || pg())
+        if (pg() && p.postgresVariadic)
+          header += "VARIADIC ";
+        else if ((mysql() && !ast().function) || pg())
           header += (p.mode == ParameterMode::In    ? "IN "
                      : p.mode == ParameterMode::Out ? "OUT "
                                                     : "INOUT ");
@@ -2400,6 +2406,7 @@ public:
         line(body == PostgresRoutineBody::PlPgSql ? "LANGUAGE plpgsql" : "LANGUAGE SQL");
         line(ast().securityDefiner ? "SECURITY DEFINER" : "SECURITY INVOKER");
         if (ast().function) line(ast().volatility);
+        if (ast().postgresStrict) line(*ast().postgresStrict ? "STRICT" : "CALLED ON NULL INPUT");
         if (body == PostgresRoutineBody::SqlReturn) {
           emit(ast().body);
         } else if (body == PostgresRoutineBody::SqlAtomic) {

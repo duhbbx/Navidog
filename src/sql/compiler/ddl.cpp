@@ -909,10 +909,15 @@ Parser::columnSpec(bool allowMissingType, bool postgresForeign) {
         offer({"IDENTITY"});
       if (generated && customGeneratedAs(col, mode)) {
         // The native frontend recorded its alternative to a computed expression.
-      } else if (eat("IDENTITY")) {
+      } else if (at("IDENTITY")) {
         if (damengIdentity)
           fail("Dameng identity columns use IDENTITY or IDENTITY(seed, increment)");
+        if (postgres && context_.options.extension == SqlExtension::HighGo &&
+            !context_.options.postgresAtLeast(10))
+          fail("this HighGo compatibility version does not support IDENTITY; use SMALLSERIAL, SERIAL or BIGSERIAL for a sequence-backed default",
+               DiagnosticCode::UnsupportedVersion);
         if (!supportsGeneratedIdentity()) fail("generated identity is unavailable in this dialect");
+        take();
         col.identity = mode;
         if (!customIdentityOptions(col)) identityOptions(false);
       } else {
@@ -1408,6 +1413,8 @@ void Parser::sequenceOptions(DdlSyntax &d, bool alter) {
   if (g.h2 && !alter && eat("AS"))
     d.h2SequenceType = std::make_shared<const BasicTypeSpec<QualifiedName>>(typeSpec());
   const bool nativePostgresSequence = g.postgres && usesCoreSqlGrammar(context_.options.extension);
+  const bool legacyHighGo = context_.options.extension == SqlExtension::HighGo &&
+      !context_.options.postgresAtLeast(10);
   using Option = SequenceOptionKind;
   const auto group = [](Option option) {
     if (option == Option::NoMinimum) return Option::Minimum;
@@ -1430,7 +1437,8 @@ void Parser::sequenceOptions(DdlSyntax &d, bool alter) {
     const auto begin = current().range.begin;
     if (completionNameAhead()) {
       auto &choices = nameCompletionProbe_->keywords;
-      if (nativePostgresSequence && !alter && d.postgresSequenceType.empty()) choices.emplace_back("AS");
+      if (nativePostgresSequence && !alter && !legacyHighGo && d.postgresSequenceType.empty())
+        choices.emplace_back("AS");
       if (!used(Option::Start) && !(g.sqlserver && alter)) choices.emplace_back("START WITH");
       if (!used(Option::Increment)) choices.emplace_back("INCREMENT BY");
       if (!used(Option::Minimum))
@@ -1449,7 +1457,11 @@ void Parser::sequenceOptions(DdlSyntax &d, bool alter) {
         if (alter && !used(Option::Restart)) choices.emplace_back("RESTART");
       }
     }
-    if (nativePostgresSequence && !alter && eat("AS")) {
+    if (nativePostgresSequence && !alter && at("AS")) {
+      if (legacyHighGo)
+        fail("this HighGo compatibility version uses BIGINT sequences without an AS type clause",
+             DiagnosticCode::UnsupportedVersion);
+      take();
       if (!d.postgresSequenceType.empty()) fail("duplicate PostgreSQL sequence type");
       offer({"SMALLINT", "INTEGER", "BIGINT"});
       if (eat("SMALLINT") || eat("INT2")) d.postgresSequenceType = "SMALLINT";

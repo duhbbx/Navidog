@@ -4276,7 +4276,8 @@ class RoutineParser {
     return true;
   }
   bool postgresArgumentMode(ProceduralSymbol &parameter) {
-    if (eat("INOUT")) parameter.mode = ParameterMode::InOut;
+    if (eat("VARIADIC")) parameter.postgresVariadic = true;
+    else if (eat("INOUT")) parameter.mode = ParameterMode::InOut;
     else if (eat("OUT")) parameter.mode = ParameterMode::Out;
     else if (eat("IN")) parameter.mode = eat("OUT") ? ParameterMode::InOut : ParameterMode::In;
     else return false;
@@ -4339,12 +4340,26 @@ class RoutineParser {
                DiagnosticCode::ExpectedToken);
       return;
     }
+    bool variadicInputSeen = false;
     while (token().kind != TokenKind::End) {
       ProceduralSymbol p;
       p.kind = SymbolKind::Parameter;
       p.origin.begin = token().range.begin;
       if (lexed.dialect == Dialect::PostgreSQL) {
         postgresParameter(p);
+        if (variadicInputSeen && p.mode != ParameterMode::Out)
+          failAt({p.origin.begin, p.type.origin.end}, "VARIADIC must be the last input parameter",
+                 DiagnosticCode::InvalidQueryShape);
+        if (p.postgresVariadic) {
+          variadicInputSeen = true;
+          const auto &parts = p.type.name;
+          const auto name = parts.empty() ? std::string_view{} : std::string_view(parts.back());
+          const bool polymorphic = (parts.size() == 1 || (parts.size() == 2 && parts.front() == "pg_catalog")) &&
+              (name == "any" || name == "anyarray" || name == "anycompatiblearray");
+          const auto type = resolveDeclaredType(p.type, lexed.dialect, TypeUse::Signature).type;
+          if (!p.type.arrayDimensions && !polymorphic && type.family != TypeFamily::Unknown)
+            failAt(p.type.origin, "VARIADIC requires an array type", DiagnosticCode::InvalidQueryShape);
+        }
       } else {
         if (lexed.dialect != Dialect::Oracle && !mariaOracle()) {
           if (eat("INOUT"))
@@ -4973,7 +4988,30 @@ class RoutineParser {
         if (out.ast.function) words.push_back("RETURN");
         else words.insert(words.end(), {"SELECT", "SET", "CALL", "INSERT", "UPDATE", "DELETE"});
       }
+      if (lexed.dialect == Dialect::PostgreSQL && atCompletionSite()) {
+        completionKeywords({"AS", "LANGUAGE", "IMMUTABLE", "STABLE", "VOLATILE", "SECURITY"});
+        if (out.ast.function && !out.ast.postgresStrict) {
+          auto &words = completionSite->keywords;
+          words.insert(words.end(), {"STRICT", "CALLED ON NULL INPUT", "RETURNS NULL ON NULL INPUT"});
+        }
+      }
       const auto &attribute = token();
+      if (lexed.dialect == Dialect::PostgreSQL &&
+          (is("STRICT") || is("CALLED") || (is("RETURNS") && is("NULL", 1)))) {
+        if (!out.ast.function)
+          failAt(attribute.range, "null-input attributes apply to functions", DiagnosticCode::InvalidQueryShape);
+        if (out.ast.postgresStrict)
+          failAt(attribute.range, "duplicate or conflicting null-input attribute", DiagnosticCode::InvalidQueryShape);
+        out.ast.postgresStrict = !is("CALLED");
+        if (!eat("STRICT")) {
+          if (eat("RETURNS")) need("NULL");
+          else need("CALLED");
+          need("ON");
+          need("NULL");
+          need("INPUT");
+        }
+        continue;
+      }
       if (lexed.dialect == Dialect::Oracle && eat("SQL_MACRO")) {
         if (!out.ast.function)
           failAt(attribute.range, "SQL_MACRO applies to Oracle functions", DiagnosticCode::InvalidQueryShape);
@@ -5902,6 +5940,10 @@ public:
         out.ast.function = true;
       else if (!(lexed.dialect == Dialect::SQLServer && eat("PROC")))
         need("PROCEDURE");
+      if (!out.ast.function && lexed.options.extension == SqlExtension::HighGo &&
+          !lexed.options.postgresAtLeast(11))
+        failAt(tokens[at - 1].range, "this HighGo compatibility version does not support CREATE PROCEDURE in PostgreSQL syntax",
+               DiagnosticCode::UnsupportedVersion);
       if (lexed.dialect == Dialect::MySQL || lexed.dialect == Dialect::MariaDB ||
           lexed.dialect == Dialect::Oracle) {
         const auto status = lexed.dialect == Dialect::Oracle && !dameng() ?
@@ -9080,6 +9122,7 @@ RoutineDefinition oracleLocalSignature(const RoutineAst &ast, const OracleLocalS
 
 RoutineDefinition routineSignature(const RoutineAst &ast) {
   RoutineDefinition result;
+  result.postgresStrict = ast.postgresStrict;
   result.name = ast.name.empty() ? std::string{} : ast.name.back();
   result.procedure = !ast.function;
   result.kind = ast.function ? RoutineKind::Scalar : RoutineKind::Procedure;
@@ -9143,7 +9186,8 @@ RoutineDefinition routineSignature(const RoutineAst &ast) {
         (parameter.sqlServerReadOnly && result.procedure);
     if (!hasDefault) ++result.minArguments;
     ++result.maxArguments;
-    auto &formal = parameters->emplace_back(RoutineFormalParameter{parameter.name, hasDefault, false});
+    auto &formal = parameters->emplace_back(RoutineFormalParameter{parameter.name, hasDefault, parameter.postgresVariadic});
+    result.variadic |= parameter.postgresVariadic;
     if (parameter.sqlServerReadOnly) {
       formal.sqlServerReadOnly = true;
       formal.sqlServerTableType = parameter.sqlServerDeclaredTableType;
@@ -9276,6 +9320,7 @@ std::string dumpRoutineModel(const RoutineCompilation &c, std::size_t maxBytes,
         << "\",\"explicitKind\":" << (macro->explicitKind ? "true" : "false")
         << ",\"range\":[" << macro->origin.begin << ',' << macro->origin.end << "]}";
   if (c.ast.explicitLanguageSql) out << ",\"explicitLanguageSql\":true";
+  if (c.ast.postgresStrict) out << ",\"strict\":" << (*c.ast.postgresStrict ? "true" : "false");
   if (const auto &module = c.ast.firebirdModule) {
     out << ",\"firebirdModule\":{\"outputs\":[";
     bool comma = false;
@@ -9576,6 +9621,7 @@ std::string dumpRoutineModel(const RoutineCompilation &c, std::size_t maxBytes,
       quoted(s.type.name[part]);
     }
     out << "],\"mode\":" << int(s.mode);
+    if (s.postgresVariadic) out << ",\"variadic\":true";
     if (s.record) out << ",\"record\":true";
     if (s.edbPackagePublic) out << ",\"edbPackagePublic\":true";
     if (s.sqlServerTableVariable) out << ",\"sqlServerTableVariable\":true";

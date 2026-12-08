@@ -6135,6 +6135,7 @@ struct RoutineDefinition {
   std::optional<OracleSqlMacroKind> oracleSqlMacro;
   std::optional<bool> damengCalculate = {};
   std::string comment;
+  std::optional<bool> postgresStrict = {};
 };
 bool oracleLocalRoutineMatches(const RoutineDefinition &, const std::vector<std::string> &);
 enum class SemanticEnvironment { Sql, ProceduralScalar, ProceduralCondition };

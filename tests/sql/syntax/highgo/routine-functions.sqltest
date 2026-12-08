@@ -1,0 +1,45 @@
+case strict-function-with-default routine-valid version=9.0 <<SQL
+CREATE FUNCTION fn_tax_amount(p_amount numeric, p_rate numeric DEFAULT 0.13)
+RETURNS numeric LANGUAGE sql IMMUTABLE STRICT
+AS $$ SELECT round(p_amount * p_rate, 2) $$;
+SQL
+case function-returning-named-table-columns script-valid version=9.0 <<SQL
+CREATE FUNCTION fn_split_tags(p_tags text[])
+RETURNS TABLE (tag text, tag_len integer) LANGUAGE sql IMMUTABLE
+AS $$ SELECT t, length(t) FROM unnest(p_tags) AS t $$;
+SELECT tag, tag_len FROM fn_split_tags(ARRAY['one', 'two']);
+SQL
+case missing-text-array-parameter routine-error UnknownColumn version=9.0 <<SQL
+CREATE FUNCTION fn_split_tags(p_tags text[])
+RETURNS TABLE (tag text, tag_len integer) LANGUAGE sql IMMUTABLE
+AS $$ SELECT t, length(t) FROM unnest(p_tagz) AS t $$;
+SQL
+case variadic-array-function script-valid version=9.0 <<SQL
+CREATE FUNCTION fn_concat_all(p_sep text, VARIADIC p_items text[]) RETURNS text
+LANGUAGE sql IMMUTABLE AS $$ SELECT array_to_string(p_items, p_sep) $$;
+SELECT fn_concat_all(',', 'one', 'two', 'three');
+SQL
+case strict-long-form routine-valid version=9.0 <<SQL
+CREATE FUNCTION check_strict(i int) RETURNS int
+LANGUAGE sql RETURNS NULL ON NULL INPUT AS $$ SELECT i $$;
+SQL
+case explicit-nonstrict routine-valid version=9.0 <<SQL
+CREATE FUNCTION check_null(i int) RETURNS int
+LANGUAGE sql CALLED ON NULL INPUT AS $$ SELECT COALESCE(i, 0) $$;
+SQL
+case conflicting-null-input-options routine-error InvalidQueryShape version=9.0 <<SQL
+CREATE FUNCTION check_conflict(i int) RETURNS int
+LANGUAGE sql STRICT CALLED ON NULL INPUT AS $$ SELECT i $$;
+SQL
+case variadic-requires-array routine-error InvalidQueryShape version=9.0 <<SQL
+CREATE FUNCTION check_scalar(VARIADIC i int) RETURNS int
+LANGUAGE sql AS $$ SELECT i $$;
+SQL
+case variadic-must-be-last-input routine-error InvalidQueryShape version=9.0 <<SQL
+CREATE FUNCTION check_position(VARIADIC i int[], j int) RETURNS int
+LANGUAGE sql AS $$ SELECT j $$;
+SQL
+case output-after-variadic routine-valid version=9.0 <<SQL
+CREATE FUNCTION check_output(VARIADIC i int[], OUT n int)
+RETURNS int LANGUAGE sql AS $$ SELECT 1 $$;
+SQL

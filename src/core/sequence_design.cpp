@@ -143,6 +143,14 @@ bool databaseScope(K k) {
            f == Family::PolarX || f == Family::PolarEngine;
 }
 bool globalScope(K k) { return k == K::Databend || k == K::Firebird; }
+bool supportsSequenceTypeClause(const ConnectionProfile &profile) {
+    const auto k = profile.driver;
+    const auto f = family(k);
+    return (f == Family::Postgres || f == Family::H2 || f == Family::SqlServer ||
+            f == Family::Db2 || f == Family::Hsql || f == Family::Derby) &&
+           k != K::OpenGauss && k != K::GaussDb && k != K::GBase8c &&
+           (k != K::HighGo || compilerServerVersions(profile).postgresMajor != 9);
+}
 QString scope(const ConnectionProfile &p, const CatalogNode &n) {
     return databaseScope(p.driver) ? (!n.database.isEmpty() ? n.database
                                       : !n.schema.isEmpty() ? n.schema
@@ -508,11 +516,7 @@ QString options(const ConnectionProfile &p, const QJsonObject &params,
         }
         return out.isEmpty() ? QString{} : "\n  " + out.join("\n  ");
     }
-    if (!alter && params.contains("type") &&
-        (f == Family::Postgres || f == Family::H2 || f == Family::SqlServer ||
-         f == Family::Db2 || f == Family::Hsql || f == Family::Derby) &&
-        p.driver != K::OpenGauss && p.driver != K::GaussDb &&
-        p.driver != K::GBase8c)
+    if (!alter && params.contains("type") && supportsSequenceTypeClause(p))
         out << "AS " + params["type"].toString();
     if (!alter)
         add("start", f == Family::Databend ? "START = " : "START WITH ");
@@ -1443,11 +1447,7 @@ sequenceParameterFields(const ConnectionProfile &p,
             return fields;
         }
     }
-    if (!before.exists &&
-        (f == Family::Postgres || f == Family::H2 || f == Family::SqlServer ||
-         f == Family::Db2 || f == Family::Hsql || f == Family::Derby) &&
-        p.driver != K::OpenGauss && p.driver != K::GaussDb &&
-        p.driver != K::GBase8c)
+    if (!before.exists && supportsSequenceTypeClause(p))
         add("type", "数据类型", {"SMALLINT", "INTEGER", "BIGINT"});
     if (!before.exists)
         add("start", f == Family::Firebird ? "起始参数" : "起始值", {},

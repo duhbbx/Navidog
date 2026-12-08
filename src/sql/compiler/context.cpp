@@ -592,13 +592,14 @@ static std::unique_ptr<Compilation> compileSource(Dialect d, std::string sql,
             const auto &type=out->model.types.get(argument.sqlType);
             const bool otherScalar = type.arrayDimensions == 1 && !type.structured &&
                 ((type.family == TypeFamily::Boolean && type.flavor.empty()) ||
-                 (type.family == TypeFamily::VarBinary && type.flavor == "BYTEA"));
+                 (type.family == TypeFamily::VarBinary && type.flavor == "BYTEA") ||
+                 (type.family == TypeFamily::VarCharacter && type.flavor == "TEXT"));
             if ((type.family!=TypeFamily::Unknown && !exactSignedDomain(type,1) && !otherScalar) ||
                 !type.opaqueName.empty() ||
                 (call.routineResolved && (call.routineSchema!="pg_catalog" ||
                  call.routineKind!=RoutineKind::TableFunction)))
               out->report(DiagnosticCode::UnsupportedSyntax,argument.origin,
-                          "native UNNEST relation supports one signed integer, Boolean or BYTEA array");
+                          "native UNNEST relation supports one signed integer, Boolean, BYTEA or TEXT array");
           }
           if (!out->options.calciteExtensions) continue;
           for (const auto &call:query.expressions) {

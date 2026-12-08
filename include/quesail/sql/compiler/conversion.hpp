@@ -224,6 +224,7 @@ struct ProceduralSymbol {
   bool oracleCursorIterand = false;
   bool sqlServerReadOnly = false, sqlServerTableVariable = false;
   std::shared_ptr<const TableDefinition> sqlServerDeclaredTableType = {};
+  bool postgresVariadic = false;
 };
 enum class ExceptionConditionKind {
   Named, SqlState, Others, MySqlErrorCode, SqlWarning, NotFound, SqlException,
@@ -538,6 +539,7 @@ struct RoutineAst {
   RoutineDefinitionAction action = RoutineDefinitionAction::Create;
   RoutineDataAccess dataAccess = RoutineDataAccess::Unspecified;
   bool securityDefiner = false, deterministic = false, explicitLanguageSql = false;
+  std::optional<bool> postgresStrict = {};
   bool ifNotExists = false;
   std::optional<SourceRange> ifNotExistsOrigin;
   std::optional<SourceRange> damengEncryption;

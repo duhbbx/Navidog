@@ -186,6 +186,7 @@ const std::unordered_map<std::string, Entries> &registry() {
       out.at(name).front().info.requiresWithinGroup = true;
     }
     add("UNNEST",RoutineKind::TableFunction,PG,1,1,ValueType::Unknown);
+    add("ARRAY_TO_STRING", scalar, PG, 2, 3, ValueType::String);
     add("PG_LISTENING_CHANNELS", RoutineKind::TableFunction, PG, 0, 0, ValueType::String,
         false, false, true, FunctionVolatility::Stable);
     add("PG_NOTIFY", scalar, PG, 2, 2, ValueType::Unknown,

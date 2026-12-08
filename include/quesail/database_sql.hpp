@@ -244,6 +244,12 @@ inline sql::compiler::ServerVersionOptions compilerServerVersions(
     DatabaseKind kind, DatabaseVersion selected, DatabaseVersion detected, const QString &raw) {
     sql::compiler::ServerVersionOptions result;
     result.postgresMajor = compilerPostgresMajor(kind, selected, detected);
+    if (kind == DatabaseKind::HighGo) {
+        // The wire version is independent of the HighGo product version.
+        // 9.5 is the legacy compatibility line without typed sequences or identities.
+        const auto wire = sql::compiler::parseEngineVersion(raw.trimmed().section(' ', 0, 0).toStdString());
+        if (wire && wire->major == 9 && wire->minor == 5) result.postgresMajor = 9;
+    }
     if (kind == DatabaseKind::TimescaleDb || kind == DatabaseKind::Phoenix || kind == DatabaseKind::IoTDb)
         result.nativeProductVersion = sql::compiler::parseEngineVersion(raw.trimmed().toStdString());
     result.mysqlLegacyLockPriority = compilerMysqlLegacyLockPriority(kind, selected, detected);

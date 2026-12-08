@@ -254,7 +254,8 @@ class Builder {
     const auto &resultType = plan.program.types.get(value.sqlType);
     const auto bits=signedIntegerBits(resultType);
     if (!bits && value.name.back() == "unnest" &&
-        (resultType.family == TypeFamily::Boolean || resultType.family == TypeFamily::VarBinary))
+        (resultType.family == TypeFamily::Boolean || resultType.family == TypeFamily::VarBinary ||
+         resultType.family == TypeFamily::VarCharacter))
       context.fail(value.origin, "local UNNEST currently executes signed integer arrays");
     if (!bits) return {};
     if (series) {

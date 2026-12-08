@@ -200,7 +200,8 @@ sql::LanguageOptions fixtureLanguage(sql::DialectProfile profile, const std::str
     options.postgresMajor = parsed->major;
     return options;
   }
-  if (profile.extension == Extension::Hologres || !sql::usesCoreSqlGrammar(profile.extension)) {
+  if (profile.extension == Extension::HighGo || profile.extension == Extension::Hologres ||
+      !sql::usesCoreSqlGrammar(profile.extension)) {
     options.nativeProductVersion = parsed;
     return options;
   }
