@@ -169,6 +169,11 @@ LocalStore::LocalStore(const QString &path) : d(std::make_unique<Impl>()) {
           "NOT NULL CHECK(length(cipher)<=65536));PRAGMA user_version=1;");
 }
 LocalStore::~LocalStore() = default;
+int LocalStore::dataVersion() const {
+  Statement version(d->db, "PRAGMA data_version");
+  return version.row() ? sqlite3_column_int(version.s, 0) : 0;
+}
+
 std::optional<QByteArray> LocalStore::document(const QString &key) const {
   Statement s(d->db, "SELECT value FROM app_documents WHERE key=?");
   s.text(1, key);

@@ -11,6 +11,8 @@ class LocalStore {
 public:
  explicit LocalStore(const QString& path);
  ~LocalStore();
+ // Compare values obtained from the same handle to detect commits by other callers.
+ int dataVersion() const;
  std::optional<QByteArray> document(const QString& key)const;
  void putDocument(const QString& key,const QByteArray& value);
  std::optional<QByteArray> secret(const QString& profile)const;

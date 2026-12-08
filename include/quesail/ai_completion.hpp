@@ -25,7 +25,11 @@ QString aiExecutableSql(const QString &answer);
 bool isAiReasoningLevel(const QString &level);
 QJsonArray aiAssistantMessages(const QJsonObject &request, bool agent = false);
 
-constexpr int aiMaxRequestRetries = 10;
+constexpr int aiMaxRequestRetries = 20;
+constexpr int aiMaxToolRounds = 500;
+constexpr int aiMaxContextTokens = 1000000;
+constexpr int aiMinOutputTokens = 256;
+constexpr int aiMaxOutputTokens = 1000000;
 
 struct AiModelRequest {
     AiApi api = AiApi::ChatCompletions;
@@ -39,6 +43,8 @@ struct AiModelRequest {
     int outputTokens = 0;
     bool stream = false;
 };
+
+int aiEffectiveOutputTokens(const AiModelRequest &model);
 
 class AiCompletion final : public QObject {
     Q_OBJECT
@@ -54,7 +60,8 @@ signals:
     void answerDelta(const QString &text);
     void replied(const QJsonObject &message);
     void completed(const QString &answer);
-    void modelsReady(const QStringList &models, const QMap<QString, QStringList> &reasoningLevels);
+    void modelsReady(const QStringList &models, const QMap<QString, QStringList> &reasoningLevels,
+                     const QMap<QString, int> &contextLimits);
     void retryScheduled(int attempt, int delayMs);
     void failed(const QString &message);
 

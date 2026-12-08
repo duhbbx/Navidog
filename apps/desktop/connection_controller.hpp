@@ -32,6 +32,7 @@ public:
     void create(const QString &groupId);
     void edit(const QString &id);
     void duplicate(const QString &id);
+    void prepareDuplicate(quesail::ConnectionProfile &) const;
     void importConnections();
     void importOpenSshConfig();
     void exportConnections(const QString& preferredId = {});
@@ -49,7 +50,6 @@ private:
     enum class Mode { Create, Edit, Duplicate };
     void open(Mode, const QString &id, const QString &groupId = {});
     void runDialog(const quesail::ConnectionProfile &original, bool editing, const QString &id);
-    void prepareDuplicate(quesail::ConnectionProfile &) const;
     bool resolveSshRoute(quesail::ConnectionProfile &, bool credentials);
     bool trustSshHop(const QString &id, const QString &key);
 

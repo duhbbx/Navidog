@@ -34,9 +34,13 @@ using Reply = std::unique_ptr<redisReply, decltype(&freeReplyObject)>;
 #ifdef QUESAIL_MANAGED_REDIS
 QString redisLibraryPath() {
     const auto name = redisPackageLibraryName();
+    const auto app = QDir(QCoreApplication::applicationDirPath());
+#ifdef Q_OS_MACOS
+    const auto bundled = app.filePath("../Frameworks/" + name);
+    if (QFileInfo(bundled).isFile()) return bundled;
+#endif
     const auto installed = QDir(driverPackageDirectory(DriverPackage::Redis)).filePath(name);
     if (QFileInfo(installed).isFile()) return installed;
-    const auto app = QDir(QCoreApplication::applicationDirPath());
     const auto adjacent = app.filePath("driver-runtime/redis/" + name);
     if (QFileInfo(adjacent).isFile()) return adjacent;
 #ifdef Q_OS_MACOS

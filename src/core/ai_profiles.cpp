@@ -122,10 +122,13 @@ AiProfileCatalog loadAiProfiles(const QString &workspace) {
         profile.proxy = row.value("proxy").toString();
         profile.api = aiApiFromKey(row.value("api").toString());
         profile.provider = providerFromKey(row.value("provider").toString());
-        profile.rounds = std::clamp(row.value("rounds").toInt(8), 1, 16);
-        profile.maxRetries = std::clamp(row.value("maxRetries").toInt(2), 0, 3);
-        profile.contextTokens = std::clamp(row.value("contextTokens").toInt(), 0, 1000000);
-        profile.outputTokens = std::clamp(row.value("outputTokens").toInt(), 0, 100000);
+        profile.providerPreset = row.value("providerPreset").toString();
+        profile.rounds = std::clamp(row.value("rounds").toInt(8), 1, aiMaxToolRounds);
+        profile.maxRetries = std::clamp(row.value("maxRetries").toInt(2), 0, aiMaxRequestRetries);
+        profile.contextTokens = std::clamp(row.value("contextTokens").toInt(), 0, aiMaxContextTokens);
+        const auto savedOutput = row.value("outputTokens").toInt();
+        profile.outputTokens = savedOutput <= 0 ? 0 : std::clamp(savedOutput, aiMinOutputTokens, aiMaxOutputTokens);
+        profile.discoveredContextTokens = std::clamp(row.value("discoveredContextTokens").toInt(), 0, aiMaxContextTokens);
         profile.sendApiKey = row.value("sendApiKey").toBool(true);
         if (!profile.id.isEmpty() && !profile.name.isEmpty())
             catalog.entries.append(std::move(profile));
@@ -140,9 +143,11 @@ void saveAiProfiles(const QString &workspace, const AiProfileCatalog &catalog) {
     for (const auto &profile : catalog.entries)
         entries.append(QJsonObject{{"id", profile.id}, {"name", profile.name}, {"endpoint", profile.endpoint},
             {"model", profile.model}, {"executable", profile.executable}, {"api", aiApiKey(profile.api)},
-            {"provider", providerKey(profile.provider)}, {"rounds", profile.rounds}, {"maxRetries", profile.maxRetries},
+            {"provider", providerKey(profile.provider)}, {"providerPreset", profile.providerPreset},
+            {"rounds", profile.rounds}, {"maxRetries", profile.maxRetries},
             {"reasoning", profile.reasoning}, {"proxy", profile.proxy}, {"contextTokens", profile.contextTokens},
-            {"outputTokens", profile.outputTokens}, {"sendApiKey", profile.sendApiKey}});
+            {"outputTokens", profile.outputTokens}, {"sendApiKey", profile.sendApiKey},
+            {"discoveredContextTokens", profile.discoveredContextTokens}});
     LocalStore(workspace).putDocument(catalogKey, QJsonDocument(
         QJsonObject{{"current", catalog.current}, {"profiles", entries}}).toJson(QJsonDocument::Compact));
 }
@@ -175,10 +180,14 @@ void saveAiProfileSecrets(const QString &workspace, const AiProfile &profile, co
     writeWorkspaceSecret(workspace, secretId(profile), content);
 }
 
+int aiContextBudget(const AiProfile &profile) {
+    return profile.contextTokens > 0 ? profile.contextTokens : profile.discoveredContextTokens;
+}
+
 AiModelRequest aiModelRequest(const AiProfile &profile, const AiProfileSecrets &secrets) {
     return {profile.api, aiCompletionEndpoint(profile.endpoint, profile.api), profile.model,
             profile.sendApiKey ? secrets.key : QByteArray{}, secrets.headers, profile.reasoning, profile.proxy,
-            profile.maxRetries, profile.contextTokens, profile.outputTokens};
+            profile.maxRetries, aiContextBudget(profile), profile.outputTokens};
 }
 
 AiCliKind aiCliKind(AiProviderKind provider) {

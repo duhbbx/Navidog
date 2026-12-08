@@ -28,8 +28,8 @@ QJsonObject chatBody(const AiModelRequest &model, const QJsonArray &messages, co
         body.insert("tools", definitions);
     if (!model.reasoning.isEmpty())
         body.insert("reasoning_effort", model.reasoning);
-    if (model.outputTokens > 0)
-        body.insert(model.endpoint.host() == "api.openai.com" ? "max_completion_tokens" : "max_tokens", model.outputTokens);
+    if (const auto limit = aiEffectiveOutputTokens(model); limit > 0)
+        body.insert(model.endpoint.host() == "api.openai.com" ? "max_completion_tokens" : "max_tokens", limit);
     return body;
 }
 
@@ -62,8 +62,8 @@ QJsonObject responsesBody(const AiModelRequest &model, const QJsonArray &message
     }
     if (!model.reasoning.isEmpty())
         body.insert("reasoning", QJsonObject{{"effort", model.reasoning}});
-    if (model.outputTokens > 0)
-        body.insert("max_output_tokens", model.outputTokens);
+    if (const auto limit = aiEffectiveOutputTokens(model); limit > 0)
+        body.insert("max_output_tokens", limit);
     return body;
 }
 

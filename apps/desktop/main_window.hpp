@@ -68,6 +68,7 @@ class MainWindow final : public QMainWindow {
     ~MainWindow() override;
     void runCurrent();
     bool openAgentTarget(const QJsonObject &request);
+    QJsonObject runAgentConnectionAction(const QString &name, const QJsonObject &arguments);
     void analyzeCurrent();
     void scheduleUpdateCheck();
     bool restoredSession() const { return restoredSession_; }
@@ -87,6 +88,7 @@ class MainWindow final : public QMainWindow {
     QList<int> aiWorkspaceSizes_;
     AgentMcpRuntime *mcpRuntime_ = nullptr;
     QHash<QString, quesail::AiProfileSecrets> aiSessionSecrets_;
+    std::unique_ptr<ApplicationSettingsEditor> settingsEditor_;
     void openAiAssistant();
     void toggleAiAssistant();
     std::unique_ptr<EditorSqlTools> editorSqlTools_;
@@ -324,9 +326,10 @@ class MainWindow final : public QMainWindow {
     bool confirmConnectionTabClosure(const QString &);
     void disposeWorkspacePane(WorkspacePane *);
     void removeConnection();
+    void eraseConnection(const QString &id);
     void formatCurrent();
     void formatWorkspaceEditor(SourcePane *);
-    void showSettings(int category = 0);
+    void showSettings(int category = 0, const QString &mcpConnection = {}, const QString &mcpDatabase = {});
     void applyEditorSettings();
     void exportCurrent();
     QueryPane *currentPane() const;

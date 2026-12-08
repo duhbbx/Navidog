@@ -184,7 +184,8 @@ bool agentPostgresUserSchema(DatabaseKind kind, const QString &schema) {
 
 bool agentSupportsSample(DatabaseKind kind) {
     return kind == DatabaseKind::SQLite || kind == DatabaseKind::MySQL ||
-           kind == DatabaseKind::MariaDB || agentUsesPostgresSql(kind);
+           kind == DatabaseKind::MariaDB || agentUsesPostgresSql(kind) ||
+           kind == DatabaseKind::OceanBase;
 }
 
 bool verifyAgentBaseTable(Database &db, const ConnectionProfile &profile, const QString &schema,

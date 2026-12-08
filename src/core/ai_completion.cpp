@@ -165,6 +165,13 @@ void AiCompletion::send(const AiModelRequest &model, const QJsonArray &messages,
     start(model, model.endpoint, body, false);
 }
 
+int aiEffectiveOutputTokens(const AiModelRequest &model) {
+    if (model.api == AiApi::AnthropicMessages)
+        return model.outputTokens > 0 ? model.outputTokens : 4096;
+    return !model.reasoning.isEmpty() && model.reasoning != "none" ?
+        qMax(8192, model.outputTokens) : model.outputTokens;
+}
+
 void AiCompletion::discover(const AiModelRequest &model) {
     if (active())
         return;
@@ -188,7 +195,7 @@ void AiCompletion::start(const AiModelRequest &model, const QUrl &url, const QBy
         emit failed(QStringLiteral("发送内容超过限制。请缩小 SQL 选区或关闭表结构附带。"));
         return;
     }
-    if (!discovery && model.contextTokens > 0 && (body.size() + 2) / 3 + model.outputTokens > model.contextTokens) {
+    if (!discovery && model.contextTokens > 0 && (body.size() + 2) / 3 + aiEffectiveOutputTokens(model) > model.contextTokens) {
         emit failed(QStringLiteral("请求超过该配置的估算上下文预算。请缩小上下文或调高预算。"));
         return;
     }
@@ -298,7 +305,7 @@ void AiCompletion::attempt(const QNetworkRequest &request, const QByteArray &bod
             networkError == QNetworkReply::TemporaryNetworkFailureError || networkError == QNetworkReply::RemoteHostClosedError);
         if ((!isEventStream() || !*bytesRead) && retriesLeft > 0 && (*timedOut || (errorText->isEmpty() &&
             (transientNetwork || status == 408 || status == 429 || status == 500 || status == 502 || status == 503 || status == 504)))) {
-            qint64 delay = qMin(20000, 500 * (1 << (retryNumber - 1)));
+            qint64 delay = qMin(20000, 500 * (1 << qMin(6, retryNumber - 1)));
             const auto after = reply->rawHeader("Retry-After").trimmed();
             bool secondsOk = false;
             const auto seconds = after.toLongLong(&secondsOk);
@@ -355,12 +362,20 @@ void AiCompletion::attempt(const QNetworkRequest &request, const QByteArray &bod
         if (discovery) {
             QStringList models;
             QMap<QString, QStringList> reasoningLevels;
+            QMap<QString, int> contextLimits;
             for (const auto &entry : value.value("data").toArray()) {
                 const auto model = entry.toObject();
                 const auto id = model.value("id").toString();
                 if (id.isEmpty() || id.size() > 200 || models.contains(id))
                     continue;
                 models.append(id);
+                for (const auto *field : {"context_window", "context_length", "input_token_limit", "max_model_len"}) {
+                    const auto length = model.value(field).toInt();
+                    if (length > 0) {
+                        contextLimits.insert(id, qMin(length, aiMaxContextTokens));
+                        break;
+                    }
+                }
                 if (api != AiApi::AnthropicMessages) {
                     QStringList levels;
                     const auto configured = model.value("reasoning_levels");
@@ -385,7 +400,7 @@ void AiCompletion::attempt(const QNetworkRequest &request, const QByteArray &bod
                 return;
             }
             models.sort(Qt::CaseInsensitive);
-            emit modelsReady(models, reasoningLevels);
+            emit modelsReady(models, reasoningLevels, contextLimits);
             return;
         }
         if (isEventStream()) {

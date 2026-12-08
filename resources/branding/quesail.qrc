@@ -2,4 +2,19 @@
     <qresource prefix="/branding">
         <file alias="quesail.png">quesail-256.png</file>
     </qresource>
+
+    <qresource prefix="/ai-providers">
+        <file alias="LICENSE">ai-providers/LICENSE</file>
+        <file alias="NOTICE">ai-providers/NOTICE</file>
+        <file alias="anthropic.png">ai-providers/anthropic.png</file>
+        <file alias="claude-code.png">ai-providers/claude-code.png</file>
+        <file alias="codex.png">ai-providers/codex.png</file>
+        <file alias="deepseek.png">ai-providers/deepseek.png</file>
+        <file alias="gemini.png">ai-providers/gemini.png</file>
+        <file alias="minimax.png">ai-providers/minimax.png</file>
+        <file alias="ollama.png">ai-providers/ollama.png</file>
+        <file alias="openai.png">ai-providers/openai.png</file>
+        <file alias="qwen.png">ai-providers/qwen.png</file>
+        <file alias="zhipu.png">ai-providers/zhipu.png</file>
+    </qresource>
 </RCC>

@@ -61,24 +61,39 @@ QJsonArray visibleAgentTools(const QString &workspace, const AgentScope &scope) 
     try {
         const auto configured = loadAgentPreferences(workspace);
         QJsonArray visible;
-        DatabaseKind driver = DatabaseKind::Unknown;
+        std::optional<ConnectionProfile> selected;
         if (!scope.connection.isEmpty() && QFileInfo(workspace).isFile()) {
-            for (const auto &profile : ProfileStore(workspace).load())
-                if (profile.id == scope.connection)
-                    driver = profile.driver;
+            for (const auto &profile : ProfileStore(workspace).load()) {
+                if (profile.id != scope.connection) continue;
+                selected = profile;
+                break;
+            }
         }
+        const auto policy = selected ? loadAgentPolicy(workspace) : QJsonObject{};
         const auto list = scope.connection.isEmpty() ? agentToolDefinitions() : scopedAgentToolDefinitions(scope);
         for (const auto &tool : list) {
             const auto name = tool.toObject().value("name").toString();
             if (configured.disabledTools.contains(name))
                 continue;
-            if (driver != DatabaseKind::Unknown && name != "quesail_connections") {
-                const bool redis = isRedisFamily(driver);
-                const bool mongo = isMongoFamily(driver);
-                if ((redis || mongo) && !name.startsWith(redis ? "quesail_redis_" : "quesail_mongo_"))
-                    continue;
-                if (!redis && !mongo && (name.startsWith("quesail_redis_") || name.startsWith("quesail_mongo_")))
-                    continue;
+            if (selected && name != "quesail_connections") {
+                const auto &profile = *selected;
+                const auto database = scope.database.isEmpty() ? profile.database : scope.database;
+                const auto permission = agentDatabasePermission(policy, profile, database);
+                if (permission == AgentPermission::Disabled) continue;
+                const bool read = agentAllowsRead(permission);
+                if (isRedisFamily(profile.driver)) {
+                    if (!read || !name.startsWith("quesail_redis_")) continue;
+                } else if (isMongoFamily(profile.driver)) {
+                    if (!name.startsWith("quesail_mongo_") || (!read && name != "quesail_mongo_collections"))
+                        continue;
+                } else {
+                    if (!agentSupportsSchema(profile) || name.startsWith("quesail_redis_") || name.startsWith("quesail_mongo_"))
+                        continue;
+                    if ((name == "quesail_sample" || name == "quesail_select") && (!read || !agentSupportsQuery(profile)))
+                        continue;
+                    if (name == "quesail_query" && (!read || (profile.driver != DatabaseKind::SQLite && !agentRemoteSqlAllowed(policy, profile))))
+                        continue;
+                }
             }
             visible.append(tool);
         }

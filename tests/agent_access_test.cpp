@@ -1,5 +1,6 @@
 #include "../src/core/ai_protocol.hpp"
 #include "quesail/agent_access.hpp"
+#include "quesail/agent_desktop.hpp"
 #include "quesail/agent_management.hpp"
 #include "quesail/agent_review.hpp"
 #include "quesail/ai_agent.hpp"
@@ -7,6 +8,7 @@
 #include "quesail/ai_skills.hpp"
 #include "quesail/ai_completion.hpp"
 #include "quesail/database.hpp"
+#include "quesail/catalog.hpp"
 #include "quesail/local_store.hpp"
 #include "quesail/profile_store.hpp"
 #include "quesail/query_service.hpp"
@@ -18,6 +20,7 @@
 #include <QTcpServer>
 #include <QTcpSocket>
 #include <QTemporaryDir>
+#include <QUuid>
 #include <QtTest>
 
 using namespace quesail;
@@ -211,7 +214,13 @@ private slots:
         QCOMPARE(init.value("result").toObject().value("protocolVersion").toString(), QString("2025-06-18"));
         QVERIFY(send(child, {{"jsonrpc", "2.0"}, {"method", "notifications/initialized"}}));
         QVERIFY(send(child, {{"jsonrpc", "2.0"}, {"id", 2}, {"method", "tools/list"}}));
-        QCOMPARE(receive(child).value("result").toObject().value("tools").toArray().size(), 16);
+        const auto tools = receive(child).value("result").toObject().value("tools").toArray();
+        QStringList names;
+        for (const auto &entry : tools) names.append(entry.toObject().value("name").toString());
+        QVERIFY(names.contains("quesail_connections"));
+        QVERIFY(names.contains("quesail_redis_write"));
+        QVERIFY(names.contains("quesail_mongo_write"));
+        QVERIFY(!names.contains("quesail_delete_connection"));
         const QJsonObject list{{"jsonrpc", "2.0"}, {"id", 3}, {"method", "tools/call"},
             {"params", QJsonObject{{"name", "quesail_connections"}}}};
         QVERIFY(send(child, list));
@@ -424,6 +433,363 @@ private slots:
                  QString("cancelled"));
     }
 
+    void documentWritesEnforceScopeAndTransport() {
+        QTemporaryDir root;
+        QVERIFY(root.isValid());
+        const auto store = localStorePath(root.path());
+        ConnectionProfile profile;
+        profile.id = "redis-fixture";
+        profile.name = "Redis permission fixture";
+        profile.driver = DatabaseKind::Redis;
+        profile.database = "2";
+        profile.credentialSource = CredentialSource::Passwordless;
+        ProfileStore(store).save({profile});
+        QJsonObject policy;
+        const QJsonObject set{{"connection", profile.id}, {"operation", "set"}, {"key", "a"}, {"value", "b"}};
+        setAgentDefaultPermission(policy, AgentPermission::ReadOnly);
+        saveAgentPolicy(store, policy);
+        QCOMPARE(runAgentTool(store, "quesail_redis_write", set).code, QString("WRITE_NOT_ALLOWED"));
+        setAgentDefaultPermission(policy, AgentPermission::DataWrite);
+        saveAgentPolicy(store, policy);
+        QCOMPARE(runAgentTool(store, "quesail_redis_write",
+            {{"connection", profile.id}, {"operation", "clear_database"}}).code, QString("WRITE_NOT_ALLOWED"));
+        auto outside = set;
+        outside.insert("database", "3");
+        QCOMPARE(runAgentTool(store, "quesail_redis_write", outside).code, QString("DATABASE_OUT_OF_SCOPE"));
+        QCOMPARE(runScopedAgentTool(store, {profile.id, profile.database, {}}, "quesail_redis_write", set).code,
+                 QString("SCOPE_DENIED"));
+
+        QProcess child;
+        child.start(QStringLiteral(QUESAIL_TEST_AGENT_CLI), {"--data-dir", root.path(), "--read-only", "mcp"});
+        QVERIFY(child.waitForStarted(3000));
+        const auto stopChild = qScopeGuard([&] {
+            if (child.state() != QProcess::NotRunning) {
+                child.kill();
+                child.waitForFinished(1000);
+            }
+        });
+        QVERIFY(send(child, {{"jsonrpc", "2.0"}, {"id", 1}, {"method", "initialize"},
+            {"params", QJsonObject{{"protocolVersion", "2025-11-25"}}}}));
+        QVERIFY(receive(child).contains("result"));
+        QVERIFY(send(child, {{"jsonrpc", "2.0"}, {"method", "notifications/initialized"}}));
+        QVERIFY(send(child, {{"jsonrpc", "2.0"}, {"id", 2}, {"method", "tools/list"}}));
+        const auto list = receive(child).value("result").toObject().value("tools").toArray();
+        QVERIFY(!list.isEmpty());
+        for (const auto &entry : list)
+            QVERIFY(entry.toObject().value("name") != "quesail_redis_write");
+        const auto denied = rpcCall(child, "quesail_redis_write", set, 3);
+        QCOMPARE(denied.value("error").toObject().value("code").toString(), QString("ACCESS_DENIED"));
+    }
+
+    void aiModelBudgetsKeepProviderDefaultsAndThinkingFloor() {
+        AiModelRequest request;
+        QCOMPARE(aiEffectiveOutputTokens(request), 0);
+        request.reasoning = "high";
+        QCOMPARE(aiEffectiveOutputTokens(request), 8192);
+        request.outputTokens = 256;
+        QCOMPARE(aiEffectiveOutputTokens(request), 8192);
+        request.outputTokens = 32768;
+        QCOMPARE(aiEffectiveOutputTokens(request), 32768);
+        request.reasoning = "none";
+        request.outputTokens = 256;
+        QCOMPARE(aiEffectiveOutputTokens(request), 256);
+        request.api = AiApi::AnthropicMessages;
+        request.outputTokens = 0;
+        QCOMPARE(aiEffectiveOutputTokens(request), 4096);
+
+        QTemporaryDir workspace;
+        QVERIFY(workspace.isValid());
+        const auto store = localStorePath(workspace.path());
+        AiProfile model;
+        model.id = "budget";
+        model.name = "Budget fixture";
+        model.rounds = 500;
+        model.maxRetries = 20;
+        model.outputTokens = 1000000;
+        model.discoveredContextTokens = 65536;
+        saveAiProfiles(store, {{model}, model.id});
+        const auto loaded = loadAiProfiles(store).entries.first();
+        QCOMPARE(loaded.rounds, 500);
+        QCOMPARE(loaded.maxRetries, 20);
+        QCOMPARE(loaded.outputTokens, 1000000);
+        QCOMPARE(aiContextBudget(loaded), 65536);
+    }
+
+    void documentMutationFixture_data() {
+        QTest::addColumn<QString>("portVariable");
+        QTest::addColumn<int>("driver");
+        QTest::newRow("redis") << QString("QUESAIL_TEST_MCP_REDIS_PORT") << int(DatabaseKind::Redis);
+        QTest::newRow("mongo") << QString("QUESAIL_TEST_MCP_MONGO_PORT") << int(DatabaseKind::MongoDb);
+    }
+
+    void documentMutationFixture() {
+        QFETCH(QString, portVariable);
+        QFETCH(int, driver);
+        bool configured = false;
+        const auto port = qEnvironmentVariableIntValue(portVariable.toLatin1().constData(), &configured);
+        if (!configured) QSKIP("Requires a disposable Redis or MongoDB fixture");
+        QTemporaryDir root;
+        QVERIFY(root.isValid());
+        const auto store = localStorePath(root.path());
+        ConnectionProfile profile;
+        profile.id = "document-test";
+        profile.name = "Disposable document fixture";
+        profile.driver = DatabaseKind(driver);
+        profile.host = "127.0.0.1";
+        profile.port = port;
+        profile.tls = false;
+        profile.credentialSource = CredentialSource::Passwordless;
+        const bool redis = isRedisFamily(profile.driver);
+        profile.database = redis ? "8" : "quesail_mcp_" + QUuid::createUuid().toString(QUuid::Id128);
+        ProfileStore(store).save({profile});
+        auto db = connectDatabase(profile);
+        const auto cleanup = qScopeGuard([&] {
+            if (redis) {
+                RedisOperationRequest flush;
+                flush.operation = RedisOperation::FlushDatabase;
+                flush.value = "SYNC";
+                db->redisOperation(flush, {}, cancellation(), {});
+            } else {
+                db->execute(QStringLiteral("{\"dropDatabase\":1}"), {}, cancellation());
+            }
+        });
+        QJsonObject policy;
+        const auto grant = [&](AgentPermission mode) {
+            setAgentDefaultPermission(policy, mode);
+            saveAgentPolicy(store, policy);
+        };
+        const auto run = [&](const QString &tool, QJsonObject args) {
+            args.insert("connection", profile.id);
+            return runAgentTool(store, tool, args);
+        };
+        const auto write = [&](QJsonObject args) {
+            return run(redis ? "quesail_redis_write" : "quesail_mongo_write", args);
+        };
+        grant(AgentPermission::DataWrite);
+        if (redis) {
+            const QString key = R"(id with spaces & literal "quotes")";
+            const auto set = write({{"operation", "set"}, {"key", key}, {"value", "first-value"}});
+            QVERIFY2(set, qPrintable(set.code + " " + set.message));
+            const auto preview = run("quesail_redis_read", {{"key", key}});
+            QVERIFY2(preview, qPrintable(preview.code + " " + preview.message));
+            QVERIFY(QJsonDocument(preview.data).toJson().contains("first-value"));
+            QVERIFY(write({{"operation", "delete"}, {"key", key}}));
+            QCOMPARE(db->execute("DBSIZE", {}, cancellation()).rows.value(0).value(1).toInt(), 0);
+            QVERIFY(write({{"operation", "set"}, {"key", key}, {"value", "keep"}}));
+            QCOMPARE(db->execute("DBSIZE", {}, cancellation()).rows.value(0).value(1).toInt(), 1);
+            QCOMPARE(write({{"operation", "clear_database"}}).code, QString("WRITE_NOT_ALLOWED"));
+            auto neighbor = profile;
+            neighbor.database = "9";
+            auto other = connectDatabase(neighbor);
+            QVERIFY(other->execute("SET neighboring-key preserved", {}, cancellation()).error.isEmpty());
+            QCOMPARE(run("quesail_redis_read", {{"database", "9"}, {"key", "neighboring-key"}}).code,
+                     QString("DATABASE_OUT_OF_SCOPE"));
+            setAgentDefaultAllDatabases(policy, true);
+            saveAgentPolicy(store, policy);
+            const auto inherited = run("quesail_redis_read", {{"database", "9"}, {"key", "neighboring-key"}});
+            QVERIFY2(inherited, qPrintable(inherited.code + " " + inherited.message));
+            QVERIFY(QJsonDocument(inherited.data).toJson().contains("preserved"));
+            setAgentPermission(policy, profile, AgentPermission::Inherit);
+            setAgentDatabaseScopes(policy, profile, {{"8", "inherit"}, {"9", "read-only"}});
+            saveAgentPolicy(store, policy);
+            const AgentScope scope{profile.id, "9", {}};
+            const auto allowed = runScopedAgentTool(store, scope, "quesail_redis_read", {{"key", "neighboring-key"}});
+            QVERIFY2(allowed, qPrintable(allowed.code + " " + allowed.message));
+            QVERIFY(QJsonDocument(allowed.data).toJson().contains("preserved"));
+            const auto tools = visibleAgentTools(store, scope);
+            QVERIFY(QJsonDocument(tools).toJson().contains("quesail_redis_read"));
+            QVERIFY(!QJsonDocument(tools).toJson().contains("quesail_query"));
+            QCOMPARE(write({{"database", "9"}, {"operation", "set"}, {"key", "neighboring-key"}, {"value", "mutated"}}).code,
+                     QString("WRITE_NOT_ALLOWED"));
+            grant(AgentPermission::FullAccess);
+            QVERIFY(write({{"operation", "clear_database"}}));
+            QCOMPARE(db->execute("DBSIZE", {}, cancellation()).rows.value(0).value(1).toInt(), 0);
+            QCOMPARE(other->execute("GET neighboring-key", {}, cancellation()).rows.value(0).value(1).toString(), QString("preserved"));
+            return;
+        }
+
+        const auto setup = db->execute("{\"create\":\"items\"}", {}, cancellation());
+        QVERIFY2(setup.error.isEmpty(), qPrintable(setup.error));
+        const auto id = QJsonObject{{"operation", "insert"}, {"object", "items"}, {"id", "a"},
+                                    {"fields", QJsonObject{{"value", "first"}}}};
+        const auto inserted = write(id);
+        QVERIFY2(inserted, qPrintable(inserted.code + " " + inserted.message));
+        QCOMPARE(write(id).code, QString("MONGO_WRITE_FAILED"));
+        const auto updated = write({{"operation", "update"}, {"object", "items"}, {"id", "a"},
+                                    {"fields", QJsonObject{{"value", "updated"}}}});
+        QVERIFY2(updated, qPrintable(updated.code + " " + updated.message));
+        QCOMPARE(updated.data.value("affectedRows").toInt(), 1);
+        const auto read = run("quesail_mongo_find", {{"object", "items"}, {"fields", QJsonArray{"value"}}});
+        QVERIFY2(read, qPrintable(read.code + " " + read.message));
+        QVERIFY(QJsonDocument(read.data).toJson().contains("updated"));
+        QCOMPARE(write({{"operation", "delete"}, {"object", "items"}, {"id", QJsonObject{{"$ne", ""}}}}).code,
+                 QString("INVALID_ARGUMENTS"));
+        const auto deleted = write({{"operation", "delete"}, {"object", "items"}, {"id", "a"}});
+        QVERIFY(deleted);
+        QCOMPARE(deleted.data.value("affectedRows").toInt(), 1);
+        QVERIFY(write(id));
+        QCOMPARE(write({{"operation", "clear_collection"}, {"object", "items"}}).code, QString("WRITE_NOT_ALLOWED"));
+        grant(AgentPermission::FullAccess);
+        QVERIFY(write({{"operation", "create_collection"}, {"object", "another"}}));
+        QVERIFY(write({{"operation", "clear_collection"}, {"object", "items"}}));
+        const auto empty = run("quesail_mongo_find", {{"object", "items"}, {"fields", QJsonArray{"value"}}});
+        QVERIFY(empty);
+        QVERIFY(empty.data.value("rows").toArray().isEmpty());
+        QVERIFY(write({{"operation", "drop_collection"}, {"object", "items"}}));
+        QCOMPARE(run("quesail_mongo_find", {{"object", "items"}, {"fields", QJsonArray{"value"}}}).code,
+                 QString("INVALID_COLLECTION"));
+    }
+
+    void oceanBaseAccessInheritsWithinConnectionLimits() {
+        ConnectionProfile profile;
+        profile.id = "oceanbase-mysql";
+        profile.driver = DatabaseKind::OceanBase;
+        QJsonObject policy;
+        setAgentDefaultPermission(policy, AgentPermission::FullAccess);
+
+        const auto full = agentConnectionAccess(policy, profile);
+        QCOMPARE(full.selection, AgentPermission::Inherit);
+        QCOMPARE(full.requested, AgentPermission::FullAccess);
+        QCOMPARE(full.effective, AgentPermission::FullAccess);
+        QCOMPARE(full.limit, AgentAccessLimit::None);
+
+        profile.readOnly = true;
+        const auto readOnly = agentConnectionAccess(policy, profile);
+        QCOMPARE(readOnly.effective, AgentPermission::ReadOnly);
+        QCOMPARE(readOnly.limit, AgentAccessLimit::ReadOnlyConnection);
+        QVERIFY(!agentSupportsWriteReview(profile));
+
+        profile.readOnly = false;
+        profile.ssh.environment = SshEnvironment::Production;
+        const auto production = agentConnectionAccess(policy, profile);
+        QCOMPARE(production.effective, AgentPermission::ReadOnly);
+        QCOMPARE(production.limit, AgentAccessLimit::Production);
+
+        profile.ssh.environment = ConnectionProfile{}.ssh.environment;
+        profile.driver = DatabaseKind::OceanBaseOracle;
+        const auto schemaOnly = agentConnectionAccess(policy, profile);
+        QCOMPARE(schemaOnly.requested, AgentPermission::FullAccess);
+        QCOMPARE(schemaOnly.effective, AgentPermission::Schema);
+        QCOMPARE(schemaOnly.limit, AgentAccessLimit::SchemaOnly);
+
+        setAgentDefaultPermission(policy, AgentPermission::Disabled);
+        QCOMPARE(agentPermission(policy, profile), AgentPermission::Disabled);
+    }
+
+    void oceanBaseMysqlMcpReadsAndAuthorizesWrites() {
+        bool configured = false;
+        const int port = qEnvironmentVariableIntValue("QUESAIL_TEST_OCEANBASE_MYSQL_PORT", &configured);
+        if (!configured) QSKIP("Requires a disposable OceanBase MySQL fixture");
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        const auto workspace = localStorePath(directory.path());
+        ConnectionProfile profile;
+        profile.id = "agent-oceanbase";
+        profile.name = "Disposable OceanBase fixture";
+        profile.driver = DatabaseKind::OceanBase;
+        profile.host = "127.0.0.1";
+        profile.port = port;
+        profile.user = qEnvironmentVariable("QUESAIL_TEST_OCEANBASE_MYSQL_USER", "root@test");
+        profile.credentialSource = CredentialSource::Passwordless;
+        profile.tls = false;
+        profile.database = "test";
+
+        auto admin = connectDatabase(profile);
+        const auto execute = [](Database &database, const QString &sql) {
+            return database.execute(sql, {}, cancellation()).error;
+        };
+        profile.database = "quesail_agent_" + QUuid::createUuid().toString(QUuid::Id128);
+        const auto quoted = quoteIdentifier(profile.database, profile.driver);
+        const auto created = execute(*admin, "CREATE DATABASE " + quoted);
+        QVERIFY2(created.isEmpty(), qPrintable(created));
+        const auto cleanup = qScopeGuard([&] { execute(*admin, "DROP DATABASE " + quoted); });
+        auto writer = connectDatabase(profile);
+        const auto create = execute(*writer, "CREATE TABLE items(id INT PRIMARY KEY, note VARCHAR(40))");
+        QVERIFY2(create.isEmpty(), qPrintable(create));
+        const auto seeded = execute(*writer, "INSERT INTO items VALUES (1,'before')");
+        QVERIFY2(seeded.isEmpty(), qPrintable(seeded));
+        const auto view = execute(*writer, "CREATE VIEW items_view AS SELECT * FROM items");
+        QVERIFY2(view.isEmpty(), qPrintable(view));
+
+        ProfileStore(workspace).save({profile});
+        QJsonObject policy;
+        setAgentDefaultPermission(policy, AgentPermission::DataWrite);
+        saveAgentPolicy(workspace, policy);
+        const AgentScope scope{profile.id, profile.database, {}};
+        const auto run = [&](const QString &name, const QJsonObject &arguments) {
+            return runScopedAgentTool(workspace, scope, name, arguments);
+        };
+        const auto select = run("quesail_select", {{"object", "items"}, {"columns", QJsonArray{"note"}},
+            {"where", QJsonArray{QJsonObject{{"column","id"},{"op","eq"},{"value",1}}}}});
+        QVERIFY2(select, qPrintable(select.code + " " + select.message));
+        QCOMPARE(select.data.value("rows").toArray().first().toArray().first().toString(), QString("before"));
+        const auto deniedView = run("quesail_query", {{"sql", "SELECT id FROM items_view"}});
+        QCOMPARE(deniedView.code, QString("TABLE_NOT_SAMPLEABLE"));
+        const auto deniedOutside = run("quesail_query", {{"sql", "SELECT id FROM test.items"}});
+        QCOMPARE(deniedOutside.code, QString("UNSAFE_SELECT"));
+        const auto count = run("quesail_query", {{"sql", "SELECT count(*) FROM items"}});
+        QVERIFY2(count, qPrintable(count.code + " " + count.message));
+        QCOMPARE(count.data.value("rows").toArray().first().toArray().first().toVariant().toInt(), 1);
+
+        QProcess child;
+        child.start(QStringLiteral(QUESAIL_TEST_AGENT_CLI), {"--data-dir", directory.path(), "mcp"});
+        QVERIFY(child.waitForStarted(3000));
+        const auto stopChild = qScopeGuard([&] {
+            if (child.state() != QProcess::NotRunning) {
+                child.closeWriteChannel();
+                if (!child.waitForFinished(1000)) {
+                    child.terminate();
+                    child.waitForFinished(1000);
+                }
+            }
+        });
+        QVERIFY(send(child, {{"jsonrpc", "2.0"}, {"id", 1}, {"method", "initialize"},
+                            {"params", QJsonObject{{"protocolVersion", "2025-11-25"}}}}));
+        QVERIFY(receive(child).contains("result"));
+        QVERIFY(send(child, {{"jsonrpc", "2.0"}, {"method", "notifications/initialized"}}));
+        const auto opened = rpcCall(child, "quesail_open_session", {{"connection", profile.id}}, 2);
+        const auto session = opened.value("session").toString();
+        QVERIFY2(!session.isEmpty(), qPrintable(QString::fromUtf8(QJsonDocument(opened).toJson())));
+        const QJsonObject countSql{{"session", session}, {"sql", "SELECT count(*) FROM items"}};
+        const auto initial = rpcCall(child, "quesail_query", countSql, 3);
+        const auto initialRows = initial.value("rows").toArray();
+        QVERIFY(!initialRows.isEmpty() && !initialRows.first().toArray().isEmpty());
+        QCOMPARE(initialRows.first().toArray().first().toVariant().toInt(), 1);
+        const auto inserted = execute(*writer, "INSERT INTO items VALUES (2,'new')");
+        QVERIFY2(inserted.isEmpty(), qPrintable(inserted));
+        const auto unchanged = rpcCall(child, "quesail_query", countSql, 4);
+        QCOMPARE(unchanged.value("rows"), initial.value("rows"));
+        const auto latest = run("quesail_query", {{"sql", "SELECT count(*) FROM items"}});
+        QVERIFY2(latest, qPrintable(latest.code + " " + latest.message));
+        QCOMPARE(latest.data.value("rows").toArray().first().toArray().first().toVariant().toInt(), 2);
+        const auto closed = rpcCall(child, "quesail_close_session", {{"session", session}}, 5);
+        QCOMPARE(closed.value("state").toString(), QString("closed"));
+
+        const QString update = "UPDATE items SET note='after' WHERE id=1";
+        QVERIFY(canExecuteAgentDirectSql(workspace, update, profile, profile.database, {}));
+        QVERIFY(!canExecuteAgentDirectSql(workspace, "UPDATE items SET note='all'", profile, profile.database, {}));
+        const QString ddl = "CREATE TABLE extra(id INT PRIMARY KEY)";
+        QVERIFY(!canExecuteAgentDirectSql(workspace, ddl, profile, profile.database, {}));
+        const auto written = execute(*writer, update);
+        QVERIFY2(written.isEmpty(), qPrintable(written));
+
+        setAgentDefaultPermission(policy, AgentPermission::FullAccess);
+        saveAgentPolicy(workspace, policy);
+        QVERIFY(canExecuteAgentDirectSql(workspace, ddl, profile, profile.database, {}));
+        QVERIFY(!canExecuteAgentDirectSql(workspace, "CREATE TABLE test.outside(id INT)", profile, profile.database, {}));
+        const auto reviewed = submitScopedAgentReview(workspace, scope, {{"sql", ddl}});
+        QVERIFY2(reviewed, qPrintable(reviewed.code + " " + reviewed.message));
+        const auto id = reviewed.data.value("id").toString();
+        QVERIFY(!authorizeAgentReview(workspace, id, ddl, true).isEmpty());
+        QVERIFY(canExecuteAgentReview(workspace, id, ddl, profile, profile.database, {}));
+        const auto ranDdl = execute(*writer, ddl);
+        QVERIFY2(ranDdl.isEmpty(), qPrintable(ranDdl));
+        setAgentDatabaseScopes(policy, profile, {{profile.database, "schema"}});
+        saveAgentPolicy(workspace, policy);
+        QCOMPARE(run("quesail_query", {{"sql", "SELECT id FROM items"}}).code, QString("QUERY_NOT_ALLOWED"));
+        QVERIFY(!canExecuteAgentDirectSql(workspace, update, profile, profile.database, {}));
+    }
+
     void highGoUsesPostgresMcpPermissionsAndSchema() {
         QTemporaryDir directory;
         QVERIFY(directory.isValid());
@@ -437,18 +803,20 @@ private slots:
 
         QJsonObject policy;
         setAgentDefaultPermission(policy, AgentPermission::FullAccess);
-        QCOMPARE(agentPermission(policy, profile), AgentPermission::FullAccess);
-        QCOMPARE(agentReviewPermission(policy, profile, "reporting"), AgentPermission::Disabled);
-        setAgentDatabaseScopes(policy, profile, {{"reporting", "inherit"}});
+        QCOMPARE(agentConnectionAccess(policy, profile).effective, AgentPermission::FullAccess);
+        QCOMPARE(agentDatabasePermission(policy, profile, "reporting"), AgentPermission::Disabled);
+        setAgentDefaultAllDatabases(policy, true);
         saveAgentPolicy(workspace, policy);
 
         const AgentScope scope{profile.id, "reporting", "app"};
         const auto discovered = runScopedAgentTool(workspace, scope, "quesail_connections", {});
-        QVERIFY2(discovered, qPrintable(discovered.code + " " + discovered.message));
+        QVERIFY(discovered);
         const auto target = discovered.data.value("connections").toArray().first().toObject();
         QCOMPARE(target.value("driver").toString(), QString("highgo"));
         QCOMPARE(target.value("database").toString(), scope.database);
         QCOMPARE(target.value("reviewPermission").toString(), QString("full-access"));
+        const auto tools = QJsonDocument(visibleAgentTools(workspace, scope)).toJson();
+        QVERIFY(tools.contains("quesail_objects") && tools.contains("quesail_select") && tools.contains("quesail_query"));
 
         const QString ddl = "CREATE TABLE app.agent_items (id INTEGER PRIMARY KEY)";
         QVERIFY(canExecuteAgentDirectSql(workspace, ddl, profile, scope.database, scope.schema));
@@ -460,12 +828,71 @@ private slots:
 
         setAgentDatabaseScopes(policy, profile, {{scope.database, "data-write"}});
         saveAgentPolicy(workspace, policy);
-        const QString update = "UPDATE app.agent_items SET id=2 WHERE id=1";
-        QVERIFY(canExecuteAgentDirectSql(workspace, update, profile, scope.database, scope.schema));
+        QVERIFY(canExecuteAgentDirectSql(workspace, "UPDATE app.agent_items SET id=2 WHERE id=1",
+                                         profile, scope.database, scope.schema));
         QVERIFY(!canExecuteAgentDirectSql(workspace, ddl, profile, scope.database, scope.schema));
-        QVERIFY(!canExecuteAgentDirectSql(workspace, update, profile, profile.database, scope.schema));
+        QCOMPARE(agentDatabasePermission(policy, profile, profile.database), AgentPermission::Disabled);
         profile.readOnly = true;
-        QVERIFY(!canExecuteAgentDirectSql(workspace, update, profile, scope.database, scope.schema));
+        QCOMPARE(agentDatabasePermission(policy, profile, scope.database), AgentPermission::ReadOnly);
+        QVERIFY(!agentSupportsWriteReview(profile));
+    }
+
+    void allDatabasesDefaultRespectsExplicitScopesAndExecutionPermission() {
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        const auto workspace = localStorePath(directory.path());
+        ConnectionProfile profile;
+        profile.id = "default-database-scope";
+        profile.driver = DatabaseKind::OceanBase;
+        profile.name = "OceanBase test";
+        profile.database = "oceanbase";
+        ProfileStore(workspace).save({profile});
+        const AgentScope scope{profile.id, "test", {}};
+        const auto discover = [&] { return runScopedAgentTool(workspace, scope, "quesail_connections", {}); };
+        const auto connection = [](const AgentToolResult &result) {
+            return result.data.value("connections").toArray().first().toObject();
+        };
+        const QString ddl = "CREATE TABLE sample(id INT PRIMARY KEY)";
+        QJsonObject policy;
+        setAgentDefaultPermission(policy, AgentPermission::FullAccess);
+        saveAgentPolicy(workspace, policy);
+        QCOMPARE(discover().code, QString("DATABASE_OUT_OF_SCOPE"));
+        QVERIFY(!canExecuteAgentDirectSql(workspace, ddl, profile, scope.database, scope.schema));
+
+        setAgentDefaultAllDatabases(policy, true);
+        saveAgentPolicy(workspace, policy);
+        const auto listed = runAgentTool(workspace, "quesail_connections", {});
+        QVERIFY(listed);
+        QCOMPARE(connection(listed).value("databaseScope").toString(), QString("all"));
+        const auto bound = discover();
+        QVERIFY(bound);
+        QCOMPARE(connection(bound).value("database").toString(), scope.database);
+        QCOMPARE(connection(bound).value("permission").toString(), QString("full-access"));
+        QVERIFY(canExecuteAgentDirectSql(workspace, ddl, profile, scope.database, scope.schema));
+        QVERIFY(!canExecuteAgentDirectSql(workspace, "CREATE TABLE oceanbase.sample(id INT)", profile, scope.database, scope.schema));
+        QCOMPARE(runScopedAgentTool(workspace, scope, "quesail_objects", {{"database", "oceanbase"}}).code, QString("SCOPE_DENIED"));
+
+        setAgentDatabaseScopes(policy, profile, {{"test", "read-only"}});
+        saveAgentPolicy(workspace, policy);
+        QCOMPARE(connection(discover()).value("permission").toString(), QString("read-only"));
+        QCOMPARE(agentDatabasePermission(policy, profile, profile.database), AgentPermission::Disabled);
+        QVERIFY(!canExecuteAgentDirectSql(workspace, ddl, profile, scope.database, scope.schema));
+        setAgentDefaultPermission(policy, AgentPermission::Disabled);
+        QCOMPARE(agentDatabaseScopes(policy, profile).value("test").toString(), QString("read-only"));
+        QCOMPARE(agentDatabasePermission(policy, profile, scope.database), AgentPermission::Disabled);
+
+        setAgentDefaultPermission(policy, AgentPermission::FullAccess);
+        setAgentDatabaseScopes(policy, profile, {});
+        profile.readOnly = true;
+        QCOMPARE(agentDatabasePermission(policy, profile, scope.database), AgentPermission::ReadOnly);
+        QCOMPARE(agentReviewPermission(policy, profile, scope.database), AgentPermission::Disabled);
+        ConnectionProfile redis;
+        redis.driver = DatabaseKind::Redis;
+        QCOMPARE(agentDatabasePermission(policy, redis, "3"), AgentPermission::FullAccess);
+        QCOMPARE(agentDatabasePermission(policy, redis, "not-a-database"), AgentPermission::Disabled);
+        redis.redis.mode = RedisMode::Cluster;
+        QCOMPARE(agentDatabasePermission(policy, redis, "3"), AgentPermission::Disabled);
+        QCOMPARE(agentDatabasePermission(policy, redis, "0"), AgentPermission::FullAccess);
     }
 
     void inheritedPermissionsAndReviewedSchemaScript() {

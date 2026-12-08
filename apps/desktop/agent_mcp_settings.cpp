@@ -7,20 +7,42 @@
 #include <QTreeWidget>
 #include <QTabWidget>
 #include <QTimer>
+#include "quesail/database.hpp"
 #include "quesail/local_store.hpp"
 #include <QApplication>
+#include <QButtonGroup>
+#include <QGridLayout>
+#include <QListWidget>
 #include <QClipboard>
 #include <QDateTime>
+#include <QEvent>
+#include <QFileInfo>
 #include <QFormLayout>
 #include <QHeaderView>
 #include <QJsonDocument>
 #include <QProcess>
 #include <QScrollArea>
+#include <QScrollBar>
+#include <QStackedWidget>
 #include <QSignalBlocker>
 #include <QStandardItemModel>
+#include <QStyle>
+#include <algorithm>
 
 using namespace quesail;
 using namespace quesail::ui;
+
+QString agentAccessLimitText(AgentAccessLimit limit) {
+    switch (limit) {
+    case AgentAccessLimit::Unsupported: return "当前驱动或连接方式未开放 MCP 访问";
+    case AgentAccessLimit::SchemaOnly: return "当前驱动的 MCP 仅支持读取结构";
+    case AgentAccessLimit::ReadOnlyDriver: return "当前驱动的 MCP 仅支持只读访问";
+    case AgentAccessLimit::ReadOnlyConnection: return "此连接启用了只读保护";
+    case AgentAccessLimit::Production: return "此连接受生产环境保护";
+    case AgentAccessLimit::None: return {};
+    }
+    return {};
+}
 
 namespace {
 
@@ -117,20 +139,206 @@ QLabel *heading(const QString &text) {
 
 QJsonArray toolCatalog() {
     auto catalog = agentToolDefinitions();
-    for (const auto &group : {agentSessionTools(), agentReviewTools(), agentDesktopTools()})
+    for (const auto &group : {agentSessionTools(), agentReviewTools(), agentDesktopTools(), agentConnectionTools()})
         for (const auto &tool : group) catalog.append(tool);
     return catalog;
 }
 
-QString toolGroup(const QString &name) {
-    if (name.startsWith("quesail_redis_")) return "Redis";
-    if (name.startsWith("quesail_mongo_")) return "MongoDB";
-    if (name.endsWith("_session")) return "只读会话";
-    if (name == "quesail_propose_sql" || name == "quesail_review_status") return "SQL 审核";
-    if (name == "quesail_open_object" || name == "quesail_open_sql_draft") return "桌面联动";
-    if (name == "quesail_query" || name == "quesail_sample" || name == "quesail_select") return "SQL 查询";
-    return "连接与对象";
+enum class ToolSet { Metadata, Sql, Session, Redis, Mongo, Review, Desktop, Connections };
+
+struct ToolSetInfo {
+    ToolSet id;
+    const char *title;
+    Icon icon;
+    const char *description;
+    const char *requirement;
+    AgentPermission access;
+    bool highRisk = false;
+};
+
+constexpr ToolSetInfo toolSets[]{
+    {ToolSet::Metadata, "连接与对象", Icon::Tables, "发现已共享的连接，查看表、字段、索引和约束。",
+     "仅结构即可浏览已授权的元数据。", AgentPermission::Schema},
+    {ToolSet::Sql, "SQL 查询", Icon::Query, "只读查询、数据抽样和结构化筛选。",
+     "需要只读或更高权限。直接发送 SELECT 还需符合该连接的受限查询设置。", AgentPermission::ReadOnly},
+    {ToolSet::Session, "只读会话", Icon::Events, "在多次调用之间使用同一个只读快照。",
+     "需要只读或更高权限。", AgentPermission::ReadOnly},
+    {ToolSet::Redis, "Redis", Icon::Key, "浏览键、读取值、写入精确键或清空已授权的逻辑库。",
+     "读键需要只读，精确键写入需要数据读写。非集群连接清空逻辑库需要完全访问。", AgentPermission::DataWrite, true},
+    {ToolSet::Mongo, "MongoDB", Icon::Database, "浏览集合、查找文档或按 ID 修改单条文档。",
+     "查询需要只读，单文档变更需要数据读写，创建、清空或删除集合需要完全访问。", AgentPermission::DataWrite, true},
+    {ToolSet::Review, "SQL 审核", Icon::Protection, "提交 SQL 变更，查询桌面的审核状态。",
+     "提交需要数据读写或完全访问。旧版只读授权只允许在启用写入审核时提交单条受限 DML。", AgentPermission::DataWrite, true},
+    {ToolSet::Desktop, "桌面联动", Icon::Open, "在 Quesail 中打开对象结构或 SQL 草稿。",
+     "需要启用桌面联动并授权目标连接。", AgentPermission::Schema},
+    {ToolSet::Connections, "连接管理", Icon::Connection, "添加、复制或删除保存的连接配置。",
+     "需要桌面联动。添加和复制使用全局数据读写权限，删除需要全局完全访问。", AgentPermission::DataWrite, true},
+};
+
+ToolSet toolGroup(const QString &name) {
+    if (name.startsWith("quesail_redis_")) return ToolSet::Redis;
+    if (name.startsWith("quesail_mongo_")) return ToolSet::Mongo;
+    if (name.endsWith("_session")) return ToolSet::Session;
+    if (name == "quesail_propose_sql" || name == "quesail_review_status") return ToolSet::Review;
+    if (agentConnectionToolPermission(name) != AgentPermission::Disabled) return ToolSet::Connections;
+    if (name == "quesail_open_object" || name == "quesail_open_sql_draft") return ToolSet::Desktop;
+    if (name == "quesail_query" || name == "quesail_sample" || name == "quesail_select") return ToolSet::Sql;
+    return ToolSet::Metadata;
 }
+
+bool supportsToolSet(const ConnectionProfile &profile, ToolSet group) {
+    switch (group) {
+    case ToolSet::Metadata:
+    case ToolSet::Desktop: return agentSupportsSchema(profile);
+    case ToolSet::Sql:
+    case ToolSet::Session: return agentSupportsQuery(profile) && !isRedisFamily(profile.driver) && !isMongoFamily(profile.driver);
+    case ToolSet::Redis: return agentSupportsQuery(profile) && isRedisFamily(profile.driver);
+    case ToolSet::Mongo: return agentSupportsQuery(profile) && isMongoFamily(profile.driver);
+    case ToolSet::Review: return agentSupportsWriteReview(profile);
+    case ToolSet::Connections: return false;
+    }
+    return false;
+}
+
+QLabel *helpLabel(const QString &text = {}) {
+    auto *help = label(text);
+    help->setObjectName("preferenceHelp");
+    return help;
+}
+
+QLabel *accessBadge(const QString &title, const char *foreground, const char *background) {
+    auto *badge = label(title);
+    badge->setWordWrap(false);
+    badge->setStyleSheet(QString("color:%1; background:%2; border-radius:4px; padding:2px 6px;").arg(foreground, background));
+    return badge;
+}
+
+QWidget *permissionGuide() {
+    auto *guide = new QWidget;
+    auto *layout = new QVBoxLayout(guide);
+    layout->setContentsMargins(0, 0, 0, 0);
+    auto *toggle = new QToolButton;
+    toggle->setObjectName("mcpPermissionGuide");
+    toggle->setText("权限说明");
+    toggle->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+    toggle->setIconSize(QSize(13, 13));
+    toggle->setIcon(quickActionIcon(Icon::Next, false));
+    toggle->setCheckable(true);
+    toggle->setAutoRaise(true);
+    layout->addWidget(toggle, 0, Qt::AlignLeft);
+    auto *details = new QWidget;
+    details->setObjectName("mcpPermissionMatrix");
+    auto *content = new QVBoxLayout(details);
+    content->setContentsMargins(0, 2, 0, 0);
+    content->addWidget(helpLabel("工具需要在「工具能力」开启。能否执行还取决于目标库的生效权限和调用方式。"));
+    auto *matrix = new QFrame;
+    matrix->setObjectName("preferenceGroup");
+    auto *grid = new QGridLayout(matrix);
+    grid->setContentsMargins(10, 7, 10, 7);
+    grid->setHorizontalSpacing(10);
+    grid->setVerticalSpacing(6);
+    grid->setColumnStretch(0, 1);
+    grid->addWidget(heading("操作"), 0, 0);
+    const AgentPermission levels[]{AgentPermission::ReadOnly, AgentPermission::DataWrite, AgentPermission::FullAccess};
+    for (int i = 0; i < 3; ++i)
+        grid->addWidget(heading(permissionLabel(levels[i])), 0, i + 1, Qt::AlignCenter);
+    const std::pair<const char *, AgentPermission> operations[]{
+        {"查询与读取", AgentPermission::ReadOnly},
+        {"范围可控的数据变更", AgentPermission::DataWrite},
+        {"全量变更和清空数据", AgentPermission::FullAccess},
+        {"受支持的 DDL 和库级管理命令", AgentPermission::FullAccess},
+        {"添加、复制连接（全局权限）", AgentPermission::DataWrite},
+        {"删除保存的连接（全局权限）", AgentPermission::FullAccess},
+    };
+    int row = 1;
+    for (const auto &[name, minimum] : operations) {
+        auto *line = new QFrame;
+        line->setFixedHeight(1);
+        line->setStyleSheet("background:#e1e9f0; border:0;");
+        grid->addWidget(line, row++, 0, 1, 4);
+        auto *operation = label(name);
+        operation->setMinimumHeight(20);
+        grid->addWidget(operation, row, 0);
+        for (int i = 0; i < 3; ++i) {
+            const bool allowed = levels[i] >= minimum;
+            auto *value = label();
+            value->setPixmap(quickActionIcon(allowed ? Icon::Check : Icon::Close, false,
+                QColor(allowed ? "#177a63" : "#7b8c9c")).pixmap(14));
+            value->setAccessibleName(QString("%1 · %2 · %3").arg(name, permissionLabel(levels[i]),
+                                                                  allowed ? "允许" : "禁止"));
+            value->setToolTip(allowed ? "允许" : "禁止");
+            grid->addWidget(value, row, i + 1, Qt::AlignCenter);
+        }
+        ++row;
+    }
+    content->addWidget(matrix);
+    content->addWidget(helpLabel("连接和数据库可单独授权。驱动能力、账号权限、只读保护和生产保护仍生效。"));
+    details->hide();
+    layout->addWidget(details);
+    QObject::connect(toggle, &QToolButton::toggled, details, [toggle, details](bool expanded) {
+        details->setVisible(expanded);
+        toggle->setIcon(expanded ? QIcon(":/action-icons/chevron-down.png") : quickActionIcon(Icon::Next, false));
+    });
+    return guide;
+}
+
+class PermissionScrollArea final : public QScrollArea {
+public:
+    PermissionScrollArea(QWidget *content, QWidget *position, QWidget *filters)
+        : position_(position), filters_(filters) {
+        setObjectName("preferenceScroll");
+        setFrameShape(QFrame::NoFrame);
+        setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+        setWidgetResizable(true);
+        setWidget(content);
+        filters_->setParent(viewport());
+        filters_->show();
+        filters_->raise();
+        position_->installEventFilter(this);
+        filters_->installEventFilter(this);
+        placeFilters();
+    }
+
+    void revealConnection(QWidget *row) {
+        ensureWidgetVisible(row);
+        const auto rowTop = row->mapTo(viewport(), QPoint()).y();
+        if (filters_->y() == 0 && rowTop < filters_->height()) {
+            auto *bar = verticalScrollBar();
+            bar->setValue(bar->value() + rowTop - filters_->height() - 4);
+        }
+    }
+
+protected:
+    void scrollContentsBy(int dx, int dy) override {
+        QScrollArea::scrollContentsBy(dx, dy);
+        placeFilters();
+    }
+
+    void resizeEvent(QResizeEvent *event) override {
+        QScrollArea::resizeEvent(event);
+        placeFilters();
+    }
+
+    bool eventFilter(QObject *watched, QEvent *event) override {
+        if ((watched == position_ && (event->type() == QEvent::Move || event->type() == QEvent::Resize)) ||
+            (watched == filters_ && event->type() == QEvent::LayoutRequest))
+            placeFilters();
+        return QScrollArea::eventFilter(watched, event);
+    }
+
+private:
+    void placeFilters() {
+        if (filters_->parentWidget() != viewport() || !viewport()->isAncestorOf(position_))
+            return;
+        const int height = filters_->sizeHint().height();
+        if (position_->minimumHeight() != height)
+            position_->setFixedHeight(height);
+        const auto slot = position_->mapTo(viewport(), QPoint());
+        filters_->setGeometry(slot.x(), qMax(0, slot.y()), position_->width(), height);
+    }
+
+    QWidget *position_, *filters_;
+};
 
 QString toolDescription(const QString &name, const QString &fallback) {
     static const QHash<QString, QString> descriptions{
@@ -142,22 +350,37 @@ QString toolDescription(const QString &name, const QString &fallback) {
         {"quesail_close_session", "释放只读快照"}, {"quesail_redis_scan", "分页查找 Redis 键"},
         {"quesail_redis_read", "查看键值、类型和过期时间"}, {"quesail_mongo_collections", "列出授权库的集合"},
         {"quesail_mongo_find", "筛选文档并读取指定字段"}, {"quesail_propose_sql", "提交 SQL 供桌面审核"},
+        {"quesail_redis_write", "按精确键写入或删除，完全访问可清理逻辑库"},
+        {"quesail_mongo_write", "按 _id 写入或删除，完全访问可管理集合"},
+        {"quesail_add_connection", "添加本地连接配置"}, {"quesail_duplicate_connection", "复制本地连接配置"},
+        {"quesail_delete_connection", "删除本地连接配置"},
         {"quesail_review_status", "查看审核状态"}, {"quesail_open_object", "在桌面打开对象结构"},
         {"quesail_open_sql_draft", "在桌面打开 SQL 草稿"},
     };
     return descriptions.value(name, fallback);
 }
 
+bool editAgentDatabaseScopes(QWidget *parent, const QString &initial, AgentPermission maximum, QJsonObject &scopes,
+                             const QString &target, bool redis, bool defaultAll);
+
+QJsonObject loadMcpSettingsPolicy(const QString &workspace) {
+    auto policy = loadAgentPolicy(workspace);
+    if (policy.isEmpty())
+        setAgentDefaultAllDatabases(policy, true);
+    return policy;
+}
+
 class McpSettings final : public QWidget {
 public:
-    McpSettings(AgentMcpRuntime &runtime, const QVector<ConnectionProfile> &profiles, QWidget *parent)
+    McpSettings(AgentMcpRuntime &runtime, const QVector<ConnectionProfile> &profiles,
+                const QString &connection, const QString &database, QWidget *parent)
         : QWidget(parent), runtime_(runtime), workspace_(localStorePath(runtime.directory())) {
         setObjectName("mcpPreferences");
         setProperty("preferenceTitle", "MCP 服务与权限");
         setProperty("preferenceDetail", "stdio HTTP Codex Claude Cursor VS Code 工具能力 调用历史 查询超时");
         try {
             preferences_ = loadAgentPreferences(workspace_);
-            policy_ = loadAgentPolicy(workspace_);
+            policy_ = loadMcpSettingsPolicy(workspace_);
         } catch (const std::exception &) {
             available_ = false;
         }
@@ -173,33 +396,98 @@ public:
         connect(audit, &QPushButton::clicked, this, [this] { showAudit(this, workspace_); });
         title->addWidget(audit);
         layout->addLayout(title);
-        auto *tabs = new QTabWidget;
+        tabs_ = new QTabWidget;
+        auto *tabs = tabs_;
         tabs->setObjectName("mcpSettingsTabs");
         tabs->setDocumentMode(true);
         layout->addWidget(tabs, 1);
         tabs->addTab(buildTransport(), quickActionIcon(Icon::Plug, false), "接入方式");
-        tabs->addTab(buildTools(), quickActionIcon(Icon::Settings, false), "工具能力");
-        tabs->addTab(buildPermissions(profiles), quickActionIcon(Icon::Protection, false), "连接授权");
+        tabs->addTab(buildTools(profiles), quickActionIcon(Icon::Settings, false), "工具能力");
+        auto *permissions = buildPermissions(profiles);
+        tabs->addTab(permissions, quickActionIcon(Icon::Protection, false), "连接授权");
         feedback_ = label(available_ ? QString{} : QStringLiteral("无法读取 MCP 设置，请检查工作区。"));
         feedback_->setObjectName("mcpSettingsFeedback");
         layout->addWidget(feedback_);
         tabs->setEnabled(available_);
+        locateAuthorization(connection, database);
+    }
+
+    bool matches(const QVector<ConnectionProfile> &profiles, bool checkStore) const {
+        if (!available_ || optionsChanged_ || grantsChanged_ || profiles.size() != grants_.size())
+            return false;
+        for (int i = 0; i < profiles.size(); ++i) {
+            const auto &previous = grants_[i].profile;
+            const auto &next = profiles[i];
+            if (previous.id != next.id || previous.name != next.name || previous.driver != next.driver ||
+                previous.database != next.database || agentProfileIdentity(previous) != agentProfileIdentity(next) ||
+                agentSupportsSchema(previous) != agentSupportsSchema(next) ||
+                agentSupportsDataWrite(previous) != agentSupportsDataWrite(next))
+                return false;
+        }
+        if (!checkStore)
+            return true;
+        try {
+            const auto current = loadAgentPreferences(workspace_);
+            return current.audit == preferences_.audit && current.auditLimit == preferences_.auditLimit &&
+                current.desktopControls == preferences_.desktopControls && current.disabledTools == preferences_.disabledTools &&
+                current.queryTimeoutSeconds == preferences_.queryTimeoutSeconds && loadMcpSettingsPolicy(workspace_) == policy_;
+        } catch (const std::exception &) {
+            return false;
+        }
+    }
+
+    void locateAuthorization(const QString &connection, const QString &database) {
+        connection_ = connection;
+        database_ = database;
+        const auto row = std::find_if(grants_.begin(), grants_.end(), [&](const auto &row) {
+            return !connection.isEmpty() && row.profile.id == connection;
+        });
+        auto *selected = row == grants_.end() ? nullptr : row->panel;
+        if (highlighted_ != selected) {
+            if (highlighted_) setHighlighted(highlighted_, false);
+            highlighted_ = selected;
+            if (highlighted_) setHighlighted(highlighted_, true);
+        }
+        target_->setVisible(!connection.isEmpty());
+        target_->setToolTip(database);
+        if (connection.isEmpty()) {
+            tabs_->setCurrentIndex(0);
+            return;
+        }
+        tabs_->setCurrentIndex(2);
+        permissionSearch_->clear();
+        onlyAllowed_->setChecked(false);
+        if (row == grants_.end()) {
+            target_->setText("本次请求的连接已不在列表中。请回到对话重新选择目标。");
+            return;
+        }
+        const auto databaseName = isFileDatabase(row->profile.driver) ? QFileInfo(database).fileName() : database;
+        const auto name = databaseName.isEmpty() ? row->profile.name : row->profile.name + " / " + databaseName;
+        target_->setText(QString("本次请求的目标：%1").arg(name));
+        QTimer::singleShot(0, permissionScroll_, [this, index = int(row - grants_.begin())] {
+            const auto &row = grants_[index];
+            permissionScroll_->revealConnection(row.panel);
+            const auto permission = agentPermission(policy_, row.profile);
+            if (!row.scope->isHidden() && row.scope->isEnabled() && permission >= AgentPermission::DataWrite &&
+                !database_.isEmpty() && (agentDatabasePermission(policy_, row.profile, database_) < permission || !row.scopes.isEmpty()))
+                row.scope->setFocus(Qt::OtherFocusReason);
+            else
+                row.permission->setFocus(Qt::OtherFocusReason);
+        });
     }
 
     bool save() {
         if (!available_) return true;
         try {
             if (optionsChanged_) {
-                preferences_.audit = audit_->isChecked();
-                preferences_.auditLimit = auditLimit_->value();
-                preferences_.desktopControls = desktop_->isChecked();
-                preferences_.queryTimeoutSeconds = timeout_->value();
-                for (auto *item : toolRows_) {
-                    const auto name = item->text(0);
-                    preferences_.disabledTools.removeAll(name);
-                    if (item->checkState(0) != Qt::Checked) preferences_.disabledTools.append(name);
-                }
-                saveAgentPreferences(workspace_, preferences_);
+                auto updated = preferences_;
+                updated.audit = audit_->isChecked();
+                updated.auditLimit = auditLimit_->value();
+                updated.desktopControls = desktop_->isChecked();
+                updated.queryTimeoutSeconds = timeout_->value();
+                updated.disabledTools = draftDisabledTools_;
+                saveAgentPreferences(workspace_, updated);
+                preferences_ = std::move(updated);
                 optionsChanged_ = false;
             }
             if (grantsChanged_) {
@@ -214,6 +502,20 @@ public:
     }
 
 private:
+    static void setHighlighted(QWidget *widget, bool on) {
+        widget->setProperty("authorizationTarget", on);
+        widget->style()->unpolish(widget);
+        widget->style()->polish(widget);
+        widget->update();
+    }
+
+    QTabWidget *tabs_ = nullptr;
+    PermissionScrollArea *permissionScroll_ = nullptr;
+    TextInput *permissionSearch_ = nullptr;
+    CheckBox *onlyAllowed_ = nullptr;
+    QLabel *target_ = nullptr;
+    QWidget *highlighted_ = nullptr;
+    QString connection_, database_;
     AgentMcpRuntime &runtime_;
     QString workspace_;
     AgentPreferences preferences_;
@@ -221,7 +523,7 @@ private:
     QLabel *feedback_ = nullptr;
     CheckBox *audit_ = nullptr, *desktop_ = nullptr;
     NumberInput *timeout_ = nullptr, *auditLimit_ = nullptr;
-    QVector<QTreeWidgetItem *> toolRows_;
+    QStringList draftDisabledTools_;
     struct GrantRow {
         ConnectionProfile profile;
         QJsonObject scopes;
@@ -346,91 +648,298 @@ private:
         return preferenceScroll(page);
     }
 
-    QWidget *buildTools() {
+    struct CapabilityTool {
+        QString id, description;
+    };
+
+    void setToolEnabled(const QString &id, bool enabled) {
+        if (enabled == !draftDisabledTools_.contains(id)) return;
+        if (enabled) draftDisabledTools_.removeAll(id);
+        else draftDisabledTools_.append(id);
+        optionsChanged_ = true;
+    }
+
+    void showToolSet(const ToolSetInfo &set, const QVector<CapabilityTool> &tools,
+                     const QSet<DatabaseKind> &configured) {
+        Dialog dialog(this);
+        dialog.setWindowTitle(QString("MCP 工具集 · %1").arg(set.title));
+        dialog.setObjectName("mcpToolSetDetails");
+        dialog.resize(590, 460);
+        auto *layout = new QVBoxLayout(&dialog);
+        layout->addWidget(heading(set.title));
+        layout->addWidget(helpLabel(set.requirement));
+        auto *tabs = new QTabWidget;
+        tabs->setDocumentMode(true);
+        layout->addWidget(tabs, 1);
+        auto *toolPage = new QWidget;
+        toolPage->setObjectName("settingsPage");
+        auto *rows = new QVBoxLayout(toolPage);
+        rows->setContentsMargins(6, 7, 8, 7);
+        for (const auto &tool : tools) {
+            auto *row = new QFrame;
+            row->setObjectName("preferenceGroup");
+            auto *body = new QGridLayout(row);
+            body->setContentsMargins(10, 6, 10, 6);
+            body->setColumnStretch(0, 1);
+            auto *switcher = new PreferenceSwitch(tool.description);
+            switcher->setObjectName("mcpIndividualTool");
+            switcher->setProperty("toolId", tool.id);
+            switcher->setChecked(!draftDisabledTools_.contains(tool.id));
+            body->addWidget(label(tool.description), 0, 0);
+            body->addWidget(helpLabel(tool.id), 1, 0);
+            body->addWidget(switcher, 0, 1, 2, 1, Qt::AlignVCenter);
+            rows->addWidget(row);
+            connect(switcher, &QCheckBox::toggled, &dialog,
+                    [this, id = tool.id](bool enabled) { setToolEnabled(id, enabled); });
+        }
+        rows->addStretch();
+        tabs->addTab(preferenceScroll(toolPage), "工具");
+
+        auto *coverage = new QWidget;
+        auto *coverageLayout = new QVBoxLayout(coverage);
+        coverageLayout->setContentsMargins(4, 8, 4, 4);
+        if (set.id == ToolSet::Connections) {
+            coverageLayout->addWidget(label("这些工具管理桌面保存的连接。添加连接使用已注册的数据库驱动，复制和删除使用已有连接 ID。"));
+            coverageLayout->addStretch();
+        } else {
+            auto *search = new TextInput;
+            search->setObjectName("mcpCoverageSearch");
+            search->setPlaceholderText("搜索数据库类型");
+            search->setClearButtonEnabled(true);
+            search->addAction(quickActionIcon(Icon::Search, false), QLineEdit::LeadingPosition);
+            coverageLayout->addWidget(search);
+            coverageLayout->addWidget(helpLabel("有连接标记表示工作区里保存了该类型。授权范围在「连接授权」中查看。"));
+            auto *drivers = new QTreeWidget;
+            drivers->setObjectName("mcpCoverageList");
+            drivers->setHeaderLabels({"数据库类型", "工作区"});
+            drivers->setRootIsDecorated(false);
+            drivers->setAlternatingRowColors(true);
+            drivers->header()->setSectionResizeMode(0, QHeaderView::Stretch);
+            drivers->header()->setSectionResizeMode(1, QHeaderView::ResizeToContents);
+            coverageLayout->addWidget(drivers, 1);
+            auto *empty = helpLabel("没有符合搜索条件的数据库类型。");
+            empty->hide();
+            coverageLayout->addWidget(empty);
+            const auto refresh = [search, drivers, empty] {
+                int shown = 0;
+                for (int i = 0; i < drivers->topLevelItemCount(); ++i) {
+                    auto *row = drivers->topLevelItem(i);
+                    const auto query = search->text().trimmed();
+                    const bool matches = row->text(0).contains(query, Qt::CaseInsensitive) ||
+                                         row->data(0, Qt::UserRole).toString().contains(query, Qt::CaseInsensitive);
+                    row->setHidden(!matches);
+                    shown += matches;
+                }
+                empty->setVisible(shown == 0);
+            };
+            connect(search, &QLineEdit::textChanged, &dialog, refresh);
+            connect(tabs, &QTabWidget::currentChanged, &dialog, [=](int index) {
+                if (index != 1 || drivers->topLevelItemCount()) return;
+                const auto registry = driverRegistry();
+                for (const auto &driver : registry) {
+                    ConnectionProfile probe;
+                    probe.driver = driver.id;
+                    if (!supportsToolSet(probe, set.id)) continue;
+                    const bool existing = configured.contains(driver.id);
+                    auto *row = new QTreeWidgetItem(drivers, {driver.name, existing ? "有连接" : QString{}});
+                    row->setIcon(0, databaseIcon(driver.id));
+                    row->setData(0, Qt::UserRole, databaseKindKey(driver.id));
+                    if (existing) row->setIcon(1, quickActionIcon(Icon::Check, false, QColor("#177a63")));
+                }
+                drivers->sortItems(0, Qt::AscendingOrder);
+                refresh();
+            });
+        }
+        tabs->addTab(coverage, "覆盖范围");
+        auto *footer = new QHBoxLayout;
+        footer->addWidget(helpLabel("工具开关随首选项保存。"), 1);
+        auto *close = new PushButton("完成");
+        footer->addWidget(close);
+        connect(close, &QPushButton::clicked, &dialog, &QDialog::accept);
+        layout->addLayout(footer);
+        dialog.exec();
+    }
+
+    QWidget *buildTools(const QVector<ConnectionProfile> &profiles) {
+        draftDisabledTools_ = preferences_.disabledTools;
         auto *page = new QWidget;
         page->setObjectName("settingsPage");
         auto *layout = new QVBoxLayout(page);
         layout->setContentsMargins(2, 12, 3, 0);
+        layout->setSpacing(8);
         auto *filters = new QHBoxLayout;
         auto *search = new TextInput;
-        search->setPlaceholderText("搜索分组或工具");
+        search->setObjectName("mcpCapabilitySearch");
+        search->setPlaceholderText("搜索工具集或工具");
         search->setClearButtonEnabled(true);
         search->addAction(quickActionIcon(Icon::Search, false), QLineEdit::LeadingPosition);
         auto *enabled = new CheckBox("仅显示已开启");
+        enabled->setObjectName("mcpEnabledOnly");
         filters->addWidget(search, 1);
         filters->addWidget(enabled);
         layout->addLayout(filters);
-        auto *tree = new QTreeWidget;
-        tree->setObjectName("mcpToolList");
-        tree->setHeaderLabels({"工具 / 分组", "用途"});
-        tree->header()->setStretchLastSection(true);
-        tree->header()->resizeSection(0, 230);
-        tree->setUniformRowHeights(true);
-        QMap<QString, QTreeWidgetItem *> groups;
-        for (const auto &entry : toolCatalog()) {
-            const auto tool = entry.toObject();
-            const auto name = tool.value("name").toString();
-            const auto category = toolGroup(name);
-            auto *group = groups.value(category);
-            if (!group) {
-                group = new QTreeWidgetItem(tree, {category});
-                group->setFlags(group->flags() | Qt::ItemIsAutoTristate | Qt::ItemIsUserCheckable);
-                group->setCheckState(0, Qt::Unchecked);
-                group->setIcon(0, quickActionIcon(category == "SQL 审核" ? Icon::Protection : Icon::Folder, false));
-                groups.insert(category, group);
-            }
-            const auto description = toolDescription(name, tool.value("description").toString());
-            auto *row = new QTreeWidgetItem(group, {name, description});
-            row->setToolTip(1, description);
-            row->setCheckState(0, preferences_.disabledTools.contains(name) ? Qt::Unchecked : Qt::Checked);
-            toolRows_.append(row);
-        }
-        tree->expandAll();
-        layout->addWidget(tree, 1);
-        auto *summary = label();
-        summary->setObjectName("preferenceHelp");
+
+        auto *body = new QHBoxLayout;
+        auto *categories = new QListWidget;
+        categories->setObjectName("mcpCapabilityCategories");
+        categories->setAccessibleName("MCP 工具分类");
+        categories->setFixedWidth(126);
+        categories->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+        categories->setStyleSheet(
+            "QListWidget { background:#f2f6fa; border:1px solid #dbe5ed; border-radius:7px; padding:3px; }"
+            "QListWidget::item { padding:7px 5px; border-radius:4px; }"
+            "QListWidget::item:selected { color:#194c7c; background:#d8eafb; }"
+            "QListWidget::item:hover:!selected { background:#e8f0f7; }");
+        body->addWidget(categories);
+        auto *list = new QWidget;
+        list->setObjectName("settingsPage");
+        auto *cards = new QVBoxLayout(list);
+        cards->setContentsMargins(1, 0, 6, 0);
+        cards->setSpacing(7);
+        auto *scroll = preferenceScroll(list);
+        layout->addLayout(body, 1);
+        auto *summary = helpLabel();
         layout->addWidget(summary);
-        auto *group = new QWidget;
-        auto *form = new PreferenceForm(group);
-        form->section("审计与桌面");
+
+        auto *advanced = new QWidget;
+        auto *form = new PreferenceForm(advanced);
         audit_ = new PreferenceSwitch("记录工具调用");
         audit_->setChecked(preferences_.audit);
         auditLimit_ = new NumberInput;
         auditLimit_->setRange(10, 500);
         auditLimit_->setValue(preferences_.auditLimit);
-        desktop_ = new PreferenceSwitch("允许打开桌面对象和 SQL 草稿");
+        desktop_ = new PreferenceSwitch("允许打开桌面对象、SQL 草稿和管理本地连接");
         desktop_->setChecked(preferences_.desktopControls);
         form->addRow(audit_, "保留调用时间、客户端、工具、连接、耗时和状态。");
         form->addRow("最多保留记录", auditLimit_);
-        form->addRow(desktop_, "外部客户端可在桌面打开已授权的对象和草稿。");
-        layout->addWidget(group);
-        const auto refresh = [this, search, groups, enabled, summary] {
-            const auto query = search->text().trimmed();
-            int count = 0;
-            for (auto *parent : groups) {
-                bool visible = false;
-                for (int i = 0; i < parent->childCount(); ++i) {
-                    auto *row = parent->child(i);
-                    const bool checked = row->checkState(0) == Qt::Checked;
-                    count += checked;
-                    const bool match = (!enabled->isChecked() || checked) && (row->text(0).contains(query, Qt::CaseInsensitive) ||
-                        row->text(1).contains(query, Qt::CaseInsensitive) || parent->text(0).contains(query, Qt::CaseInsensitive));
-                    row->setHidden(!match);
-                    visible |= match;
-                }
-                parent->setHidden(!visible);
-                if (!query.isEmpty() && visible) parent->setExpanded(true);
-            }
-            summary->setText(QString("已启用 %1 / %2 项工具").arg(count).arg(toolRows_.size()));
-        };
-        connect(tree, &QTreeWidget::itemChanged, page, [this, refresh] { optionsChanged_ = true; refresh(); });
-        connect(search, &QLineEdit::textChanged, page, refresh);
-        connect(enabled, &QCheckBox::toggled, page, refresh);
+        form->addRow(desktop_, "桌面联动和连接管理工具使用此开关。");
+        auto *stack = new QStackedWidget;
+        stack->addWidget(scroll);
+        stack->addWidget(preferenceScroll(advanced));
+        body->addWidget(stack, 1);
         connect(audit_, &QCheckBox::toggled, page, [this](bool on) { optionsChanged_ = true; auditLimit_->setEnabled(on); });
         connect(desktop_, &QCheckBox::toggled, page, [this] { optionsChanged_ = true; });
         connect(auditLimit_, qOverload<int>(&QSpinBox::valueChanged), page, [this] { optionsChanged_ = true; });
         auditLimit_->setEnabled(audit_->isChecked());
-        refresh();
+
+        QMap<ToolSet, QVector<CapabilityTool>> catalog;
+        for (const auto &entry : toolCatalog()) {
+            const auto tool = entry.toObject();
+            const auto name = tool.value("name").toString();
+            catalog[toolGroup(name)].append({name, toolDescription(name, tool.value("description").toString())});
+        }
+        QSet<DatabaseKind> configured;
+        for (const auto &profile : profiles) configured.insert(profile.driver);
+        struct Card {
+            QVector<CapabilityTool> tools;
+            QString keywords;
+            QFrame *frame;
+            QLabel *count;
+            PreferenceSwitch *toggle;
+            QPushButton *details;
+        };
+        QVector<Card> entries;
+        categories->addItem(new QListWidgetItem(quickActionIcon(Icon::Outline, false), "全部工具集"));
+        for (const auto &set : toolSets) {
+            const auto tools = catalog.value(set.id);
+            if (tools.isEmpty()) continue;
+            auto *categoryItem = new QListWidgetItem(quickActionIcon(set.icon, false), set.title, categories);
+            categoryItem->setToolTip(set.description);
+            auto *card = new QFrame;
+            card->setObjectName("preferenceGroup");
+            card->setProperty("toolSet", set.title);
+            auto *cardLayout = new QGridLayout(card);
+            cardLayout->setContentsMargins(11, 8, 11, 8);
+            cardLayout->setColumnStretch(0, 1);
+            auto *title = new QHBoxLayout;
+            auto *symbol = new QLabel;
+            symbol->setPixmap(quickActionIcon(set.icon, false).pixmap(17));
+            title->addWidget(symbol);
+            title->addWidget(heading(set.title));
+            if (set.id != ToolSet::Connections)
+                title->addWidget(accessBadge("读", "#245771", "#e4eff7"));
+            if (set.access >= AgentPermission::DataWrite)
+                title->addWidget(accessBadge(set.id == ToolSet::Review ? "审核" : "写", "#755116", "#f8eed9"));
+            if (set.highRisk)
+                title->addWidget(accessBadge("高权限", "#8a3944", "#fae9eb"));
+            title->addStretch();
+            cardLayout->addLayout(title, 0, 0);
+            auto *count = helpLabel();
+            count->setObjectName("mcpCapabilityCount");
+            cardLayout->addWidget(helpLabel(set.description), 1, 0, 1, 2);
+            auto *toggle = new PreferenceSwitch(QString("切换%1工具集").arg(set.title));
+            toggle->setObjectName("mcpToolSetToggle");
+            cardLayout->addWidget(toggle, 0, 1, Qt::AlignRight);
+            auto *details = action("工具与覆盖范围", Icon::Info);
+            details->setObjectName("mcpCapabilityDetails");
+            cardLayout->addWidget(details, 2, 1);
+            cardLayout->addWidget(count, 2, 0);
+            cards->addWidget(card);
+
+            QStringList keywords{set.title, set.description};
+            for (const auto &tool : tools) keywords << tool.id << tool.description;
+            entries.append({tools, keywords.join(' '), card, count, toggle, details});
+            connect(details, &QPushButton::clicked, page,
+                    [this, set, tools, configured] { showToolSet(set, tools, configured); });
+        }
+        const int advancedRow = categories->count();
+        categories->addItem(new QListWidgetItem(quickActionIcon(Icon::Settings, false), "调用设置"));
+        auto *empty = helpLabel("没有符合条件的工具集。");
+        cards->addWidget(empty);
+        cards->addStretch();
+
+        const auto refresh = [this, entries, enabled, search, categories, stack, advancedRow, empty, summary, profiles] {
+            const int row = categories->currentRow();
+            const bool searching = !search->text().trimmed().isEmpty() || enabled->isChecked();
+            const bool configuring = row == advancedRow && !searching;
+            stack->setCurrentIndex(configuring ? 1 : 0);
+            int total = 0, active = 0, shown = 0;
+            for (int i = 0; i < entries.size(); ++i) {
+                const auto &entry = entries.at(i);
+                const int on = int(std::count_if(entry.tools.cbegin(), entry.tools.cend(), [this](const auto &tool) {
+                    return !draftDisabledTools_.contains(tool.id);
+                }));
+                total += entry.tools.size();
+                active += on;
+                const bool visible = (searching || row <= 0 || row == i + 1) &&
+                    (!enabled->isChecked() || on > 0) &&
+                    entry.keywords.contains(search->text().trimmed(), Qt::CaseInsensitive);
+                entry.frame->setVisible(visible);
+                shown += visible;
+                const QSignalBlocker block(entry.toggle);
+                entry.toggle->setChecked(on > 0);
+                auto status = QString("已开启 %1 / %2").arg(on).arg(entry.tools.size());
+                const auto set = toolGroup(entry.tools.first().id);
+                if (set != ToolSet::Connections) {
+                    const auto supported = std::count_if(profiles.cbegin(), profiles.cend(), [set](const auto &profile) {
+                        return supportsToolSet(profile, set);
+                    });
+                    status += QString("   ·   支持 %1 个已保存连接").arg(supported);
+                }
+                entry.count->setText(status);
+            }
+            empty->setVisible(shown == 0);
+            summary->setText(QString("已开启 %1 / %2 项工具。连接和数据库授权在「连接授权」中管理。").arg(active).arg(total));
+            summary->setVisible(!configuring);
+        };
+        for (const auto &entry : entries) {
+            connect(entry.toggle, &QCheckBox::toggled, page, [this, tools = entry.tools, refresh](bool on) {
+                for (const auto &tool : tools) setToolEnabled(tool.id, on);
+                refresh();
+            });
+            connect(entry.details, &QPushButton::clicked, page, refresh);
+        }
+        connect(categories, &QListWidget::currentRowChanged, page, [categories, search, enabled, scroll, refresh] {
+            const QSignalBlocker blockSearch(search);
+            const QSignalBlocker blockFilter(enabled);
+            search->clear();
+            enabled->setChecked(false);
+            scroll->verticalScrollBar()->setValue(0);
+            refresh();
+        });
+        connect(search, &QLineEdit::textChanged, page, refresh);
+        connect(enabled, &QCheckBox::toggled, page, refresh);
+        categories->setCurrentRow(0);
         return page;
     }
 
@@ -441,30 +950,68 @@ private:
         layout->setContentsMargins(2, 12, 3, 0);
         auto *defaults = new QFrame;
         defaults->setObjectName("preferenceGroup");
-        auto *global = new QGridLayout(defaults);
+        auto *global = new QVBoxLayout(defaults);
         global->setContentsMargins(12, 8, 12, 8);
-        global->addWidget(heading("MCP 全局默认权限"), 0, 0);
-        global->setColumnStretch(0, 1);
-        auto *defaultPermission = new Select;
+        global->addWidget(heading("MCP 全局默认权限"));
+        global->addWidget(helpLabel("为继承全局设置的连接和数据库提供默认权限。"));
+        auto *permissionRow = new QHBoxLayout;
+        auto *defaultPermission = new QButtonGroup(defaults);
         defaultPermission->setObjectName("mcpDefaultPermission");
-        defaultPermission->setAccessibleName("MCP 全局默认权限");
-        for (const auto mode : {AgentPermission::Disabled, AgentPermission::ReadOnly, AgentPermission::DataWrite, AgentPermission::FullAccess})
-            addPermission(defaultPermission, mode);
-        defaultPermission->setCurrentIndex(defaultPermission->findData(int(agentDefaultPermission(policy_))));
-        global->addWidget(defaultPermission, 0, 1);
-        auto *description = label();
-        description->setObjectName("preferenceHelp");
-        global->addWidget(description, 1, 0, 1, 2);
+        for (const auto mode : {AgentPermission::Disabled, AgentPermission::ReadOnly, AgentPermission::DataWrite, AgentPermission::FullAccess}) {
+            auto *choice = new PushButton(permissionLabel(mode));
+            choice->setObjectName("mcpDefaultPermissionChoice");
+            choice->setCheckable(true);
+            choice->setChecked(mode == agentDefaultPermission(policy_));
+            choice->setStyleSheet(
+                "QPushButton { background:#fff; border:1px solid #d3e0eb; border-radius:6px; padding:6px 3px; }"
+                "QPushButton:hover { background:#eef5fa; }"
+                "QPushButton:checked { color:#194c7c; background:#dcecfb; border-color:#9ec3e1; font-weight:600; }"
+                "QPushButton:focus { border-color:#4986b5; }");
+            defaultPermission->addButton(choice, int(mode));
+            permissionRow->addWidget(choice, 1);
+        }
+        global->addLayout(permissionRow);
+        auto *description = helpLabel();
+        global->addWidget(description);
+        auto *databaseScopeRow = new QHBoxLayout;
+        auto *databaseScope = new Select;
+        databaseScope->setObjectName("mcpDefaultDatabaseScope");
+        databaseScope->addItem("所有数据库", true);
+        databaseScope->addItem("仅连接默认数据库", false);
+        databaseScope->setCurrentIndex(agentDefaultAllDatabases(policy_) ? 0 : 1);
+        auto *databaseScopeLabel = label("默认数据库范围");
+        databaseScopeLabel->setBuddy(databaseScope);
+        databaseScopeRow->addWidget(databaseScopeLabel);
+        databaseScopeRow->addWidget(databaseScope);
+        databaseScopeRow->addStretch();
+        global->addLayout(databaseScopeRow);
+        global->addWidget(helpLabel("支持切换数据库的连接默认使用此范围。已指定数据库的连接按各自的列表授权。"));
+        global->addWidget(permissionGuide());
         layout->addWidget(defaults);
-        auto *filters = new QHBoxLayout;
+        target_ = label();
+        target_->setObjectName("mcpAuthorizationTarget");
+        target_->hide();
+        layout->addWidget(target_);
+        // Keep the filter's original space while the controls float above scrolling rows.
+        auto *filterPosition = new QWidget;
+        filterPosition->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+        layout->addWidget(filterPosition);
+        auto *filterBar = new QFrame;
+        filterBar->setObjectName("mcpPermissionFilters");
+        filterBar->setStyleSheet("QFrame#mcpPermissionFilters { background:#fbfcfe; }");
+        auto *filters = new QHBoxLayout(filterBar);
+        filters->setContentsMargins(0, 3, 0, 5);
         auto *search = new TextInput;
+        permissionSearch_ = search;
+        search->setObjectName("mcpConnectionAuthorizationSearch");
         search->setPlaceholderText("搜索连接、数据库或驱动");
         search->setClearButtonEnabled(true);
         search->addAction(quickActionIcon(Icon::Search, false), QLineEdit::LeadingPosition);
         auto *allowed = new CheckBox("仅显示已授权");
+        onlyAllowed_ = allowed;
+        allowed->setObjectName("mcpAuthorizedConnectionsOnly");
         filters->addWidget(search, 1);
         filters->addWidget(allowed);
-        layout->addLayout(filters);
         auto *list = new QWidget;
         list->setObjectName("settingsPage");
         auto *rows = new QVBoxLayout(list);
@@ -485,25 +1032,29 @@ private:
             name->setObjectName("preferenceLabel");
             grid->addWidget(name, 0, 1);
             grid->setColumnStretch(1, 1);
+            auto *scope = action("数据库范围", Icon::Filter);
+            scope->setObjectName("mcpConnectionDatabaseScope");
+            scope->setMinimumHeight(28);
+            grid->addWidget(scope, 0, 2, Qt::AlignVCenter);
+            scope->setVisible(agentSupportsDatabaseScopes(profile.driver));
             auto *permission = new Select;
             permission->setAccessibleName(profile.name + " · MCP 权限");
             permission->setObjectName("mcpConnectionPermission");
+            permission->setMinimumWidth(105);
             addPermission(permission, AgentPermission::Inherit);
             addPermission(permission, AgentPermission::Disabled);
             if (agentSupportsSchema(profile)) addPermission(permission, AgentPermission::Schema);
             if (agentSupportsQuery(profile)) addPermission(permission, AgentPermission::ReadOnly);
-            if (agentSupportsWriteReview(profile)) {
+            if (agentSupportsDataWrite(profile)) {
                 addPermission(permission, AgentPermission::DataWrite);
                 addPermission(permission, AgentPermission::FullAccess);
             }
             permission->setCurrentIndex(qMax(0, permission->findData(int(agentConnectionPermission(policy_, profile)))));
             permission->setEnabled(agentSupportsSchema(profile));
-            grid->addWidget(permission, 0, 2);
-            auto *scope = action("数据库范围", Icon::Filter);
-            scope->setVisible(agentSupportsDatabaseScopes(profile.driver));
-            grid->addWidget(scope, 0, 3);
+            grid->addWidget(permission, 0, 3);
             auto *effective = label();
-            effective->setObjectName("preferenceHelp");
+            effective->setObjectName("mcpEffectivePermission");
+            effective->setProperty("preferenceHelp", true);
             grid->addWidget(effective, 1, 1, 1, 3);
             auto *options = new QHBoxLayout;
             auto *review = new CheckBox("保留旧版单条写入审核", panel);
@@ -511,13 +1062,11 @@ private:
             review->setChecked(agentWriteReviewAllowed(policy_, profile));
             options->addWidget(review);
             auto *remote = new CheckBox("允许执行受限 SELECT", panel);
-            remote->setVisible(profile.driver == DatabaseKind::PostgreSQL || profile.driver == DatabaseKind::MySQL ||
-                profile.driver == DatabaseKind::MariaDB);
+            remote->setVisible(agentSupportsRemoteSql(profile.driver));
             remote->setChecked(agentRemoteSqlAllowed(policy_, profile));
             options->addWidget(remote);
             options->addStretch();
-            if (agentSupportsWriteReview(profile) || profile.driver == DatabaseKind::PostgreSQL ||
-                profile.driver == DatabaseKind::MySQL || profile.driver == DatabaseKind::MariaDB)
+            if (agentSupportsWriteReview(profile) || agentSupportsRemoteSql(profile.driver))
                 grid->addLayout(options, 2, 1, 1, 3);
             else delete options;
             const int index = int(grants_.size());
@@ -525,9 +1074,11 @@ private:
             rows->addWidget(panel);
             connect(scope, &QPushButton::clicked, this, [this, index] {
                 auto &row = grants_[index];
-                if (editAgentDatabaseScopes(this, row.profile.database, agentPermission(policy_, row.profile), row.scopes)) {
-                    if (agentConnectionPermission(policy_, row.profile) == AgentPermission::Inherit)
-                        setAgentPermission(policy_, row.profile, AgentPermission::Inherit);
+                const auto targetDatabase = row.profile.id == connection_ ? database_ : QString{};
+                const bool defaultAll = agentDefaultAllDatabases(policy_) &&
+                    !(row.profile.driver == DatabaseKind::Redis && row.profile.redis.mode == RedisMode::Cluster);
+                if (editAgentDatabaseScopes(this, row.profile.database, agentPermission(policy_, row.profile),
+                                           row.scopes, targetDatabase, isRedisFamily(row.profile.driver), defaultAll)) {
                     setAgentDatabaseScopes(policy_, row.profile, row.scopes);
                     grantsChanged_ = true;
                     updateGrant(row);
@@ -547,8 +1098,14 @@ private:
             });
             updateGrant(grants_.last());
         }
-        rows->addStretch();
-        layout->addWidget(preferenceScroll(list), 1);
+        layout->addWidget(list);
+        layout->addStretch();
+        permissionScroll_ = new PermissionScrollArea(page, filterPosition, filterBar);
+        QWidget::setTabOrder(defaults->findChild<QToolButton *>("mcpPermissionGuide"), search);
+        if (!grants_.isEmpty()) {
+            const auto &first = grants_.front();
+            QWidget::setTabOrder(allowed, first.scope->isHidden() ? static_cast<QWidget *>(first.permission) : first.scope);
+        }
         const auto refresh = [this, search, allowed, empty] {
             int visible = 0;
             const auto query = search->text().trimmed();
@@ -580,32 +1137,37 @@ private:
                 refresh();
             });
         }
-        const auto updateDefault = [this, defaultPermission, description, refresh] {
-            const auto mode = AgentPermission(defaultPermission->currentData().toInt());
+        const auto updateDefault = [this, description, refresh] {
+            const auto mode = agentDefaultPermission(policy_);
             QString help;
             switch (mode) {
             case AgentPermission::ReadOnly: help = "允许读取结构和驱动支持的只读查询。"; break;
-            case AgentPermission::DataWrite: help = "允许查询及提交有范围限制的 INSERT、UPDATE 和 DELETE 脚本。写入在桌面审核后执行。"; break;
-            case AgentPermission::FullAccess: help = "允许提交包括建表、索引、触发器和全表变更的受支持脚本。执行仍由桌面审核确认。"; break;
+            case AgentPermission::DataWrite: help = "允许查询和范围可控的数据变更，可添加和复制连接。"; break;
+            case AgentPermission::FullAccess: help = "还允许清空数据、受支持的结构变更以及删除保存的连接。"; break;
             default: help = "继承此设置的连接暂未授权。"; break;
             }
-            description->setText(help + " 连接可单独覆盖此权限。");
+            description->setText(help);
             refresh();
         };
-        connect(defaultPermission, qOverload<int>(&QComboBox::currentIndexChanged), this, [this, defaultPermission, updateDefault] {
-            setAgentDefaultPermission(policy_, AgentPermission(defaultPermission->currentData().toInt()));
+        connect(defaultPermission, &QButtonGroup::idClicked, this, [this, updateDefault](int id) {
+            if (AgentPermission(id) == agentDefaultPermission(policy_)) return;
+            setAgentDefaultPermission(policy_, AgentPermission(id));
             grantsChanged_ = true;
             updateDefault();
+        });
+        connect(databaseScope, qOverload<int>(&QComboBox::currentIndexChanged), page, [this, databaseScope, refresh] {
+            setAgentDefaultAllDatabases(policy_, databaseScope->currentData().toBool());
+            grantsChanged_ = true;
+            refresh();
         });
         connect(search, &QLineEdit::textChanged, page, refresh);
         connect(allowed, &QCheckBox::toggled, page, refresh);
         updateDefault();
-        return page;
+        return permissionScroll_;
     }
 
     void updateGrant(const GrantRow &row) const {
-        const auto permission = agentPermission(policy_, row.profile);
-        const auto selected = agentConnectionPermission(policy_, row.profile);
+        const auto [selected, requested, permission, limit] = agentConnectionAccess(policy_, row.profile);
         const bool granted = permission != AgentPermission::Disabled;
         const QSignalBlocker reviewBlocker(row.review);
         const QSignalBlocker remoteBlocker(row.remote);
@@ -613,20 +1175,21 @@ private:
         const bool legacyReview = selected == AgentPermission::ReadOnly && agentWriteReviewAllowed(policy_, row.profile);
         row.review->setVisible(legacyReview);
         row.review->setChecked(legacyReview);
-        row.remote->setVisible(selected == AgentPermission::ReadOnly &&
-            (row.profile.driver == DatabaseKind::PostgreSQL || row.profile.driver == DatabaseKind::MySQL ||
-             row.profile.driver == DatabaseKind::MariaDB));
+        row.remote->setVisible(selected == AgentPermission::ReadOnly && agentSupportsRemoteSql(row.profile.driver));
         row.remote->setChecked(agentRemoteSqlAllowed(policy_, row.profile));
         const auto driver = databaseKindName(row.profile.driver);
-        if (!granted) {
-            const auto detail = row.permission->isEnabled() ? QStringLiteral("未授权") : QStringLiteral("驱动不提供 MCP 访问");
-            row.effective->setText(QString("%1 · %2").arg(driver, detail));
-            return;
+        const auto configured = selected == AgentPermission::Inherit
+            ? QString("全局继承「%1」").arg(permissionLabel(requested))
+            : QString("连接设置「%1」").arg(permissionLabel(requested));
+        QStringList grants{driver, configured, QString("生效「%1」").arg(permissionLabel(permission))};
+        if (permission != requested || limit == AgentAccessLimit::Unsupported)
+            grants.append(agentAccessLimitText(limit));
+        if (granted) {
+            if (!row.scopes.isEmpty())
+                grants.append(QString("已指定 %1 个数据库").arg(row.scopes.size()));
+            else
+                grants.append(agentAllowsAllDatabases(policy_, row.profile) ? "所有数据库" : "连接默认数据库");
         }
-        const auto scope = row.scopes.isEmpty() ? QStringLiteral("连接默认数据库") :
-            QString("已指定 %1 个数据库").arg(row.scopes.size());
-        const auto source = selected == AgentPermission::Inherit ? "全局默认" : "连接设置";
-        QStringList grants{driver, QString("%1（%2）").arg(permissionLabel(permission), source), scope};
         if (legacyReview)
             grants.append("旧版单条写入审核");
         row.effective->setText(grants.join(" · "));
@@ -709,30 +1272,39 @@ void AgentMcpRuntime::rotateToken() {
 }
 
 QWidget *createAgentMcpSettings(AgentMcpRuntime &runtime, const QVector<ConnectionProfile> &profiles,
-                               std::function<bool()> &save, QWidget *parent) {
-    auto *page = new McpSettings(runtime, profiles, parent);
+                               std::function<bool()> &save, const QString &connection, const QString &database,
+                               QWidget *parent) {
+    auto *page = new McpSettings(runtime, profiles, connection, database, parent);
     save = [page] { return page->save(); };
     return page;
 }
-bool editAgentDatabaseScopes(QWidget *parent, const QString &initial, AgentPermission maximum, QJsonObject &scopes) {
+namespace {
+bool editAgentDatabaseScopes(QWidget *parent, const QString &initial, AgentPermission maximum, QJsonObject &scopes,
+                             const QString &target, bool redis, bool defaultAll) {
     Dialog dialog(parent);
     dialog.setWindowTitle("授权数据库范围");
+    dialog.setObjectName("mcpDatabaseScopes");
     dialog.resize(540, 390);
     auto *layout = new QVBoxLayout(&dialog);
-    layout->addWidget(label("可添加允许访问的数据库。列表为空时使用连接配置的初始数据库。"));
+    layout->addWidget(label(defaultAll
+        ? "列表为空时允许访问所有数据库。添加数据库后，仅允许访问列表中的数据库。"
+        : "可添加允许访问的数据库。列表为空时使用连接配置的初始数据库。"));
     auto *list = new QTreeWidget;
     list->setRootIsDecorated(false);
     list->setHeaderLabels({"数据库", "权限"});
     layout->addWidget(list, 1);
     QJsonObject working = scopes;
     auto *entry = new TextInput;
-    entry->setPlaceholderText(initial.isEmpty() ? "数据库名称" : initial);
+    entry->setPlaceholderText(redis ? "逻辑库编号，例如 0 或 3" : initial.isEmpty() ? "数据库名称" : initial);
     entry->setMaxLength(256);
+    entry->setText(target);
     auto *permission = new Select;
     permission->addItem("继承连接权限", "inherit");
     for (const auto mode : {AgentPermission::Schema, AgentPermission::ReadOnly, AgentPermission::DataWrite, AgentPermission::FullAccess})
         if (mode <= maximum)
             permission->addItem(permissionLabel(mode), agentPermissionKey(mode));
+    const auto targetPermission = permission->findData(working.value(target).toString());
+    if (targetPermission >= 0) permission->setCurrentIndex(targetPermission);
     auto *add = new PushButton("加入范围");
     auto *remove = new PushButton("移除");
     auto *row = new QHBoxLayout;
@@ -741,6 +1313,8 @@ bool editAgentDatabaseScopes(QWidget *parent, const QString &initial, AgentPermi
     row->addWidget(add);
     row->addWidget(remove);
     layout->addLayout(row);
+    auto *validation = helpLabel();
+    layout->addWidget(validation);
     auto *buttons = new FormButtons(&dialog);
     layout->addWidget(buttons);
     const auto populate = [&] {
@@ -748,13 +1322,27 @@ bool editAgentDatabaseScopes(QWidget *parent, const QString &initial, AgentPermi
         for (auto it = working.begin(); it != working.end(); ++it) {
             const auto key = it.value().toString();
             const auto index = permission->findData(key);
-            new QTreeWidgetItem(list, {it.key(), index >= 0 ? permission->itemText(index) : permissionLabel(maximum)});
+            auto *item = new QTreeWidgetItem(list, {it.key(), index >= 0 ? permission->itemText(index) : permissionLabel(maximum)});
+            if (it.key() == target) list->setCurrentItem(item);
         }
     };
     populate();
     QObject::connect(add, &QPushButton::clicked, &dialog, [&] {
-        const auto name = entry->text().trimmed();
-        if (!name.isEmpty() && working.size() < 64) {
+        auto name = entry->text().trimmed();
+        if (redis && !name.isEmpty()) {
+            if (name.startsWith("db", Qt::CaseInsensitive)) name.remove(0, 2);
+            bool valid = false;
+            const int index = name.toInt(&valid);
+            if (!valid || index < 0 || QString::number(index) != name) {
+                validation->setText("请输入有效的 Redis 逻辑库编号。");
+                return;
+            }
+            const auto first = initial.isEmpty() ? QStringLiteral("0") : initial;
+            if (working.isEmpty() && first != name)
+                working.insert(first, "inherit");
+        }
+        if (!name.isEmpty() && (working.contains(name) || working.size() < 64)) {
+            validation->clear();
             working.insert(name, permission->currentData().toString());
             entry->clear();
             populate();
@@ -771,5 +1359,15 @@ bool editAgentDatabaseScopes(QWidget *parent, const QString &initial, AgentPermi
     if (dialog.exec() != QDialog::Accepted)
         return false;
     scopes = working;
+    return true;
+}
+}
+
+bool reuseAgentMcpSettings(QWidget *page, const QVector<ConnectionProfile> &profiles, bool checkStore,
+                           const QString &connection, const QString &database) {
+    auto *settings = static_cast<McpSettings *>(page);
+    if (!settings->matches(profiles, checkStore))
+        return false;
+    settings->locateAuthorization(connection, database);
     return true;
 }

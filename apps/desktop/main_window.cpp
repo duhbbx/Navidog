@@ -4,6 +4,7 @@
 #include "quesail/sequence_design.hpp"
 #include "quesail/vector_service.hpp"
 #include "main_window.hpp"
+#include "quesail/agent_desktop.hpp"
 #include "ai_assistant.hpp"
 #include "agent_mcp_settings.hpp"
 #include "quesail/agent_review.hpp"
@@ -139,6 +140,9 @@ MainWindow::MainWindow(const QString &dataDirectory, QWidget *parent,
 
     // 设置主题
     quesail::ui::applyTheme(this);
+    aiWorkspaceSplitter_ = new QSplitter(Qt::Horizontal);
+    aiWorkspaceSplitter_->setObjectName("aiWorkspaceSplitter");
+    aiWorkspaceSplitter_->setChildrenCollapsible(false);
     auto *root = new QWidget;
     auto *rootLayout = new QVBoxLayout(root);
     rootLayout->setContentsMargins(0, 0, 0, 0);
@@ -274,14 +278,11 @@ MainWindow::MainWindow(const QString &dataDirectory, QWidget *parent,
     });
 
     // 添加到工作区域
-    aiWorkspaceSplitter_ = new QSplitter(Qt::Horizontal);
-    aiWorkspaceSplitter_->setObjectName("aiWorkspaceSplitter");
-    aiWorkspaceSplitter_->setChildrenCollapsible(false);
-    aiWorkspaceSplitter_->addWidget(workspace);
-    split->addWidget(aiWorkspaceSplitter_);
+    split->addWidget(workspace);
     split->setSizes({260, 1120});
-    rootLayout->addWidget(split);
-    setCentralWidget(root);
+    rootLayout->addWidget(split, 1);
+    aiWorkspaceSplitter_->addWidget(root);
+    setCentralWidget(aiWorkspaceSplitter_);
     status_ = new QLabel("就绪");
     statusBar()->addWidget(status_, 1);
     auto* connectionsStatus = new QWidget;
@@ -816,6 +817,91 @@ int MainWindow::addWorkspaceTab(WorkspacePane *pane, const QString &title, const
     refreshSqlTextAppearances(*pane);
     return index;
 }
+QJsonObject MainWindow::runAgentConnectionAction(const QString &name, const QJsonObject &arguments) {
+    using namespace quesail;
+    const auto fail = [](const QString &code, const QString &message) -> QJsonObject {
+        return AgentToolResult{{}, code, message}.json();
+    };
+    const auto workspace = localStorePath(dataDirectory_);
+    const auto minimum = agentConnectionToolPermission(name);
+    if (!validAgentConnectionArguments(name, arguments))
+        return fail("INVALID_ARGUMENTS", "Supply valid connection action fields.");
+    try {
+        const auto prefs = loadAgentPreferences(workspace);
+        if (!prefs.desktopControls || prefs.disabledTools.contains(name) ||
+            agentDefaultPermission(loadAgentPolicy(workspace)) < minimum)
+            return fail("ACCESS_DENIED", "This action is disabled or exceeds the global MCP permission.");
+        if (QApplication::activeModalWidget() || workspaceCloseFlow_ || !pendingCloseTabs_.isEmpty())
+            return fail("DESKTOP_BUSY", "Finish editing or closing the current workspace view first.");
+
+        const auto sourceId = arguments.value("connection").toString();
+        const auto source = std::find_if(profiles_.cbegin(), profiles_.cend(),
+            [&](const auto &entry) { return entry.id == sourceId; });
+        if (name != "quesail_add_connection" && source == profiles_.cend())
+            return fail("CONNECTION_NOT_FOUND", "Use a saved connection ID.");
+        if (name == "quesail_delete_connection") {
+            if (sourceId == "harbor-demo")
+                return fail("ACCESS_DENIED", "The built-in example connection is protected.");
+            if (service_.busy() || hasConnectionDrafts(sourceId))
+                return fail("CONNECTION_BUSY", "The connection has active requests, transactions or unsaved work.");
+            for (int i = 0; i < tabs_->count(); ++i)
+                if (auto *query = qobject_cast<QueryPane *>(tabs_->widget(i));
+                    query && query->profileId == sourceId && (query->dirty() || query->savingScript()))
+                    return fail("CONNECTION_BUSY", "Save the connection's open query drafts before deleting it.");
+            eraseConnection(sourceId);
+            return {{"state", "deleted"}, {"connection", sourceId}};
+        }
+
+        ConnectionProfile profile;
+        const bool duplicate = name == "quesail_duplicate_connection";
+        const auto suppliedName = arguments.value("name").toString().trimmed();
+        if (duplicate) {
+            profile = *source;
+            connectionController_->prepareDuplicate(profile);
+            profile.advanced.initialSql.clear();
+        } else {
+            profile.driver = databaseKindFromKey(arguments.value("driver").toString());
+            const auto registry = driverRegistry();
+            const auto entry = std::find_if(registry.cbegin(), registry.cend(), [&](const auto &driver) {
+                return driver.id == profile.driver;
+            });
+            if (entry == registry.cend() || profile.driver == DatabaseKind::Ssh)
+                return fail("DRIVER_UNSUPPORTED", "Choose a registered database driver.");
+            profile.port = arguments.value("port").toInt(entry->defaultPort);
+            profile.host = arguments.value("host").toString().trimmed();
+            profile.user = arguments.value("user").toString();
+            profile.database = arguments.value("database").toString();
+            profile.tls = arguments.value("tls").toBool(profile.tls);
+            profile.credentialSource = arguments.value("passwordless").toBool() ?
+                CredentialSource::Passwordless : CredentialSource::Prompt;
+            if (isFileDatabase(profile.driver)) {
+                const QFileInfo target(profile.database);
+                if (!target.isAbsolute() || !target.isFile())
+                    return fail("INVALID_DATABASE", "Provide an absolute path to an existing database file.");
+                profile.database = target.canonicalFilePath();
+            } else if (profile.host.isEmpty()) {
+                return fail("INVALID_HOST", "Provide the server's host name.");
+            }
+            validateConnectionOptions(profile);
+        }
+        if (!suppliedName.isEmpty())
+            profile.name = suppliedName;
+        if (std::any_of(profiles_.cbegin(), profiles_.cend(), [&](const auto &entry) {
+                return entry.name.compare(profile.name, Qt::CaseInsensitive) == 0;
+            }))
+            return fail("NAME_EXISTS", "A connection already uses this name.");
+        profile.id = QUuid::createUuid().toString(QUuid::Id128);
+        auto updated = profiles_;
+        updated.append(profile);
+        store_.save(updated);
+        profiles_ = std::move(updated);
+        handleConnectionSaved(profile.id, false, false);
+        return {{"state", duplicate ? "duplicated" : "created"}, {"connection", profile.id}, {"name", profile.name}};
+    } catch (const std::exception &) {
+        return fail("CONNECTION_ACTION_FAILED", "Quesail could not save the requested connection change.");
+    }
+}
+
 bool MainWindow::openAgentTarget(const QJsonObject &request) {
     const auto action = request.value("action").toString();
     if (action != "quesail_open_object" && action != "quesail_open_sql_draft")
@@ -831,10 +917,7 @@ bool MainWindow::openAgentTarget(const QJsonObject &request) {
         const auto prefs = quesail::loadAgentPreferences(workspace);
         const auto policy = quesail::loadAgentPolicy(workspace);
         if (!prefs.desktopControls || prefs.disabledTools.contains(action) ||
-            quesail::agentPermission(policy, *profile) == quesail::AgentPermission::Disabled)
-            return false;
-        const auto scopes = quesail::agentDatabaseScopes(policy, *profile);
-        if (scopes.isEmpty() ? database != profile->database : !scopes.contains(database))
+            quesail::agentDatabasePermission(policy, *profile, database) == quesail::AgentPermission::Disabled)
             return false;
     } catch (const std::exception &) {
         return false;
@@ -1051,6 +1134,49 @@ void MainWindow::openAiAssistant() {
             [this](const QString &id) { return connectionController_->authenticatedProfile(id); },
             aiSessionSecrets_, [this] { showSettings(aiSettingsCategory); },
             [this] { showSettings(mcpSettingsCategory); }, this);
+        aiAssistant_->setSystemObjectVisibility([this] { return preferences_.objectNavigation.showSystemObjects; });
+        aiAssistant_->setReplySqlExecutor([this, context, boundContext](const AiQueryContext &original, const QString &sql) {
+            const auto target = original.profileId.isEmpty() ? context(false) :
+                boundContext(original.profileId, original.database, original.schema);
+            if (target.profileId.isEmpty() || quesail::isCommandDatabase(target.driver) ||
+                (!original.identity.isEmpty() && original.identity != target.identity) ||
+                (!original.executionIdentity.isEmpty() && original.executionIdentity != target.executionIdentity) ||
+                service_.operationBusy())
+                return false;
+            const auto profile = std::find_if(profiles_.cbegin(), profiles_.cend(), [&](const auto &candidate) {
+                return candidate.id == target.profileId;
+            });
+            if (profile == profiles_.cend()) return false;
+            const auto savedProfile = *profile;
+            const auto matches = [&](const QueryPane *pane) {
+                return pane && pane->kind == quesail::WorkspaceTabKind::Query &&
+                    pane->profileId == target.profileId && quesail::metadataDatabase(savedProfile, pane->database) == target.database &&
+                    quesail::agentSqlSchemaMatches(target.driver, pane->schema, target.schema);
+            };
+            auto *pane = currentPane();
+            if (!matches(pane) || !pane->canRun(false) || pane->hasActiveTransaction() ||
+                pane->sessionContextChanged || pane->property("bindingQueryParameters").toBool()) {
+                auto *previous = tabs_->currentWidget();
+                newQuery(sql, target.profileId, target.database, quesail::WorkspaceTabKind::Query,
+                         target.schema, true, false);
+                pane = currentPane();
+                if (!matches(pane) || pane == previous || pane->editor->toPlainText() != sql)
+                    return false;
+                querySessions_->run(*pane, sql, 0);
+                return true;
+            }
+            auto cursor = pane->editor->textCursor();
+            cursor.movePosition(QTextCursor::End);
+            if (!cursor.atStart()) cursor.insertText("\n\n");
+            const auto start = cursor.position();
+            cursor.insertText(sql);
+            pane->editor->setTextCursor(cursor);
+            querySessions_->run(*pane, sql, start);
+            return true;
+        });
+        aiAssistant_->setAuthorizationPreferences([this](const AiQueryContext &context) {
+            showSettings(mcpSettingsCategory, context.profileId, context.database);
+        });
         aiAssistant_->setDirectExecutor([this, runChatSql](const AiQueryContext &context, const QString &sql,
                                                            QuerySessionController::SqlFinished finished) -> QString {
             const auto workspace = quesail::localStorePath(dataDirectory_);
@@ -1121,10 +1247,10 @@ void MainWindow::openAiAssistant() {
         aiWorkspaceSplitter_->setStretchFactor(1, 0);
         aiWorkspaceSplitter_->setSizes({qMax(300, aiWorkspaceSplitter_->width() - 405), 405});
         connect(aiAssistant_, &AiAssistant::expansionChanged, this, [this](bool expanded) {
-            auto *queries = aiWorkspaceSplitter_->widget(0);
+            auto *workbench = aiWorkspaceSplitter_->widget(0);
             if (expanded)
                 aiWorkspaceSizes_ = aiWorkspaceSplitter_->sizes();
-            queries->setVisible(!expanded);
+            workbench->setVisible(!expanded);
             if (!expanded && aiWorkspaceSizes_.size() == 2)
                 aiWorkspaceSplitter_->setSizes(aiWorkspaceSizes_);
         });
@@ -2392,24 +2518,26 @@ void MainWindow::removeConnection() {
             QMessageBox::Yes | QMessageBox::Cancel,
             QMessageBox::Cancel) != QMessageBox::Yes)
         return;
-    auto updated = profiles_;
-    updated.erase(std::remove_if(updated.begin(), updated.end(),
-                                 [&](const auto &p) { return p.id == id; }),
-                  updated.end());
     try {
-        store_.save(updated);
+        eraseConnection(id);
     } catch (const std::exception &e) {
         quesail::ui::MessageDialog::warning(this, "无法保存", QString::fromUtf8(e.what()));
-        return;
     }
+}
+
+void MainWindow::eraseConnection(const QString &id) {
+    auto updated = profiles_;
+    updated.erase(std::remove_if(updated.begin(), updated.end(), [&](const auto &p) { return p.id == id; }),
+                  updated.end());
+    store_.save(updated);
     navigation_->setSshConnected(id, false);
     for (auto *pane : sshPanes())
         if (pane->usesProfile(id)) pane->disconnectSession();
     metadata_->removeProfile(id);
     querySessions_->disconnectProfile(id);
-    navigation_->clearConnectionCatalog(item);
+    if (auto *item = navigation_->connectionItem(id)) navigation_->clearConnectionCatalog(item);
     profiles_ = updated;
-    connection_->removeItem(connection_->findData(id));
+    if (const auto index = connection_->findData(id); index >= 0) connection_->removeItem(index);
     for (int i = tabs_->count() - 1; i >= 0; --i)
         if (auto *pane = dynamic_cast<WorkspacePane *>(tabs_->widget(i));
             pane && pane->profileId == id) {
@@ -2485,7 +2613,7 @@ void MainWindow::applyEditorSettings() {
     applyDatabaseConsoleSettings();
     querySessions_->refreshLiveSafety();
 }
-void MainWindow::showSettings(int category) {
+void MainWindow::showSettings(int category, const QString &mcpConnection, const QString &mcpDatabase) {
     if (!mcpRuntime_) mcpRuntime_ = new AgentMcpRuntime(dataDirectory_, this);
     auto *pane = currentPane();
     auto *source = activeSourceEditor(tabs_->currentWidget());
@@ -2497,16 +2625,20 @@ void MainWindow::showSettings(int category) {
     const auto dialect =
         quesail::compilerDialectFor(p == profiles_.end() ? quesail::DatabaseKind::SQLite : p->driver)
             .value_or(quesail::sql::compiler::Dialect::SQLite);
-    const auto *settingsEditor = source ? source->editor : pane ? pane->editor : nullptr;
-    const auto sample = settingsEditor && !settingsEditor->largeDocument()
-        ? settingsEditor->toPlainText() : QString{};
-    if (editApplicationSettings(this, quesail::localStorePath(dataDirectory_),
-                                dialect, sample, category, &aiSessionSecrets_, mcpRuntime_, profiles_)) {
-        if (aiAssistant_)
-            aiAssistant_->reloadModelSettings();
+    const QPointer<SqlEditor> editor = source ? source->editor : pane ? pane->editor : nullptr;
+    std::function<QString()> sample;
+    if (editor && !editor->largeDocument() && !editor->document()->isEmpty())
+        sample = [editor] { return editor ? editor->toPlainText().left(12000) : QString{}; };
+    if (!settingsEditor_)
+        settingsEditor_ = std::make_unique<ApplicationSettingsEditor>(this, quesail::localStorePath(dataDirectory_),
+                                                                       preferences_, &aiSessionSecrets_, mcpRuntime_);
+    const bool preferencesSaved = settingsEditor_->open(dialect, std::move(sample), category,
+        profiles_, mcpConnection, mcpDatabase);
+    if (aiAssistant_)
+        aiAssistant_->reloadModelSettings();
+    if (preferencesSaved) {
         const auto showedSystemObjects = preferences_.objectNavigation.showSystemObjects;
-        preferences_ =
-            loadApplicationSettings(quesail::localStorePath(dataDirectory_));
+        preferences_ = settingsEditor_->settings();
         tabs_->applyPreferences(preferences_.workspaceTabs);
         navigation_->setObjectNavigationSettings(preferences_.objectNavigation);
         if (showedSystemObjects != preferences_.objectNavigation.showSystemObjects) {

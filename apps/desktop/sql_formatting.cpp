@@ -1,6 +1,7 @@
 #include <QSettings>
 #include "export_paths.hpp"
 #include "quesail/operation_timing.hpp"
+#include "quesail/local_store.hpp"
 #include "sql_formatting.hpp"
 #include "application_settings.hpp"
 #include "components.hpp"
@@ -24,6 +25,7 @@
 #include <QScrollArea>
 #include <QSemaphore>
 #include <QShortcut>
+#include <QSignalBlocker>
 #include <QSplitter>
 #include <QStackedWidget>
 #include "ai_model_dialog.hpp"
@@ -424,14 +426,55 @@ void formatEditorAsync(SqlEditor *editor, sc::Dialect dialect,
   finished("正在本地格式化…");
   pool().start(task);
 }
-bool editApplicationSettings(QWidget *parent, const QString &globalConfig,
-                             sc::Dialect dialect, const QString &sample,
-                             int category, QHash<QString, quesail::AiProfileSecrets> *aiSessionSecrets,
-                             AgentMcpRuntime *mcpRuntime, const QVector<quesail::ConnectionProfile> &profiles) {
+struct ApplicationSettingsEditor::State {
+  State(QWidget *parent, const QString &path, const ApplicationSettings &initial,
+        QHash<QString, quesail::AiProfileSecrets> *secrets, AgentMcpRuntime *runtime)
+      : path(path), settings(initial), secrets(secrets ? *secrets : localSecrets),
+        localRuntime(runtime ? nullptr : std::make_unique<AgentMcpRuntime>(QFileInfo(path).absolutePath())),
+        runtime(runtime ? *runtime : *localRuntime), dialog(parent) {}
+
+  int version() {
+    try {
+      if (!store && path.endsWith(".sqlite") && QFileInfo(path).isFile())
+        store = std::make_unique<quesail::LocalStore>(path);
+      return store ? store->dataVersion() : -1;
+    } catch (const std::exception &) {
+      store.reset();
+      aiVersion = mcpVersion = -1;
+      return -1;
+    }
+  }
+
+  const QString path;
+  ApplicationSettings settings;
+  QHash<QString, quesail::AiProfileSecrets> localSecrets;
+  QHash<QString, quesail::AiProfileSecrets> &secrets;
+  std::unique_ptr<AgentMcpRuntime> localRuntime;
+  AgentMcpRuntime &runtime;
+  std::unique_ptr<quesail::LocalStore> store;
+  const QVector<quesail::ConnectionProfile> *profiles = nullptr;
+  QString connection, database;
+  sc::Dialect dialect = sc::Dialect::SQLite;
+  std::function<QString()> sample;
+  std::function<void(int)> prepare;
+  std::function<void()> afterClose;
+  QWidget *aiPage = nullptr, *mcpPage = nullptr;
+  std::function<bool()> saveAi, saveMcp;
+  int aiVersion = -1, mcpVersion = -1;
+  bool aiVisited = false, mcpVisited = false, replayGuide = false;
+  QTimer debounce;
+  quint64 generation = 0;
+  std::shared_ptr<std::atomic_bool> cancel;
+  quesail::ui::Dialog dialog;
+};
+
+ApplicationSettingsEditor::ApplicationSettingsEditor(QWidget *parent, const QString &globalConfig,
+    const ApplicationSettings &initial, QHash<QString, quesail::AiProfileSecrets> *secrets, AgentMcpRuntime *runtime)
+    : state_(std::make_unique<State>(parent, globalConfig, initial, secrets, runtime)) {
   registerResult();
-  QHash<QString, quesail::AiProfileSecrets> localAiSecrets;
-  AgentMcpRuntime localMcpRuntime(QFileInfo(globalConfig).absolutePath());
-  quesail::ui::Dialog dialog(parent);
+  auto &state = *state_;
+  auto &dialog = state.dialog;
+  const auto &settings = state.settings;
   dialog.setWindowTitle("首选项");
   dialog.setObjectName("applicationSettings");
   quesail::ui::applyPreferencesTheme(dialog);
@@ -440,13 +483,6 @@ bool editApplicationSettings(QWidget *parent, const QString &globalConfig,
   using Icon = quesail::ui::QuickActionIcon;
   using quesail::ui::PreferenceForm;
   using quesail::ui::PreferenceSwitch;
-  ApplicationSettings settings;
-  try {
-    settings = loadApplicationSettings(globalConfig);
-  } catch (const std::exception &e) {
-    quesail::ui::MessageDialog::warning(parent, "无法读取设置", QString::fromUtf8(e.what()));
-    return false;
-  }
   auto *root = new QVBoxLayout(&dialog);
   root->setContentsMargins(0, 0, 0, 0);
   root->setSpacing(0);
@@ -570,7 +606,7 @@ bool editApplicationSettings(QWidget *parent, const QString &globalConfig,
   directoryRow->setFocusProxy(exportDirectory);
   general->section("文件位置");
   general->addRow("导出与下载保存目录", directoryRow, {}, true);
-  QObject::connect(chooseDirectory, &QPushButton::clicked, &dialog, [&, exportDirectory] {
+  QObject::connect(chooseDirectory, &QPushButton::clicked, &dialog, [&dialog, exportDirectory] {
     const auto current = exportDirectory->text().trimmed();
     const auto chosen = QFileDialog::getExistingDirectory(&dialog, "选择默认保存目录",
         QFileInfo(current).isDir() ? current : quesail::ui::systemDownloadDirectory());
@@ -648,8 +684,10 @@ bool editApplicationSettings(QWidget *parent, const QString &globalConfig,
   auto *replayDebugGuide = new quesail::ui::PushButton("下次打开调试时重播三步引导");
   replayDebugGuide->setObjectName("settingsReplayDebugGuide");
   editor->addRow("调试引导", replayDebugGuide);
-  bool replayGuide=false;
-  QObject::connect(replayDebugGuide,&QPushButton::clicked,&dialog,[&]{replayGuide=true;replayDebugGuide->setText("将在下次打开调试时显示");});
+  QObject::connect(replayDebugGuide, &QPushButton::clicked, &dialog, [&state, replayDebugGuide] {
+    state.replayGuide = true;
+    replayDebugGuide->setText("将在下次打开调试时显示");
+  });
   auto *query = formPage();
   query->section("新查询默认值");
   auto *rowLimit = new quesail::ui::Select;
@@ -922,15 +960,12 @@ bool editApplicationSettings(QWidget *parent, const QString &globalConfig,
   previewSource->setAccessibleName("预览内容");
   previewSource->addItems(
       {"当前 SQL", "查询示例", "DML / DDL 示例", "函数 / 存储过程示例"});
-  if (sample.trimmed().isEmpty())
-    previewSource->setCurrentIndex(1);
   previewHeader->addWidget(previewTitle);
   previewHeader->addStretch();
   previewHeader->addWidget(previewSource);
   previewLayout->addLayout(previewHeader);
   auto *preview = new SqlReadOnlyView;
   preview->setObjectName("formatPreview");
-  preview->setDialect(dialect);
   preview->setMinimumHeight(82);
   previewLayout->addWidget(preview->withActions(), 1);
   auto *status = new QLabel;
@@ -945,12 +980,43 @@ bool editApplicationSettings(QWidget *parent, const QString &globalConfig,
   split->setSizes({305, 215});
   layout->addWidget(split, 1);
 
-  std::function<bool()> saveAiModels;
-  auto *aiPage = createAiModelsPage(globalConfig, aiSessionSecrets ? *aiSessionSecrets : localAiSecrets, saveAiModels);
-  auto *aiScroll = quesail::ui::preferenceScroll(aiPage);
+  auto *aiScroll = quesail::ui::preferenceScroll(new QWidget);
+  aiScroll->setProperty("preferenceTitle", "AI 模型配置");
+  aiScroll->setProperty("preferenceDetail", "API 密钥 Claude Codex 重试 查询结果 目标编辑器 Skill 全局指令 Prompt 模板");
   settingsPages->addWidget(aiScroll);
-  std::function<bool()> saveMcp;
-  settingsPages->addWidget(createAgentMcpSettings(mcpRuntime ? *mcpRuntime : localMcpRuntime, profiles, saveMcp));
+  auto *mcpContainer = new QWidget;
+  auto *mcpLayout = new QVBoxLayout(mcpContainer);
+  mcpLayout->setContentsMargins(0, 0, 0, 0);
+  mcpContainer->setProperty("preferenceTitle", "MCP 服务与权限");
+  mcpContainer->setProperty("preferenceDetail", "stdio HTTP Codex Claude Cursor VS Code 工具能力 调用历史 查询超时 连接授权 数据库范围");
+  settingsPages->addWidget(mcpContainer);
+
+  const auto loadPage = [&state, aiScroll, mcpLayout](int category) {
+    if (!state.profiles) return;
+    if (category == aiSettingsCategory && !state.aiVisited) {
+      const int version = state.version();
+      if (!state.aiPage) {
+        state.aiPage = createAiModelsPage(state.path, state.secrets, state.saveAi);
+        aiScroll->setWidget(state.aiPage);
+      } else if (version < 0 || version != state.aiVersion) {
+        reloadAiModelsPage(state.aiPage);
+      }
+      state.aiVersion = version;
+      state.aiVisited = true;
+    }
+    if (category == mcpSettingsCategory && !state.mcpVisited) {
+      const int version = state.version();
+      if (!state.mcpPage || !reuseAgentMcpSettings(state.mcpPage, *state.profiles,
+              version < 0 || version != state.mcpVersion, state.connection, state.database)) {
+        delete state.mcpPage;
+        state.mcpPage = createAgentMcpSettings(state.runtime, *state.profiles, state.saveMcp,
+                                              state.connection, state.database);
+        mcpLayout->addWidget(state.mcpPage);
+      }
+      state.mcpVersion = version;
+      state.mcpVisited = true;
+    }
+  };
 
   auto *footer = new QFrame;
   footer->setObjectName("settingsFooter");
@@ -1037,7 +1103,10 @@ bool editApplicationSettings(QWidget *parent, const QString &globalConfig,
   for (int i = 0; i < settingsPages->count(); ++i) {
     const auto name = categories->item(i)->text();
     settingMatches.push_back({i, -1, nullptr, name, name});
-    for (auto *row : settingsPages->widget(i)->findChildren<QWidget*>()) {
+    auto *page = settingsPages->widget(i);
+    auto rows = page->findChildren<QWidget*>();
+    rows.prepend(page);
+    for (auto *row : rows) {
       const auto title = row->property("preferenceTitle").toString();
       if (title.isEmpty()) continue;
       int tab = -1;
@@ -1057,6 +1126,7 @@ bool editApplicationSettings(QWidget *parent, const QString &globalConfig,
 
   const auto showCategory = [=](int index) {
     if (index < 0) return;
+    loadPage(index);
     contentPages->setCurrentWidget(settingsPages);
     settingsPages->setCurrentIndex(index);
     pageTitle->setText(categories->item(index)->text());
@@ -1120,9 +1190,8 @@ bool editApplicationSettings(QWidget *parent, const QString &globalConfig,
     search->setFocus();
     search->selectAll();
   });
-  categories->setCurrentRow(qBound(0, category, settingsPages->count() - 1));
 
-  auto setStyle = [&](const sc::FormatStyle &style) {
+  auto setStyle = [controls](const sc::FormatStyle &style) {
     for (const auto &line :
          QString::fromStdString(sc::dumpFormatStyle(style)).split('\n')) {
       auto *c = controls.value(line.section(':', 0, 0));
@@ -1139,7 +1208,7 @@ bool editApplicationSettings(QWidget *parent, const QString &globalConfig,
       }
     }
   };
-  auto getStyle = [&] {
+  auto getStyle = [controls] {
     QString config;
     for (auto it = controls.begin(); it != controls.end(); ++it) {
       auto *c = it.value();
@@ -1160,38 +1229,40 @@ bool editApplicationSettings(QWidget *parent, const QString &globalConfig,
     setStyle({});
     status->setText(QString::fromUtf8(error.what()));
   }
-  QTimer debounce;
-  debounce.setSingleShot(true);
-  debounce.setInterval(200);
-  quint64 generation = 0;
-  std::shared_ptr<std::atomic_bool> cancel;
-  auto refresh = [&] {
-    ++generation;
-    if (cancel)
-      cancel->store(true);
-    debounce.start();
+  state.debounce.setSingleShot(true);
+  state.debounce.setInterval(200);
+  const auto refresh = [&state, settingsPages, formatting] {
+    state.debounce.stop();
+    ++state.generation;
+    if (state.cancel)
+      state.cancel->store(true);
+    if (state.profiles && settingsPages->currentWidget() == formatting)
+      state.debounce.start();
   };
-  QObject::connect(&debounce, &QTimer::timeout, &dialog, [&] {
+  QObject::connect(settingsPages, &QStackedWidget::currentChanged, &dialog, refresh);
+  QObject::connect(&state.debounce, &QTimer::timeout, &dialog,
+                   [&state, &dialog, getStyle, previewSource, preview, status] {
     try {
       auto style = getStyle();
+      preview->setDialect(state.dialect);
       if (!formatSlots.tryAcquire()) {
-        debounce.start();
+        state.debounce.start();
         return;
       }
       auto *task = new FormatTask;
-      task->dialect = dialect;
+      task->dialect = state.dialect;
       task->style = style;
       task->source = previewSource->currentIndex() == 0
-                         ? sample.left(12000)
-                         : example(dialect, previewSource->currentIndex());
+                         ? (state.sample ? state.sample() : QString{}).left(12000)
+                         : example(state.dialect, previewSource->currentIndex());
       if (task->source.trimmed().isEmpty())
         task->source = "select a,b from items where a=1 and b>2;";
-      cancel = task->cancel;
-      auto current = generation;
+      state.cancel = task->cancel;
+      const auto current = state.generation;
       QObject::connect(
           task, &FormatTask::completed, &dialog,
-          [&, current, style](const sc::FormatResult &r) {
-            if (current != generation)
+          [&state, preview, status, current, style](const sc::FormatResult &r) {
+            if (current != state.generation)
               return;
             if (r.ok()) {
               preview->setFormatStyle(style);
@@ -1219,12 +1290,13 @@ bool editApplicationSettings(QWidget *parent, const QString &globalConfig,
       QObject::connect(qobject_cast<QComboBox *>(c),
                        &QComboBox::currentTextChanged, &dialog, refresh);
   }
-  QObject::connect(reset, &QToolButton::clicked, &dialog, [&] {
+  QObject::connect(reset, &QToolButton::clicked, &dialog, [setStyle, preset, refresh] {
     setStyle(sc::formatPreset(preset->currentData().toString().toStdString()));
     refresh();
   });
-  QObject::connect(buttons, &QDialogButtonBox::accepted, &dialog, [&] {
+  QObject::connect(buttons, &QDialogButtonBox::accepted, &dialog, [=, &state, &dialog] {
     try {
+      auto settings = state.settings;
       auto directory = QDir::fromNativeSeparators(exportDirectory->text().trimmed());
       if (directory.startsWith("~/"))
         directory = QDir::home().filePath(directory.mid(2));
@@ -1273,19 +1345,20 @@ bool editApplicationSettings(QWidget *parent, const QString &globalConfig,
       settings.optimizerJoinAssociate = associateRule->isChecked();
       settings.optimizerHep = hepRule->isChecked();
       settings.formatting = getStyle();
-      if (!saveAiModels()) {
+      if (state.aiVisited && !state.saveAi()) {
         categories->setCurrentRow(aiSettingsCategory);
-        if (auto *feedback = aiPage->findChild<QLabel *>("aiModelFeedback"))
+        if (auto *feedback = state.aiPage->findChild<QLabel *>("aiModelFeedback"))
           aiScroll->ensureWidgetVisible(feedback);
         return;
       }
-      if (!saveMcp()) {
+      if (state.mcpVisited && !state.saveMcp()) {
         categories->setCurrentRow(mcpSettingsCategory);
         return;
       }
-      saveApplicationSettings(globalConfig, settings);
+      saveApplicationSettings(state.path, settings);
+      state.settings = settings;
       QSettings().setValue("debugger/keymap", debugKeymap->currentIndex());
-      if (replayGuide)
+      if (state.replayGuide)
         QSettings().setValue("debugger/replayGuide", true);
       dialog.accept();
     } catch (const std::exception &e) {
@@ -1293,10 +1366,89 @@ bool editApplicationSettings(QWidget *parent, const QString &globalConfig,
     }
   });
   QObject::connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
-  refresh();
-  const auto accepted = dialog.exec() == QDialog::Accepted;
-  if (cancel)
-    cancel->store(true);
+  // The stable pages only need their current values restored after a cancelled edit.
+  QList<QWidget *> generalControls;
+  for (int i = 0; i < aiSettingsCategory; ++i)
+    generalControls += settingsPages->widget(i)->findChildren<QWidget *>();
+  const auto snapshot = [generalControls, exportDirectory] {
+    QVector<std::function<void()>> restore;
+    restore.append([exportDirectory, value = exportDirectory->text()] { exportDirectory->setText(value); });
+    for (auto *control : generalControls) {
+      if (auto *check = qobject_cast<QCheckBox *>(control))
+        restore.append([check, value = check->isChecked()] { check->setChecked(value); });
+      else if (auto *select = qobject_cast<QComboBox *>(control))
+        restore.append([select, value = select->currentIndex()] { select->setCurrentIndex(value); });
+      else if (auto *number = qobject_cast<QSpinBox *>(control))
+        restore.append([number, value = number->value()] { number->setValue(value); });
+      else if (auto *number = qobject_cast<QDoubleSpinBox *>(control))
+        restore.append([number, value = number->value()] { number->setValue(value); });
+    }
+    return restore;
+  };
+  auto savedControls = snapshot();
+  state.prepare = [=, &state](int category) {
+    state.replayGuide = false;
+    replayDebugGuide->setText("下次打开调试时重播三步引导");
+    previewSource->setCurrentIndex(state.sample ? 0 : 1);
+    const int index = qBound(0, category, settingsPages->count() - 1);
+    const QSignalBlocker searchBlocker(search);
+    const QSignalBlocker categoryBlocker(categories);
+    search->clear();
+    categories->setCurrentRow(index);
+    showCategory(index);
+    refresh();
+  };
+  state.afterClose = [&state, &dialog, snapshot, savedControls = std::move(savedControls)]() mutable {
+    if (dialog.result() == QDialog::Accepted)
+      savedControls = snapshot();
+    else
+      for (const auto &restore : savedControls) restore();
+    if (state.aiVisited)
+      endAiModelsSession(state.aiPage);
+    state.debounce.stop();
+    ++state.generation;
+    if (state.cancel) state.cancel->store(true);
+  };
+}
+
+ApplicationSettingsEditor::~ApplicationSettingsEditor() = default;
+
+const ApplicationSettings &ApplicationSettingsEditor::settings() const {
+  return state_->settings;
+}
+
+bool ApplicationSettingsEditor::open(sc::Dialect dialect, std::function<QString()> sample, int category,
+    const QVector<quesail::ConnectionProfile> &profiles, const QString &connection, const QString &database) {
+  auto &state = *state_;
+  if (state.dialog.isVisible())
+    return false;
+  state.profiles = &profiles;
+  state.connection = connection;
+  state.database = database;
+  state.dialect = dialect;
+  state.sample = std::move(sample);
+  state.aiVisited = state.mcpVisited = false;
+  state.prepare(category);
+  const bool accepted = state.dialog.exec() == QDialog::Accepted;
+  state.profiles = nullptr;
+  state.sample = {};
+  state.afterClose();
   return accepted;
+}
+
+bool editApplicationSettings(QWidget *parent, const QString &path, sc::Dialect dialect, const QString &sample,
+    int category, QHash<QString, quesail::AiProfileSecrets> *secrets, AgentMcpRuntime *runtime,
+    const QVector<quesail::ConnectionProfile> &profiles, const QString &connection, const QString &database) {
+  ApplicationSettings settings;
+  try {
+    settings = loadApplicationSettings(path);
+  } catch (const std::exception &error) {
+    quesail::ui::MessageDialog::warning(parent, "无法读取设置", QString::fromUtf8(error.what()));
+    return false;
+  }
+  ApplicationSettingsEditor editor(parent, path, settings, secrets, runtime);
+  std::function<QString()> sampleSource;
+  if (!sample.trimmed().isEmpty()) sampleSource = [sample] { return sample; };
+  return editor.open(dialect, std::move(sampleSource), category, profiles, connection, database);
 }
 #include "sql_formatting.moc"

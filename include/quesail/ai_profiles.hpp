@@ -15,6 +15,8 @@ struct AiProfile {
     int contextTokens = 0;
     int outputTokens = 0;
     bool sendApiKey = true;
+    int discoveredContextTokens = 0;
+    QString providerPreset;
 };
 
 enum class AiDraftTarget { NewQuery, MatchingEditor };
@@ -56,6 +58,7 @@ void saveAiProfiles(const QString &workspace, const AiProfileCatalog &catalog);
 const AiProfile *activeAiProfile(const AiProfileCatalog &catalog);
 AiProfileSecrets loadAiProfileSecrets(const QString &workspace, const AiProfile &profile);
 void saveAiProfileSecrets(const QString &workspace, const AiProfile &profile, const AiProfileSecrets &secrets);
+int aiContextBudget(const AiProfile &profile);
 AiModelRequest aiModelRequest(const AiProfile &profile, const AiProfileSecrets &secrets);
 AiCliKind aiCliKind(AiProviderKind provider);
 

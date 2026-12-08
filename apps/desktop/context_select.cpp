@@ -1,5 +1,6 @@
 #include "components.hpp"
 #include <QHash>
+#include <QSet>
 #include <QSignalBlocker>
 #include <QSortFilterProxyModel>
 #include <QStandardItemModel>
@@ -9,7 +10,7 @@ namespace {
 constexpr int rowHeight = 32;
 constexpr int maximumRows = 10;
 constexpr int copyWidth = 28;
-enum { TreeLabelRole = Qt::UserRole + 100, TreeParentRole, ComboRowRole, TreePathRole };
+enum { TreeLabelRole = Qt::UserRole + 100, TreeParentRole, ComboRowRole, TreePathRole, TreeDetailRole, HideTreeIconRole };
 
 int comboRow(const QModelIndex& index) {
     const auto row = index.data(ComboRowRole);
@@ -74,12 +75,18 @@ public:
         const bool treeRow = index.data(ComboRowRole).isValid();
         const bool current = combo_->currentIndex() == comboRow(index) &&
                              (treeRow || combo_->currentText() == item.text);
+        const bool grouped = combo_->property("groupedContextPopup").toBool();
+        const bool group = grouped && !index.parent().isValid();
         const bool enabled = item.state & QStyle::State_Enabled;
         const bool highlighted = item.state & (QStyle::State_MouseOver | QStyle::State_Selected);
         const QRect row = item.rect.adjusted(0, 1, 0, -1);
         const int y = row.center().y();
         painter->save();
         painter->setRenderHint(QPainter::Antialiasing);
+        if (group && index.row() > 0) {
+            painter->setPen(QColor("#e3eaf1"));
+            painter->drawLine(row.topLeft(), row.topRight());
+        }
         if (current || (enabled && highlighted)) {
             painter->setPen(Qt::NoPen);
             painter->setBrush(QColor(current ? "#deedfc" : "#edf2f7"));
@@ -104,7 +111,7 @@ public:
                             enabled ? QIcon::Normal : QIcon::Disabled);
             x += iconSize + (treeRow ? 7 : 8);
         }
-        if (current) item.font.setWeight(QFont::DemiBold);
+        if (current || group) item.font.setWeight(QFont::DemiBold);
         painter->setFont(item.font);
         painter->setPen(QColor(!enabled ? "#8795a5" : current ? "#194b80" : "#253548"));
         const bool showCopy = combo_->property("copyContextNames").toBool();
@@ -114,7 +121,21 @@ public:
             copy.paint(painter, QRect(center.x() - 9, center.y() - 9, 18, 18));
         }
         const int trailing = showCopy ? copyWidth : treeRow ? 24 : 0;
-        const QRect text(x, row.top(), qMax(0, row.right() - x - 7 - trailing), row.height());
+        QRect text(x, row.top(), qMax(0, row.right() - x - 7 - trailing), row.height());
+        const auto detail = index.data(TreeDetailRole).toString();
+        if (!detail.isEmpty()) {
+            auto detailFont = option.font;
+            detailFont.setPixelSize(qMax(10, option.fontMetrics.height() - 5));
+            const QFontMetrics metrics(detailFont);
+            const int width = qMin(text.width() / 2, metrics.horizontalAdvance(detail));
+            painter->setFont(detailFont);
+            painter->setPen(QColor("#52677d"));
+            painter->drawText(QRect(text.right() - width, text.y(), width, text.height()),
+                              Qt::AlignRight | Qt::AlignVCenter, metrics.elidedText(detail, Qt::ElideRight, width));
+            text.setWidth(qMax(0, text.width() - width - 9));
+            painter->setFont(item.font);
+            painter->setPen(QColor(!enabled ? "#8795a5" : current ? "#194b80" : "#253548"));
+        }
         painter->drawText(text, Qt::AlignLeft | Qt::AlignVCenter,
                           QFontMetrics(item.font).elidedText(item.text, Qt::ElideMiddle, text.width()));
         painter->restore();
@@ -184,7 +205,10 @@ ContextSelect::ContextSelect(QWidget* parent, View view)
 
     connect(search_, &QLineEdit::textChanged, this, [this](const QString& text) {
         filter_->setFilterFixedString(text.trimmed());
-        if (tree_) tree_->expandAll();
+        if (tree_) {
+            const QSignalBlocker blocker(tree_);
+            tree_->expandAll();
+        }
         layoutPopup(false);
         const auto first = filter_->index(0, modelColumn(), options_->rootIndex());
         auto current = first;
@@ -192,6 +216,8 @@ ContextSelect::ContextSelect(QWidget* parent, View view)
             const auto matches = filter_->match(first, TreePathRole, text.trimmed(), 1,
                                                 Qt::MatchContains | Qt::MatchRecursive);
             if (!matches.isEmpty()) current = matches.front();
+            if (footer_ && filter_->hasChildren(current))
+                current = filter_->index(0, 0, current);
         }
         options_->setCurrentIndex(current);
         options_->scrollTo(current);
@@ -204,10 +230,12 @@ ContextSelect::ContextSelect(QWidget* parent, View view)
 }
 
 void ContextSelect::addTreeItem(const QIcon& icon, const QString& label, const QString& path,
-                                const QString& id, const QString& parentId) {
+                                const QString& id, const QString& parentId, const QString& detail, bool showIcon) {
     addItem(icon, path, id);
     setItemData(count() - 1, label, TreeLabelRole);
     setItemData(count() - 1, parentId, TreeParentRole);
+    setItemData(count() - 1, detail, TreeDetailRole);
+    if (!showIcon) setItemData(count() - 1, true, HideTreeIconRole);
 }
 
 void ContextSelect::updatePopupModel() {
@@ -219,6 +247,15 @@ void ContextSelect::updatePopupModel() {
         return;
     }
 
+    const QSignalBlocker blocker(tree_);
+    QSet<QString> collapsedGroups;
+    if (footer_ && popup_->isVisible() && search_->text().trimmed().isEmpty()) {
+        for (int row = 0; row < filter_->rowCount(); ++row) {
+            const auto index = filter_->index(row, 0);
+            if (!tree_->isExpanded(index))
+                collapsedGroups.insert(index.data(Qt::UserRole).toString());
+        }
+    }
     treeModel_->clear();
     filter_->setSourceModel(treeModel_);
     QHash<QString, QVector<int>> children;
@@ -228,11 +265,14 @@ void ContextSelect::updatePopupModel() {
     const auto appendChildren = [&](auto&& self, QStandardItem* parent, const QString& parentId) -> void {
         for (const int row : children.value(parentId)) {
             const auto label = itemData(row, TreeLabelRole);
-            auto* item = new QStandardItem(itemIcon(row), label.isValid() ? label.toString() : itemText(row));
+            const auto icon = itemData(row, HideTreeIconRole).toBool() ? QIcon{} : itemIcon(row);
+            auto* item = new QStandardItem(icon, label.isValid() ? label.toString() : itemText(row));
             item->setData(itemData(row), Qt::UserRole);
             item->setData(row, ComboRowRole);
-            item->setData(itemText(row), TreePathRole);
-            item->setToolTip(itemText(row));
+            const auto searchText = footer_ ? itemData(row, Qt::ToolTipRole).toString() : QString{};
+            item->setData(searchText.isEmpty() ? itemText(row) : searchText, TreePathRole);
+            item->setData(itemData(row, TreeDetailRole), TreeDetailRole);
+            item->setToolTip(footer_ ? itemText(row).toHtmlEscaped() : itemText(row));
             parent->appendRow(item);
             const auto id = itemData(row).toString();
             if (!id.isEmpty()) self(self, item, id);
@@ -240,6 +280,22 @@ void ContextSelect::updatePopupModel() {
     };
     appendChildren(appendChildren, treeModel_->invisibleRootItem(), {});
     tree_->expandAll();
+    for (int row = 0; !collapsedGroups.isEmpty() && row < filter_->rowCount(); ++row) {
+        const auto index = filter_->index(row, 0);
+        if (collapsedGroups.contains(index.data(Qt::UserRole).toString()))
+            tree_->collapse(index);
+    }
+}
+
+void ContextSelect::setGroupedPopupFooter(QWidget* footer) {
+    setProperty("groupedContextPopup", true);
+    footer_ = footer;
+    popup_->layout()->addWidget(footer);
+    const auto resizeGroups = [this] {
+        if (popup_->isVisible()) layoutPopup(false);
+    };
+    connect(tree_, &QTreeView::expanded, this, resizeGroups);
+    connect(tree_, &QTreeView::collapsed, this, resizeGroups);
 }
 
 void ContextSelect::setSearchPlaceholder(const QString& text) {
@@ -318,6 +374,10 @@ void ContextSelect::hidePopup() {
 void ContextSelect::selectRow(const QModelIndex& index) {
     if (!index.isValid() || !(index.flags() & Qt::ItemIsEnabled) || !(index.flags() & Qt::ItemIsSelectable))
         return;
+    if (tree_ && property("groupedContextPopup").toBool() && index.model()->hasChildren(index)) {
+        tree_->setExpanded(index, !tree_->isExpanded(index));
+        return;
+    }
     const int row = comboRow(index);
     hidePopup();
     if (row == currentIndex() && isEditable())
@@ -400,15 +460,17 @@ void ContextSelect::layoutPopup(bool fitWidth) {
     const bool hasRows = rows > 0;
     const int itemHeight = qMax(rowHeight, options_->fontMetrics().height() + 12);
     const int contentHeight = itemHeight * qBound(1, rows, maximumRows);
-    const int chromeHeight = search_->sizeHint().height() + 23;
-    const bool placeAbove = belowSpace < contentHeight + chromeHeight && aboveSpace > belowSpace;
+    const int chromeHeight = search_->sizeHint().height() + 23 +
+                             (footer_ ? footer_->sizeHint().height() + 5 : 0);
+    const bool placeAbove = footer_ ? aboveSpace >= chromeHeight + rowHeight || aboveSpace > belowSpace :
+                            belowSpace < contentHeight + chromeHeight && aboveSpace > belowSpace;
     const int listHeight = qBound(0, (placeAbove ? aboveSpace : belowSpace) - chromeHeight, contentHeight);
     options_->setVisible(hasRows);
     empty_->setVisible(!hasRows);
     options_->setFixedHeight(listHeight);
     int popupWidth = popup_->width();
     if (fitWidth) {
-        popupWidth = qMax(width(), 250);
+        popupWidth = qMax(width(), footer_ ? 332 : 250);
         QFont labelFont = options_->font();
         labelFont.setWeight(QFont::DemiBold);
         const QFontMetrics metrics(labelFont);
@@ -417,8 +479,9 @@ void ContextSelect::layoutPopup(bool fitWidth) {
         for (int row = 0; row < count() && popupWidth < available.width(); ++row)
             popupWidth = qMax(popupWidth, metrics.horizontalAdvance(itemText(row)) + chromeWidth);
     }
-    popupWidth = qMin(popupWidth, available.width());
-    const int x = qBound(available.left(), below.x(), available.right() - popupWidth + 1);
+    popupWidth = qMin(popupWidth, footer_ ? qMin(460, available.width()) : available.width());
+    const int anchor = footer_ ? below.x() + width() - popupWidth : below.x();
+    const int x = qBound(available.left(), anchor, available.right() - popupWidth + 1);
     popup_->resize(popupWidth, chromeHeight + (hasRows ? listHeight : rowHeight));
     popup_->move(x, placeAbove ? aboveY - popup_->height() : below.y());
 }

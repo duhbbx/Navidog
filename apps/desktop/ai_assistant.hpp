@@ -19,7 +19,7 @@ class QFrame;
 class QLineEdit;
 class QListWidget;
 class QTimer;
-namespace quesail { class AiAgent; class AiLocalCli; namespace ui { class ContextSelect; } }
+namespace quesail { class AiAgent; class AiLocalCli; namespace ui { class ContextSelect; class Select; } }
 
 struct AiQueryContext {
     QString profileId, profileName, identity, database, schema, selection;
@@ -53,6 +53,9 @@ public:
     void setContextSources(TargetContext target, Namespaces namespaces, RequestObjects requestObjects = {});
     void reloadModelSettings();
     void setDirectExecutor(ExecuteDirect);
+    void setReplySqlExecutor(std::function<bool(const AiQueryContext &, const QString &)> execute);
+    void setSystemObjectVisibility(std::function<bool()> visible);
+    void setAuthorizationPreferences(std::function<void(const AiQueryContext &)> open);
     void includeEditorSelection(bool fixError = false);
     void setExpanded(bool expanded);
 
@@ -76,10 +79,14 @@ private:
     void reopenQuestion(const QString &session);
     QString conversationTitle(const QString &session) const;
     void updateConversationHeader();
-    void editModelId();
+    void editModelId(const QString &profileId);
+    void selectAiModelProfile(const QString &profileId);
+    void discoverModels();
+    void discoverNextModelList();
     void editReasoning();
     QString activeModelName(const quesail::AiProfile &profile) const;
     bool agentMode() const;
+    bool agentUsesTools() const;
     void setDefaultMode();
     void showReviews();
     void attachReview(const QString &id);
@@ -89,12 +96,15 @@ private:
     QFrame *createSqlCard(const QString &title, const QString &target, const QString &sql,
                           quesail::DatabaseKind driver, const QString &id, bool direct, const QString &reason = {});
     void showRequestPreview();
-    void chooseContext();
+    void populateContextConnections();
+    void populateContextScopes(bool schema);
+    void applyContextTarget(const QString &connection, const QString &database, const QString &schema);
+    void selectContextScope(bool schema, int row);
     void send();
     void setBusy(bool);
     void updateAttachmentSummary();
     void refreshSendButton();
-    void setStatus(const QString &message);
+    void setStatus(const QString &message, const AiQueryContext *authorizationContext = nullptr);
     void displayConversation(int index);
     void rebuildTranscript();
     void scrollTranscriptToEnd();
@@ -138,6 +148,8 @@ private:
     OpenDraft openDraft_;
     ExecuteReview executeReview_;
     ExecuteDirect executeDirect_;
+    std::function<void(const AiQueryContext &)> authorizationPreferences_;
+    std::optional<AiQueryContext> authorizationContext_;
     QHash<QString, QStringList> displayedReviews_;
     Credentials credentials_;
     struct Turn {
@@ -156,7 +168,7 @@ private:
     quesail::AiCompletion *client_;
     quesail::AiAgent *agent_;
     quesail::AiLocalCli *local_;
-    QLabel *contextLabel_, *status_, *conversationTitle_;
+    QLabel *status_, *conversationTitle_;
     QPlainTextEdit *question_, *trace_;
     QFont chatFont_;
     QStackedWidget *results_;
@@ -169,7 +181,8 @@ private:
     QLabel *streamStatus_ = nullptr;
     QTimer *renderTimer_;
     QCheckBox *includeSelection_, *includeCurrentSql_, *includeSchema_, *includeHistory_, *includeError_, *includeResult_, *keepHistory_;
-    quesail::ui::ContextSelect *mode_, *modelPicker_;
+    quesail::ui::Select *mode_;
+    quesail::ui::ContextSelect *modelPicker_, *contextPicker_, *databasePicker_, *schemaPicker_;
     QLabel *attachmentsLabel_;
     QWidget *editorAttachmentRow_;
     QLabel *editorAttachmentLabel_;
@@ -178,8 +191,19 @@ private:
     QFrame *historyPopup_ = nullptr;
     QLineEdit *historySearch_;
     QListWidget *historyList_;
-    QPushButton *historyButton_, *expandButton_;
+    QPushButton *historyButton_, *expandButton_, *templatePicker_, *skillPicker_;
     QHash<QString, QString> requestModels_, requestReasoning_;
-    QPushButton *contextPicker_, *preview_, *send_, *stop_, *clear_, *newChat_, *attach_, *export_;
-    QAction *sendShortcut_ = nullptr;
+    struct ModelList {
+        QStringList models;
+        QString status;
+        qint64 checkedAt = 0;
+    };
+    QHash<QString, ModelList> discoveredModels_;
+    QStringList modelDiscoveryQueue_;
+    QString discoveringProfile_;
+    quesail::AiCompletion *modelDiscovery_ = nullptr;
+    QPushButton *modelReasoning_ = nullptr;
+    QPushButton *preview_, *send_, *stop_, *clear_, *newChat_, *attach_, *export_;
+    std::function<bool(const AiQueryContext &, const QString &)> executeReplySql_;
+    std::function<bool()> showSystemObjects_ = [] { return true; };
 };
