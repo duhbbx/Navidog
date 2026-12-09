@@ -16,7 +16,7 @@ constexpr auto engine = DatabaseKind::PostgreSQL;
 QString ident(const QString& value, DatabaseKind driver = engine) {
     if (value.isEmpty() || value.toUtf8().size() > 63 || value.contains(QChar(0)))
         fail("PostgreSQL 对象名称无效。");
-    return quoteIdentifier(value, driver == DatabaseKind::HighGo ? DatabaseKind::IvorySql : engine);
+    return quoteIdentifier(value, driver == DatabaseKind::HighGo ? driver : engine);
 }
 QString objectName(const CatalogNode& node, DatabaseKind driver = engine) {
     return ident(node.schema,driver) + '.' + ident(node.object,driver);

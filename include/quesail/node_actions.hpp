@@ -930,7 +930,7 @@ inline QVector<NodeAction> nodeActions(const QString& kind,bool opened=false,Dat
     return actions;
 }
 
-inline QVector<NodeAction> nodeActions(const CatalogNode& n,bool opened=false,DatabaseKind driver=DatabaseKind::Unknown){
+inline QVector<NodeAction> scopedNodeActions(const CatalogNode& n,bool opened,DatabaseKind driver){
     using A=NodeAction;
     if (isGenericJdbc(driver) && genericJdbcPostgresObject(n)) {
         const bool writable=n.tableProperties.value("jdbcPostgresWritable").toBool();
@@ -1120,7 +1120,7 @@ inline QVector<NodeAction> nodeActions(const CatalogNode& n,bool opened=false,Da
     }
     if (driver==DatabaseKind::Kyuubi && n.kind!="connection") {
         if (n.tableProperties.value("kyuubiSparkCatalog").toBool())
-            return nodeActions(n,opened,DatabaseKind::SparkSql);
+            return scopedNodeActions(n,opened,DatabaseKind::SparkSql);
         return baseNodeActions(n.kind,opened,driver);
     }
     auto actions=nodeActions(n.kind,opened,driver);
@@ -1370,6 +1370,16 @@ inline QVector<NodeAction> nodeActions(const CatalogNode& n,bool opened=false,Da
             const auto refresh = actions.indexOf(NodeAction::Refresh);
             actions.insert(refresh < 0 ? actions.size() : refresh, NodeAction::ManageTablespace);
         }
+    }
+    return actions;
+}
+inline QVector<NodeAction> nodeActions(const CatalogNode& n,bool opened=false,DatabaseKind driver=DatabaseKind::Unknown) {
+    auto actions=scopedNodeActions(n,opened,driver);
+    using A=NodeAction;
+    if (!actions.contains(A::GenerateSql) &&
+        (supportsCatalogDdl(driver,n,CatalogDdl::Create) || supportsCatalogDdl(driver,n,CatalogDdl::Drop))) {
+        const auto refresh=actions.indexOf(A::Refresh);
+        actions.insert(refresh<0 ? actions.size() : refresh,A::GenerateSql);
     }
     return actions;
 }

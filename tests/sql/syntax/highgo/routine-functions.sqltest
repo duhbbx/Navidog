@@ -43,3 +43,7 @@ case output-after-variadic routine-valid version=9.0 <<SQL
 CREATE FUNCTION check_output(VARIADIC i int[], OUT n int)
 RETURNS int LANGUAGE sql AS $$ SELECT 1 $$;
 SQL
+case oracle-mode-catalog-return routine-valid version=9.0 <<SQL
+CREATE OR REPLACE FUNCTION quesail.catalog_function(i int) RETURN numeric
+LANGUAGE sql AS $function$ SELECT i::numeric $function$;
+SQL

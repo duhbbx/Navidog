@@ -17,14 +17,10 @@ void readDb2TableDetails(Database&, TableDefinition&, const Cancellation&);
 [[noreturn]] inline void fail(const QString& s){throw std::runtime_error(s.toStdString());}
 inline bool mysql(K k){return quesail::isMySqlFamily(k);}
 inline QString tableDdlIdentifier(const QString& name, K kind) {
-    // HighGo Oracle mode can reverse the case of ordinary quoted identifiers.
-    // Unicode-delimited identifiers preserve the catalog spelling in both modes.
-    return quoteIdentifier(name, kind == K::HighGo ? K::IvorySql : kind);
+    return quoteIdentifier(name, kind);
 }
 inline QString tableDdlName(const ConnectionProfile& profile, const CatalogNode& node) {
-    if (profile.driver != K::HighGo) return tableQualifiedName(profile, node);
-    const auto object = tableDdlIdentifier(node.object, profile.driver);
-    return node.schema.isEmpty() ? object : tableDdlIdentifier(node.schema, profile.driver) + '.' + object;
+    return tableQualifiedName(profile, node);
 }
 inline QString lit(QString s,K k){if(mysql(k))return s.isEmpty()?"''":"CONVERT(0x"+QString::fromLatin1(s.toUtf8().toHex())+" USING utf8mb4)";if(usesPostgresCompatibleSql(k))s.replace("\\","\\\\");s.replace("'","''");return (usesPostgresCompatibleSql(k)?"E'":k==K::SQLServer?"N'":"'")+s+"'";}
 inline QString ddlLiteral(QString s,K k){if(mysql(k)){s.replace("'","''");return "'"+s+"'";}return lit(s,k);}

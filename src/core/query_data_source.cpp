@@ -113,14 +113,15 @@ std::optional<Relation> simpleSelect(const QString& text, DatabaseKind kind, boo
             return {};
         auto identifier = QString::fromUtf8(part);
         auto name = identifier;
-        const bool ivoryDelimited = kind==DatabaseKind::IvorySql && identifier.startsWith("U&\"",Qt::CaseInsensitive);
-        if (ivoryDelimited) name=decodeIvorySqlIdentifier(identifier);
+        const bool unicodeDelimited = (kind==DatabaseKind::IvorySql || kind==DatabaseKind::HighGo) &&
+            identifier.startsWith("U&\"",Qt::CaseInsensitive);
+        if (unicodeDelimited) name=decodeIvorySqlIdentifier(identifier);
         else if (tokens[i].kind == sql::TokenKind::Identifier) {
             const QChar close = identifier.startsWith('[') ? QChar(']') : identifier.front();
             name = identifier.mid(1, identifier.size() - 2);
             name.replace(QString(2, close), QString(close));
         }
-        if (name.isEmpty() || (!ivoryDelimited && part.contains('\\')) || name.startsWith('#') ||
+        if (name.isEmpty() || (!unicodeDelimited && part.contains('\\')) || name.startsWith('#') ||
             relation.names.size() == (kind==DatabaseKind::Dremio || (kind==DatabaseKind::IoTDb && !iotdbTable) ? 128 : (isGenericJdbc(kind) || isTrinoFamily(kind) || kind==DatabaseKind::KwDb || kind==DatabaseKind::Snowflake || kind==DatabaseKind::DatabricksSql || kind==DatabaseKind::BigQuery || kind==DatabaseKind::DuckDb || kind==DatabaseKind::Materialize) ? 3 : 2))
             return {};
         relation.names << name;

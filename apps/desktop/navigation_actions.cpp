@@ -883,7 +883,8 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
       snippets_->populate(menu,action,id,node);
       break;
     case A::GenerateSql: {
-      auto *generate = menu.addMenu("生成 SQL");
+      auto *generate = addIconMenu(menu, Icon::Query, "生成 SQL");
+      generate->setObjectName("contextGenerateSql");
       generate->setEnabled(idle);
       auto add = [&](const QString &title, quesail::StatementTemplate type) {
         using T = quesail::StatementTemplate;
@@ -891,12 +892,25 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
             : type == T::Update ? Icon::Edit : Icon::Remove;
         addIconAction(*generate, icon, title, this, [this, item, type] { generateStatement(item, type); });
       };
-      add("SELECT", quesail::StatementTemplate::Select);
-      if ((kind == "table" || kind=="iotdbDevice") && driver!=quesail::DatabaseKind::Kylin) {
-        add("INSERT", quesail::StatementTemplate::Insert);
-        if (driver!=quesail::DatabaseKind::PrestoSql) add("UPDATE", quesail::StatementTemplate::Update);
-        if (driver != quesail::DatabaseKind::QuestDb) add("DELETE", quesail::StatementTemplate::Delete);
+      if (quesail::nodeActions(kind,opened,driver).contains(A::GenerateSql)) {
+        add("SELECT", quesail::StatementTemplate::Select);
+        if ((kind == "table" || kind=="iotdbDevice") && driver!=quesail::DatabaseKind::Kylin) {
+          add("INSERT", quesail::StatementTemplate::Insert);
+          if (driver!=quesail::DatabaseKind::PrestoSql) add("UPDATE", quesail::StatementTemplate::Update);
+          if (driver != quesail::DatabaseKind::QuestDb) add("DELETE", quesail::StatementTemplate::Delete);
+        }
       }
+      const bool create = quesail::supportsCatalogDdl(driver,actionNode,quesail::CatalogDdl::Create);
+      const bool drop = quesail::supportsCatalogDdl(driver,actionNode,quesail::CatalogDdl::Drop);
+      if (!generate->isEmpty() && (create || drop)) generate->addSeparator();
+      if (create)
+        addIconAction(*generate,Icon::NewQuery,"CREATE",this,[this,id,actionNode] {
+          submitCatalogDdl(id,actionNode,quesail::CatalogDdl::Create);
+        })->setObjectName("contextGenerateCreateSql");
+      if (drop)
+        addIconAction(*generate,Icon::Remove,"DROP",this,[this,id,actionNode] {
+          submitCatalogDdl(id,actionNode,quesail::CatalogDdl::Drop);
+        })->setObjectName("contextGenerateDropSql");
       break;
     }
     case A::Separator:

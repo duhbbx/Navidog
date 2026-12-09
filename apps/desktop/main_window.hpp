@@ -273,6 +273,7 @@ class MainWindow final : public QMainWindow {
     void populateBatchObjectMenu(QMenu *, const QString &, const QVector<quesail::CatalogNode> &);
     void submitBatchObjectSql(const QString &, const QVector<quesail::CatalogNode> &,
                               std::optional<quesail::StatementTemplate>, bool saveFile);
+    void submitCatalogDdl(const QString &, const quesail::CatalogNode &, quesail::CatalogDdl);
     void deleteSelectedObjects(const QString &, const QVector<quesail::CatalogNode> &, bool cascade);
     void materializedViewSettingsDialog(const QString&, const quesail::CatalogNode&);
     void showObjectProperties(const QString &profileId, const quesail::CatalogNode &);

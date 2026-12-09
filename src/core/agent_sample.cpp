@@ -184,7 +184,7 @@ bool agentPostgresUserSchema(DatabaseKind kind, const QString &schema) {
 
 QString quoteAgentCatalogIdentifier(const QString &name, DatabaseKind kind) {
     // Unicode-delimited identifiers keep exact catalog spelling under HighGo's Oracle case rules.
-    return quoteIdentifier(name, kind == DatabaseKind::HighGo ? DatabaseKind::IvorySql : kind);
+    return quoteIdentifier(name, kind);
 }
 
 bool agentSupportsSample(DatabaseKind kind) {

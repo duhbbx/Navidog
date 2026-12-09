@@ -5984,7 +5984,8 @@ public:
       out.ast.scopes[scope].label = out.ast.name.back();
       parameters(out.ast.parameters);
       if (out.ast.function) {
-        if (lexed.options.extension == SqlExtension::EdbAdvancedServer) {
+        if (lexed.options.extension == SqlExtension::EdbAdvancedServer ||
+            lexed.options.extension == SqlExtension::HighGo) {
           completionKeywords({"RETURNS", "RETURN"});
           if (!eat("RETURN")) need("RETURNS");
         } else {

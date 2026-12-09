@@ -1117,7 +1117,7 @@ QString sourceDropSql(const ConnectionProfile& original,const CatalogNode& n){
     if (original.driver==K::ArgoDb && n.kind=="materializedView" && n.tableProperties.value("argoMaterializedV2").toBool())
         return "DROP VIEW "+transwarpQualifiedName(original,n);
     auto p=original;if(isRoutineObject(n.kind) || (n.kind=="trigger" && routineSqlKind(p.driver)==K::MySQL))p.driver=routineSqlKind(p.driver);if(n.kind=="view")p.driver=viewSqlKind(p.driver);
-if(n.kind=="sequence")return sequenceDropSql(p,n);if(n.kind=="trigger" && supportsCrossDatabaseTriggers(p.driver))return triggerDropSql(p,n);auto name=original.driver==K::IvorySql && isRoutineObject(n.kind)?qualified(original,n):qualified(p,n);if(quesail::usesNativePostgres(p.driver) && isRoutineObject(n.kind)){if(n.key.isEmpty() || !QRegularExpression("^[0-9]+$").match(n.key).hasMatch())fail("删除 PostgreSQL 例程需要精确 OID / 参数签名，请重新读取");name+="("+n.detail+")";}return "DROP "+QString(n.kind=="materializedView"?(p.driver==K::ClickHouse || usesStandardMySqlDialect(p.driver)?"VIEW":"MATERIALIZED VIEW"):n.kind.toUpper())+" "+name+(n.kind=="view" && (isH2Family(p.driver) || p.driver==K::HsqlDb)?" RESTRICT":"");}
+if(n.kind=="sequence")return sequenceDropSql(p,n);if(n.kind=="trigger" && supportsCrossDatabaseTriggers(p.driver))return triggerDropSql(p,n);auto name=(original.driver==K::HighGo || (original.driver==K::IvorySql && isRoutineObject(n.kind)))?qualified(original,n):qualified(p,n);if(quesail::usesNativePostgres(p.driver) && isRoutineObject(n.kind)){if(n.key.isEmpty() || !QRegularExpression("^[0-9]+$").match(n.key).hasMatch())fail("删除 PostgreSQL 例程需要精确 OID / 参数签名，请重新读取");name+="("+n.detail+")";}return "DROP "+QString(n.kind=="materializedView"?(p.driver==K::ClickHouse || usesStandardMySqlDialect(p.driver)?"VIEW":"MATERIALIZED VIEW"):n.kind.toUpper())+" "+name+(n.kind=="view" && (isH2Family(p.driver) || p.driver==K::HsqlDb)?" RESTRICT":"");}
 SourceDefinition readSourceDefinition(Database& db,const ConnectionProfile& original,const CatalogNode& node,const Cancellation& cancel){
     if (original.driver==K::GBase8a && node.kind=="materializedView")
         return readGbaseMaterializedView(db,original,node,cancel);
@@ -1558,7 +1558,7 @@ SourceDefinition readSourceDefinition(Database& db,const ConnectionProfile& orig
         if (columns.truncated || columns.cellTruncated || columns.rows.isEmpty()) fail("未能完整读取视图字段");
         QStringList columnNames;
         for (const auto& row:columns.rows)
-            columnNames<<quoteIdentifier(row.value(0).toString(),original.driver == K::HighGo ? K::IvorySql : p.driver);
+            columnNames<<quoteIdentifier(row.value(0).toString(),original.driver == K::HighGo ? K::HighGo : p.driver);
         out.sql="CREATE OR REPLACE VIEW "+qualified(original.driver == K::HighGo ? original : p,node)+" ("+columnNames.join(", ")+")"+
             (values.isEmpty()?QString{}:" WITH ("+values.join(", ")+")")+" AS\n"+out.sql;
     }
@@ -1605,6 +1605,28 @@ SourceDefinition readSourceDefinition(Database& db,const ConnectionProfile& orig
     if(node.kind=="view"){const auto identity=target(out.sql.toUtf8(),p.driver);if(identity.kind!="view")fail("此对象不是普通视图，请使用对应的专用操作");}
     if (isRoutineObject(node.kind) && (usesTypedPgwireValues(original.driver) || usesPostgresJdbcBindings(original.driver))) {
         readPostgresRoutineCall(db,original,out,cancel);
+        if (original.driver==K::HighGo && node.kind=="function" &&
+            QStringList{"sql","plpgsql"}.contains(out.creationContext.value("pgRoutineLanguage").toString())) {
+            auto bytes = out.sql.toUtf8();
+            const auto parsed = sql::lex(bytes.toStdString(), sql::Dialect::PostgreSQL);
+            if (parsed.diagnostics.empty()) {
+                const auto head = target(bytes,K::PostgreSQL);
+                int depth = 0;
+                for (const auto &token : parsed.tokens) {
+                    if (token.begin < std::size_t(head.end) || token.kind == sql::TokenKind::Comment) continue;
+                    const auto word = bytes.mid(token.begin,token.end-token.begin);
+                    if (word == "(") ++depth;
+                    else if (word == ")") --depth;
+                    else if (depth==0) {
+                        // Some Oracle-mode servers deparse SQL functions with RETURN.
+                        if (token.kind==sql::TokenKind::Word && word.compare("RETURN",Qt::CaseInsensitive)==0)
+                            bytes.replace(token.begin,token.end-token.begin,"RETURNS");
+                        break;
+                    }
+                }
+                out.sql = QString::fromUtf8(bytes);
+            }
+        }
         if (original.driver==K::IvorySql)
             out.creationContext["ivoryCaseSwitch"]=ivorySqlInterchangesCase(db,cancel);
         return out;

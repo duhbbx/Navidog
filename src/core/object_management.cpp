@@ -3593,6 +3593,137 @@ CatalogBatchDropResult dropCatalogBatch(const ConnectionProfile& profile, const 
     return result;
 }
 
+namespace {
+bool scriptNamespace(const CatalogNode& node) {
+    return node.kind=="database" || node.kind=="schema";
+}
+NamespaceKind scriptNamespaceKind(const CatalogNode& node) {
+    return node.kind=="schema" ? NamespaceKind::Schema : NamespaceKind::Database;
+}
+bool scriptTableChild(const CatalogNode& node) {
+    return !node.object.isEmpty() && !node.name.isEmpty() &&
+        (node.kind=="index" || node.kind=="foreignKey" || node.kind=="check");
+}
+QString terminateCatalogSql(QString sql, K driver, const CatalogNode& node, bool definition) {
+    sql = sql.trimmed();
+    if (definition && isPackageObject(node.kind)) return sql;
+    if (definition && isMySqlFamily(driver) && (routine(node.kind) || node.kind=="trigger" || node.kind=="event")) {
+        QString delimiter;
+        for (const auto* candidate : {"$$","//","%%","//QUESAIL//"})
+            if (!sql.contains(candidate)) { delimiter=candidate; break; }
+        if (delimiter.isEmpty()) fail(node.name+" · 无法为 MySQL 定义选择结束符");
+        return "DELIMITER "+delimiter+"\n"+sql+delimiter+"\nDELIMITER ;";
+    }
+    const bool slash = definition && usesOracleSql(driver) && (routine(node.kind) || node.kind=="trigger");
+    if ((slash && sql.endsWith("\n/")) ||
+        (driver==K::SQLServer && sql.endsWith("\nGO",Qt::CaseInsensitive))) return sql;
+    if (!sql.endsWith(';')) sql += ';';
+    if (slash) sql += "\n/";
+    if (driver==K::SQLServer) sql += "\nGO";
+    return sql;
+}
+}
+
+bool supportsCatalogDdl(K driver, const CatalogNode& node, CatalogDdl action) {
+    if (driver==K::Unknown || isCommandDatabase(driver) || isCqlFamily(driver) ||
+        driver==K::IoTDb || driver==K::CnosDb || isPackageMember(node))
+        return false;
+    const bool drop = action==CatalogDdl::Drop;
+    if (drop && (isSystemCatalogNode(driver,node) ||
+        (node.kind=="schema" && protectedSchema(driver,node.schema))))
+        return false;
+    if (scriptNamespace(node)) {
+        const auto kind=scriptNamespaceKind(node);
+        const auto name=kind==NamespaceKind::Schema ? node.schema : node.database;
+        if (name.isEmpty()) return false;
+        if (drop) return supportsNamespaceDrop(driver,kind);
+        // A schema backed by an account also needs that account's credentials.
+        return !usesOracleSql(driver) && driver!=K::Firebird &&
+            driver!=K::Teradata && supportsNamespace(driver,kind);
+    }
+    if (node.kind=="tablespace") {
+        ConnectionProfile profile;
+        profile.driver=driver;
+        if (drop) return tablespaceActions(profile,node).contains(TablespaceAction::Drop);
+        return tablespaceFamily(driver)==TablespaceFamily::PostgreSql &&
+            !node.tableProperties.value("location").toString().isEmpty();
+    }
+    if (scriptTableChild(node)) {
+        if (driver==K::SQLite && node.kind!="index") return false;
+        return tableMetadataSupported(driver) && supportsObjectProperties(driver,node.kind);
+    }
+    if (node.object.isEmpty()) return false;
+    if (isGenericJdbc(driver)) return supportsSourceDesign(driver,node);
+    if (drop) return supportsObjectBatchDrop(driver,node.kind) ||
+        (node.kind=="materializedView" && supportsSourceDesign(driver,node.kind));
+    return supportsObjectBatchSql(driver,node.kind,std::nullopt) ||
+        (node.kind=="table" && supportsObjectProperties(driver,node.kind)) ||
+        (node.kind=="materializedView" && supportsMaterializedViewRefresh(driver));
+}
+
+QString readCatalogDdl(Database& db, const ConnectionProfile& original, const CatalogNode& node,
+                       CatalogDdl action, const Cancellation& cancel) {
+    if (!supportsCatalogDdl(original.driver,node,action))
+        fail("此对象暂无可生成的 SQL 定义。");
+    if (cancel->load()) fail("已停止");
+    auto syntax=original;
+    // The profile copy is only used by SQL builders, never to open a writable session.
+    syntax.readOnly=false;
+    syntax.http.enabled=false;
+    const bool drop=action==CatalogDdl::Drop;
+    QString sql;
+    if (scriptNamespace(node)) {
+        NamespaceDraft draft;
+        draft.kind=scriptNamespaceKind(node);
+        draft.name=draft.kind==NamespaceKind::Schema ? node.schema : node.database;
+        if (drop) sql=dropNamespaceSql(syntax,draft.kind,draft.name);
+        else {
+            if (draft.kind==NamespaceKind::Database && supportsDatabaseEdit(original.driver)) {
+                const auto settings=loadDatabaseProperties(original,node,cancel);
+                draft.charset=settings.charset;
+                draft.collation=settings.collation;
+                if (usesNativePostgres(original.driver) || original.driver==K::SQLServer)
+                    draft.owner=settings.owner;
+            }
+            sql=namespaceSql(syntax,draft);
+        }
+    } else if (node.kind=="tablespace") {
+        TablespaceRequest request;
+        request.action=drop ? TablespaceAction::Drop : TablespaceAction::Create;
+        request.name=node.object.isEmpty() ? node.name : node.object;
+        request.location=node.tableProperties.value("location").toString();
+        request.owner=node.tableProperties.value("owner").toString();
+        sql=tablespaceSql(syntax,node,request);
+    } else if (drop && scriptTableChild(node) && supportsObjectProperties(syntax.driver,node.kind)) {
+        auto table=node;
+        table.kind="table";
+        table.name=table.object;
+        table.key.clear();
+        const auto definition=readTableDefinition(db,original,table,cancel);
+        const auto item=std::find_if(definition.objects.cbegin(),definition.objects.cend(),[&](const auto& entry) {
+            return tableObjectKindKey(entry.kind)==node.kind && entry.name==node.name;
+        });
+        if (item==definition.objects.cend()) fail("表对象已变化，请刷新导航树。");
+        auto before=definition;
+        before.objects={*item};
+        auto after=before;
+        after.objects.clear();
+        sql=tableObjectDrops(syntax,before,after).join(";\n");
+    } else if (drop) {
+        verifyRoutineIdentity(db,original,node,cancel);
+        sql=catalogObjectChangeSql(syntax,node,CatalogObjectChange::Drop);
+    } else {
+        const auto details=readCatalogObjectDetails(db,original,node,cancel);
+        if (details.cancelled || cancel->load()) fail("已停止");
+        if (!details.error.isEmpty()) fail(details.error);
+        if (details.incompleteDefinition || details.sql.trimmed().isEmpty())
+            fail(details.warning.isEmpty() ? QString("未能读取完整的创建定义。") : details.warning);
+        sql=details.sql;
+    }
+    if (sql.trimmed().isEmpty()) fail("此对象暂无完整的 SQL 定义。");
+    return terminateCatalogSql(sql,original.driver,node,!drop);
+}
+
 void writeCatalogBatchSql(const ConnectionProfile& profile, const QVector<CatalogNode>& nodes,
                           std::optional<StatementTemplate> statement, QIODevice& output, const TaskContext& task, qint64 byteLimit) {
     checkBatch(nodes);
@@ -3614,20 +3745,7 @@ void writeCatalogBatchSql(const ConnectionProfile& profile, const QVector<Catalo
                 (details.warning.isEmpty() ? QString("无法读取 SQL 定义") : details.warning));
             sql = details.sql.trimmed();
         }
-        sql = sql.trimmed();
-        if(!statement && isPackageObject(node.kind)) {
-            // Package details already contain the engine-specific script delimiters.
-        } else if (!statement && isMySqlFamily(profile.driver) && routine(node.kind)) {
-            QString delimiter;
-            for (const auto* candidate : {"$$","//","%%","//QUESAIL//"})
-                if (!sql.contains(candidate)) {delimiter=candidate;break;}
-            if (delimiter.isEmpty()) fail(node.name + " · 无法为 MySQL 定义选择结束符");
-            sql="DELIMITER "+delimiter+"\n"+sql+delimiter+"\nDELIMITER ;";
-        } else {
-            if (!sql.endsWith(';')) sql+=';';
-            if (!statement && usesOracleSql(profile.driver) && routine(node.kind)) sql+="\n/";
-            if (!statement && profile.driver==K::SQLServer) sql+="\nGO";
-        }
+        sql = terminateCatalogSql(sql,profile.driver,node,!statement);
         const auto bytes=(sql+"\n\n").toUtf8();
         if (byteLimit && written+bytes.size()>byteLimit) fail("SQL 草稿超过 4 MiB，请使用导出 SQL");
         if (output.write(bytes)!=bytes.size()) fail(output.errorString());

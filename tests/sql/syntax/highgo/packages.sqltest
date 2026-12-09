@@ -57,3 +57,11 @@ CREATE PACKAGE BODY app.plain_pkg IS
   END;
 END wrong_pkg;
 SQL
+case catalog-package-with-edition-and-authid script-valid version=9.0 <<SQL
+CREATE OR REPLACE NONEDITIONABLE PACKAGE quesail.pkg_pkgdemo AUTHID DEFINER AS
+  PROCEDURE log_event(p_batch_id IN number, p_line_no IN number, p_event_type IN varchar2, p_message IN varchar2);
+  FUNCTION batch_item_count(p_batch_id IN number) RETURN number;
+  FUNCTION batch_amount_total(p_batch_id IN number) RETURN number;
+  PROCEDURE close_batch(p_batch_id IN number);
+END pkg_pkgdemo;
+SQL

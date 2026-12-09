@@ -91,7 +91,7 @@ QString viewQualifiedName(const ConnectionProfile& p,const CatalogNode& n) {
         parts<<n.schema;
     }
     parts<<n.object;QStringList quoted;
-    const auto quoteKind = p.driver == K::HighGo ? K::IvorySql :
+    const auto quoteKind = p.driver == K::HighGo ? K::HighGo :
         k == K::GoldenDb && n.kind == "materializedView" ? K::Oracle : k;
     for(const auto& part:parts)if(!part.isEmpty())quoted<<quoteIdentifier(part,quoteKind);
     return quoted.join('.');

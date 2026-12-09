@@ -817,7 +817,7 @@ CatalogResult loadRabbitMqCatalog(Database &db, const CatalogNode &parent, const
 } // namespace
 QString quoteIdentifier(QString name, quesail::DatabaseKind driver) {
   if (driver==DatabaseKind::BigQuery) return bigQueryIdentifier(std::move(name));
-  if (driver == DatabaseKind::IvorySql) {
+  if (driver == DatabaseKind::IvorySql || driver == DatabaseKind::HighGo) {
     // The Oracle parser applies its session case rules only to ordinary quoted identifiers.
     name.replace("\\", "\\\\").replace("\"", "\"\"");
     return "U&\"" + name + "\"";

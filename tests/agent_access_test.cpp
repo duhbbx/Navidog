@@ -13,6 +13,8 @@
 #include "quesail/database_tools.hpp"
 #include "quesail/data_edit.hpp"
 #include "quesail/postgres_materialized_view.hpp"
+#include "quesail/object_management.hpp"
+#include "quesail/node_actions.hpp"
 #include "quesail/local_store.hpp"
 #include "quesail/metadata_cache.hpp"
 #include "quesail/profile_store.hpp"
@@ -1391,7 +1393,9 @@ FOR EACH ROW EXECUTE FUNCTION app.trg_demo_obj_main_bi();
             QCOMPARE(parts.nodes[1].kind, QString("packageBody"));
             QCOMPARE(parts.nodes[2].object, QString("active_count"));
             const auto ddl = packageScript(*db, profile, *package, cancel);
-            QVERIFY(ddl.contains("AUTHID DEFINER"));
+            QVERIFY(ddl.contains("PACKAGE fixture_catalog.demo_pkg AUTHID DEFINER"));
+            QVERIFY(ddl.contains("PACKAGE BODY fixture_catalog.demo_pkg"));
+            QVERIFY(!ddl.contains("U&"));
             QVERIFY(ddl.contains("PACKAGE BODY"));
             QVERIFY(ddl.contains("RETURN 1"));
 
@@ -1413,7 +1417,65 @@ FOR EACH ROW EXECUTE FUNCTION app.trg_demo_obj_main_bi();
             const auto search = searchDatabase(profile, request, cancel);
             QCOMPARE(search.hits.size(), 1);
             QCOMPARE(search.hits.front().node.object, QString("demo_pkg"));
+            const auto mode=db->execute("SELECT current_setting('rp_compatible_level',true)",{1,4096,256},cancel);
+            if (mode.rows.value(0).value(0).toString()=="oracle") {
+                QVERIFY(db->execute("SET rp_compatible_level=pg",{},cancel).error.isEmpty());
+                QVERIFY_EXCEPTION_THROWN(verifyPackageWriteScope(*db,profile,*package,cancel),std::runtime_error);
+            }
         } catch (const std::exception &error) {
+            QFAIL(error.what());
+        }
+    }
+
+    void highGoTablePreviewAndCatalogDdlFixture() {
+        const auto port = qEnvironmentVariableIntValue("QUESAIL_TEST_HIGHGO_CATALOG_PORT");
+        if (!port) QSKIP("Supply a disposable HighGo Oracle-mode server with quesail.demo_obj_detail.");
+        ConnectionProfile profile;
+        profile.driver=DatabaseKind::HighGo;
+        profile.host="127.0.0.1";
+        profile.port=port;
+        profile.database="postgres";
+        profile.user="agentfixture";
+        profile.tls=false;
+        const auto cancel=cancellation();
+        try {
+            auto db=connectDatabase(profile);
+            CatalogNode table;
+            table.database=profile.database;
+            table.schema="quesail";
+            table.kind="table";
+            table.object=table.name="demo_obj_detail";
+            DataPageRequest request;
+            request.node=table;
+            request.filters={{"main_id",DataFilter::Equal,1}};
+            request.order={{"item_no",false}};
+            const auto page=readDataPage(profile,request,cancel);
+            QVERIFY2(page.error.isEmpty(),qPrintable(page.error));
+            QVERIFY2(page.result.error.isEmpty(),qPrintable(page.result.error));
+            QCOMPARE(page.result.rows.size(),1);
+            QCOMPARE(page.result.rows.front().at(3).toInt(),3);
+            QVERIFY(readCatalogDdl(*db,profile,table,CatalogDdl::Create,cancel).contains("CREATE TABLE U&\"quesail\".U&\"demo_obj_detail\""));
+            QCOMPARE(readCatalogDdl(*db,profile,table,CatalogDdl::Drop,cancel),
+                QString("DROP TABLE U&\"quesail\".U&\"demo_obj_detail\";"));
+
+            auto index=table;
+            index.kind="index";
+            index.name="demo_detail_main";
+            QVERIFY(readCatalogDdl(*db,profile,index,CatalogDdl::Create,cancel).contains("CREATE INDEX"));
+            QVERIFY(readCatalogDdl(*db,profile,index,CatalogDdl::Drop,cancel).startsWith("DROP INDEX"));
+
+            auto folder=table;
+            folder.kind="functions";
+            folder.object.clear();
+            const auto routines=loadCatalog(*db,profile,folder,cancel);
+            QVERIFY2(routines.error.isEmpty(),qPrintable(routines.error));
+            QCOMPARE(routines.nodes.size(),1);
+            const auto& routine=routines.nodes.front();
+            QVERIFY(nodeActions(routine,true,profile.driver).contains(NodeAction::GenerateSql));
+            const auto ddl=readCatalogDdl(*db,profile,routine,CatalogDdl::Create,cancel);
+            QVERIFY2(ddl.contains("RETURNS numeric"),qPrintable(ddl));
+            QVERIFY(readCatalogDdl(*db,profile,routine,CatalogDdl::Drop,cancel).endsWith("(p_mid bigint);"));
+        } catch (const std::exception& error) {
             QFAIL(error.what());
         }
     }

@@ -80,7 +80,6 @@ QString packageIdentifier(const QString &name, K kind) {
     // IvorySQL's default Oracle parser swaps uniformly cased quoted names.
     // The conversion is its own inverse, so encode stable catalog names here.
     if (kind == K::IvorySql) return quoteIdentifier(ivoryIdentifierCase(name, true), K::PostgreSQL);
-    if (kind == K::HighGo) return quoteIdentifier(name, K::IvorySql);
     return quoteIdentifier(name,
                            transwarp(kind) ? K::MariaDB : kind == K::GoldenDb ? K::Oracle : kind);
 }
@@ -109,13 +108,20 @@ QString scope(const ConnectionProfile &p, const CatalogNode &n) {
                ? (n.database.isEmpty() ? p.database : n.database)
                : n.schema;
 }
+QString packageCatalogIdentifier(const QString &name, K driver, const QVariant &quotedName) {
+    if (driver == K::HighGo && quotedName.toString() == name) {
+        static const QRegularExpression ordinary(R"(\A[a-z_][a-z0-9_]*\z)");
+        if (ordinary.match(name).hasMatch()) return name;
+    }
+    return packageIdentifier(name,driver);
+}
 QString qualified(const ConnectionProfile &p, const CatalogNode &n) {
     if (p.driver == K::Firebird || p.driver == K::GBase8s)
         return quoteIdentifier(n.object, p.driver);
     const auto schema = scope(p, n);
-    return (schema.isEmpty() ? QString{}
-                             : packageIdentifier(schema, p.driver) + ".") +
-           packageIdentifier(n.object, p.driver);
+    return (schema.isEmpty() ? QString{} :
+        packageCatalogIdentifier(schema,p.driver,n.tableProperties.value("highGoBarePackageSchema")) + ".") +
+        packageCatalogIdentifier(n.object,p.driver,n.tableProperties.value("highGoBarePackageName"));
 }
 void identity(const ConnectionProfile &p, const CatalogNode &n) {
     if (!supportsPackages(p.driver) || !isPackageObject(n.kind))
@@ -1110,6 +1116,16 @@ void verifyPackageWriteScope(Database &db, const ConnectionProfile &p,
                              const CatalogNode &n, const Cancellation &cancel) {
     identity(p, n);
     verifyOpenTenBaseMode(db, p, cancel);
+    if (p.driver == K::HighGo) {
+        const auto modes = read(db,
+            "SELECT setting FROM pg_catalog.pg_settings "
+            "WHERE name IN ('rp_compatible_level','ivorysql.compatible_mode') "
+            "ORDER BY CASE WHEN name='rp_compatible_level' THEN 0 ELSE 1 END",
+            cancel, {2,8192,512});
+        const auto mode = modes.rows.value(0).value(0).toString().toLower();
+        if (QStringList{"pg","postgresql","mysql"}.contains(mode))
+            fail("当前瀚高会话使用 " + mode + " 兼容模式。程序包 DDL 需要 Oracle 兼容模式。");
+    }
     if (usesRenamedPostgresCatalog(p.driver))
         requirePostgresJdbcDatabase(db, n.database.isEmpty() ? p.database : n.database, cancel, p.driver);
     if (p.driver == K::IvorySql && !ivorySqlPackageMode(db, cancel))
@@ -1215,12 +1231,13 @@ static QString highGoPackageScope(const HighGoPackageCatalog &catalog, const Cat
 }
 
 static QString highGoPackageDefinitionSql(const HighGoPackageCatalog &catalog, const CatalogNode &node) {
+    const QString names = ",pg_catalog.quote_ident(n.nspname),pg_catalog.quote_ident(p.pkgname)";
     if (node.kind == "packageBody")
         return "SELECT (SELECT b." + catalog.bodySource + " FROM " + catalog.bodyTable +
-               " b WHERE b.pkgoid=p.oid)" + highGoPackageScope(catalog, node) +
+               " b WHERE b.pkgoid=p.oid)" + names + highGoPackageScope(catalog, node) +
                " AND p.pkgname=" + lit(node.object, K::HighGo);
     return "SELECT p.pkgsrc,p.editable,p." + catalog.definer + ",p.accesssource::text," +
-           (catalog.hasCollation ? "p.use_collation" : "false") +
+           (catalog.hasCollation ? "p.use_collation" : "false") + names +
            highGoPackageScope(catalog, node) + " AND p.pkgname=" + lit(node.object, K::HighGo);
 }
 
@@ -1401,7 +1418,7 @@ QString rewritePackageTarget(const QString &sql, const ConnectionProfile &p,
             h.bytes.replace(h.tokens[closeBegin].begin,
                             h.tokens[last].end - h.tokens[closeBegin].begin,
                             (closeBegin == last
-                                 ? packageIdentifier(n.object, p.driver)
+                                 ? packageCatalogIdentifier(n.object,p.driver,n.tableProperties.value("highGoBarePackageName"))
                                  : qualified(p, n))
                                 .toUtf8());
     }
@@ -1553,7 +1570,8 @@ CatalogResult loadPackageCatalog(Database &db, const ConnectionProfile &p,
         return out;
     QString sql;
     if (highGo)
-        sql = "SELECT p.pkgname" + highGoPackageScope(*highGo, n) + " ORDER BY p.pkgname";
+        sql = "SELECT p.pkgname,pg_catalog.quote_ident(n.nspname),pg_catalog.quote_ident(p.pkgname)" +
+              highGoPackageScope(*highGo, n) + " ORDER BY p.pkgname";
     else if (transwarp(p.driver))
         sql = "SELECT package_name FROM system.packages_v WHERE "
               "LOWER(database_name)=LOWER(" +
@@ -1601,6 +1619,10 @@ CatalogResult loadPackageCatalog(Database &db, const ConnectionProfile &p,
             (p.driver == K::MariaDB ? value(r, row, "Name")
                                     : row.value(0).toString());
         node.key.clear();
+        if (highGo) {
+            node.tableProperties["highGoBarePackageSchema"] = row.value(1);
+            node.tableProperties["highGoBarePackageName"] = row.value(2);
+        }
         node.detail =
             (oracle(p.driver) && p.driver != K::Oscar) || p.driver == K::XuguDb
                 ? row.value(1).toString()
@@ -1655,13 +1677,15 @@ SourceDefinition readPackageDefinition(Database &db, const ConnectionProfile &p,
             fail("包头 / 包体不存在或完整源码不可见");
         auto source = row[0].toString().trimmed();
         if (!source.endsWith(';')) source += ';';
-        d.sql = sourceText(source, p, n);
+        d.node.tableProperties["highGoBarePackageSchema"] = row.value(body ? 1 : 5);
+        d.node.tableProperties["highGoBarePackageName"] = row.value(body ? 2 : 6);
+        d.sql = sourceText(source, p, d.node);
         if (!body) {
             const auto parsed = header(d.sql, p.driver);
             auto bytes = d.sql.toUtf8();
             // Catalog source usually contains only the declarations and END.
             // A stored CREATE statement already includes its creation clauses.
-            if (d.sql.startsWith("CREATE OR REPLACE PACKAGE " + qualified(p, n) + " AS\n")) {
+            if (d.sql.startsWith("CREATE OR REPLACE PACKAGE " + qualified(p, d.node) + " AS\n")) {
                 auto attributes = QString(truth(row.value(2).toString()) ? " AUTHID DEFINER" : " AUTHID CURRENT_USER");
                 if (truth(row.value(4).toString())) attributes += " DEFAULT COLLATION USING_NLS_COMP";
                 bytes.insert(parsed.nameEnd, attributes.toUtf8());
@@ -1905,6 +1929,8 @@ QString packageScript(Database &db, const ConnectionProfile &p,
         d.sql = QString::fromUtf8(h.bytes).trimmed();
     }
     QStringList sql;
+    if (p.driver == K::HighGo)
+        sql << "-- 瀚高程序包需要在 Oracle 兼容模式下执行。";
     if (p.driver == K::GBase8s)
         sql << "-- 所属用户：" + n.schema.simplified() +
                    "；请使用此用户执行包 DDL（不支持 Schema 前缀）。"

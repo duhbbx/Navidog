@@ -143,6 +143,37 @@ void MainWindow::submitBatchObjectSql(const QString& id, const QVector<quesail::
     }
 }
 
+void MainWindow::submitCatalogDdl(const QString& id, const quesail::CatalogNode& node,
+                                  quesail::CatalogDdl action) {
+    if (service_.busy() || workspaceCloseFlow_) return;
+    auto profile=databaseToolProfile(id,node);
+    if (!profile || !quesail::supportsCatalogDdl(profile->driver,node,action)) return;
+    profile->readOnly=true;
+    profile->advanced.initialSql.clear();
+    const auto title=action==quesail::CatalogDdl::Create ? QString("生成 CREATE 语句") : QString("生成 DROP 语句");
+    QString rejection;
+    const auto job=tasks_->submit({title,node.name,{},{}},
+        [profile=*profile,node,action](const quesail::TaskContext& task) {
+            auto db=quesail::connectDatabase(profile);
+            quesail::TaskResult result;
+            result.payload=quesail::readCatalogDdl(*db,profile,node,action,task.cancel);
+            return result;
+        },&rejection);
+    if (job.isEmpty()) { showError("无法启动 SQL 生成任务",rejection); return; }
+    auto* scope=new QObject(this);
+    connect(tasks_,&quesail::BackgroundTasks::finished,scope,
+        [this,scope,job,id,node](const QString& done,const quesail::TaskResult& result) {
+            if (done!=job) return;
+            scope->deleteLater();
+            if (result.cancelled) status_->setText("已取消生成 SQL");
+            else if (!result.error.isEmpty()) showError("生成 SQL 失败",result.error);
+            else if (!workspaceCloseFlow_) {
+                newQuery(result.payload.toString(),id,node.database,quesail::WorkspaceTabKind::Query,node.schema);
+                status_->setText("已生成 SQL 草稿，尚未执行");
+            }
+        });
+}
+
 void MainWindow::deleteSelectedObjects(const QString& id, const QVector<quesail::CatalogNode>& nodes, bool cascade) {
     if (nodes.size()<2 || service_.busy() || workspaceCloseFlow_) return;
     const auto saved=std::find_if(profiles_.cbegin(),profiles_.cend(),[&](const auto& profile) { return profile.id==id; });

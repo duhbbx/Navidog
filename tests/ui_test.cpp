@@ -12138,7 +12138,7 @@ a
             });
         };
         QTRY_VERIFY(target());
-        const auto invokeMenu = [&](const QString& label) {
+        const auto invokeMenu = [&](const QString& label, bool ddl = false) {
             auto* table = target();
             if (!table) return false;
             tree->setCurrentItem(table);
@@ -12146,7 +12146,9 @@ a
             QTimer::singleShot(30, &window, [&] {
                 auto* menu = qobject_cast<QMenu*>(QApplication::activePopupWidget());
                 if (!menu) return;
-                for (auto* action : menu->actions())
+                auto* commands = ddl ? menu->findChild<QMenu*>("contextGenerateSql") : menu;
+                if (!commands) { menu->close(); return; }
+                for (auto* action : commands->actions())
                     if (action->text() == label && action->isEnabled()) {
                         invoked = true;
                         action->trigger();
@@ -12165,6 +12167,16 @@ a
                 visible += pane.resultTabs->isTabVisible(i);
             return visible;
         };
+
+        QVERIFY(invokeMenu("CREATE",true));
+        QTRY_VERIFY(qobject_cast<QueryPane*>(tabs->currentWidget()) &&
+            qobject_cast<QueryPane*>(tabs->currentWidget())->editor->toPlainText().contains("CREATE TABLE"));
+        QVERIFY(invokeMenu("DROP",true));
+        QTRY_VERIFY(qobject_cast<QueryPane*>(tabs->currentWidget()) &&
+            qobject_cast<QueryPane*>(tabs->currentWidget())->editor->toPlainText().contains("DROP TABLE"));
+        db = connectDatabase(fixture);
+        QCOMPARE(db->execute("SELECT count(*) FROM preview_owned",{},cancel).rows.value(0).value(0).toInt(),103);
+        db.reset();
 
         QVERIFY(invokeMenu("打开表"));
         auto* data = qobject_cast<DataPane*>(tabs->currentWidget());
