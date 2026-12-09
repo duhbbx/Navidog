@@ -937,6 +937,41 @@ private slots:
         QVERIFY(malformedIndexError.contains("第 26 列"));
         QVERIFY(malformedIndexError.contains("CREATE INDEX agent_index (id)"));
         QVERIFY(validationError(ddl + ";\nCREATE INDEX agent_index ON app.agent_items (id)").isEmpty());
+        const QString function = "CREATE OR REPLACE FUNCTION app.agent_total() RETURNS integer "
+                                 "LANGUAGE SQL AS $$ SELECT count(*)::integer FROM app.agent_items $$";
+        const QString procedure = "CREATE PROCEDURE app.agent_refresh() LANGUAGE plpgsql AS "
+                                  "$$ BEGIN INSERT INTO app.agent_items VALUES (1); END; $$";
+        const QString package = "CREATE PACKAGE \"app\".agent_pkg AS\n"
+                                "  FUNCTION value_for_test RETURN INTEGER;\nEND agent_pkg;\n/\n";
+        const QString body = "CREATE PACKAGE BODY \"app\".agent_pkg AS\n"
+                             "  FUNCTION value_for_test RETURN INTEGER IS\n"
+                             "  BEGIN RETURN 1; END value_for_test;\nEND agent_pkg;\n/\n";
+        const QStringList addedObjects{
+            function + "; CREATE VIEW app.agent_total_view AS SELECT app.agent_total() AS total",
+            procedure, "DROP FUNCTION IF EXISTS app.agent_total()",
+            "DROP PROCEDURE IF EXISTS app.agent_refresh()", "DROP SEQUENCE app.agent_id_seq",
+            "DROP MATERIALIZED VIEW app.agent_view", "CREATE TYPE app.agent_status AS ENUM ('ready', 'done')",
+            "DROP TYPE app.agent_status", "CREATE POLICY agent_policy ON app.agent_items USING (id > 0)",
+            "DROP POLICY agent_policy ON app.agent_items", "CREATE SCHEMA IF NOT EXISTS app", "DROP SCHEMA app RESTRICT",
+            package + body + "DROP PACKAGE BODY \"app\".agent_pkg; DROP PACKAGE \"app\".agent_pkg;",
+            "CREATE SYNONYM \"app\".agent_alias FOR \"app\".agent_items", "DROP SYNONYM \"app\".agent_alias"};
+        for (const auto &statement : addedObjects) {
+            const auto error = validationError(statement);
+            QVERIFY2(error.isEmpty(), qPrintable(statement + '\n' + error));
+        }
+        QVERIFY(validationError("DROP FUNCTION app.agent_total(), other.agent_total()").contains("授权范围"));
+        QVERIFY(validationError("DROP SCHEMA other CASCADE").contains("授权范围"));
+        QVERIFY(validationError("DROP DATABASE reporting").contains("语句类型暂不支持"));
+        QVERIFY(validationError("DROP PACKAGE \"other\".agent_pkg").contains("授权范围"));
+        QVERIFY(validationError("CREATE SYNONYM \"app\".agent_alias FOR \"other\".outside").contains("授权范围"));
+        auto foreignFunction = function;
+        foreignFunction.replace("FROM app.agent_items", "FROM other.agent_items");
+        QVERIFY(validationError(foreignFunction).contains("授权范围"));
+        auto elevatedFunction = function;
+        elevatedFunction.replace("LANGUAGE SQL", "SECURITY DEFINER LANGUAGE SQL");
+        QVERIFY(validationError(elevatedFunction).contains("无法限定"));
+        const auto routineReview = submitScopedAgentReview(workspace, scope, {{"sql", function}});
+        QVERIFY2(routineReview, qPrintable(routineReview.message));
         QString oversizedScript;
         for (int i = 0; i < 13; ++i)
             oversizedScript += ddl + ";\n";
@@ -954,6 +989,8 @@ private slots:
 
         setAgentDatabaseScopes(policy, profile, {{scope.database, "data-write"}});
         saveAgentPolicy(workspace, policy);
+        QVERIFY(validationError(function).contains("完全访问"));
+        QVERIFY(!validationError("DROP FUNCTION app.agent_total()").isEmpty());
         QVERIFY(canExecuteAgentDirectSql(workspace, "UPDATE app.agent_items SET id=2 WHERE id=1",
                                          profile, scope.database, scope.schema));
         QVERIFY(!canExecuteAgentDirectSql(workspace, ddl, profile, scope.database, scope.schema));
@@ -1201,6 +1238,58 @@ private slots:
             {{"sql", "SELECT nspname FROM pg_catalog.pg_namespace"}});
         QCOMPARE(raw.code, QString("UNSAFE_SELECT"));
         QVERIFY(raw.message.contains("quesail_schemas"));
+    }
+
+    void scopedDdlExecutionFixture() {
+        const auto port = qEnvironmentVariableIntValue("QUESAIL_AGENT_DDL_FIXTURE_PORT");
+        if (!port)
+            QSKIP("Supply a disposable PostgreSQL server with an unused agent_ddl_check schema.");
+        QTemporaryDir root;
+        QVERIFY(root.isValid());
+        const auto workspace = localStorePath(root.path());
+        ConnectionProfile profile;
+        profile.id = "scoped-ddl-fixture";
+        profile.name = "Scoped DDL fixture";
+        profile.driver = DatabaseKind::PostgreSQL;
+        profile.host = "127.0.0.1";
+        profile.port = port;
+        profile.database = "postgres";
+        profile.user = "postgres";
+        profile.credentialSource = CredentialSource::Passwordless;
+        profile.tls = false;
+        ProfileStore(workspace).save({profile});
+        QJsonObject policy;
+        setAgentPermission(policy, profile, AgentPermission::FullAccess);
+        saveAgentPolicy(workspace, policy);
+        const QString schema = "agent_ddl_check";
+        const QString create = "CREATE TYPE agent_ddl_check.sample_state AS ENUM ('ready');\n"
+                               "CREATE SEQUENCE agent_ddl_check.sample_id;\n"
+                               "CREATE OR REPLACE FUNCTION agent_ddl_check.sample_value() RETURNS integer "
+                               "LANGUAGE SQL IMMUTABLE AS $$ SELECT 29 $$;\n"
+                               "CREATE VIEW agent_ddl_check.sample_view AS SELECT agent_ddl_check.sample_value() AS id;\n"
+                               "CREATE MATERIALIZED VIEW agent_ddl_check.sample_snapshot AS SELECT id FROM agent_ddl_check.sample_view;\n"
+                               "CREATE PROCEDURE agent_ddl_check.sample_proc() LANGUAGE plpgsql AS $$ BEGIN NULL; END; $$;";
+        const QString drop = "DROP PROCEDURE agent_ddl_check.sample_proc();\n"
+                             "DROP MATERIALIZED VIEW agent_ddl_check.sample_snapshot;\n"
+                             "DROP VIEW agent_ddl_check.sample_view;\n"
+                             "DROP FUNCTION agent_ddl_check.sample_value();\n"
+                             "DROP SEQUENCE agent_ddl_check.sample_id;\n"
+                             "DROP TYPE agent_ddl_check.sample_state;";
+        QueryService service;
+        QSignalSpy executed(&service, &QueryService::completed);
+        QueryExecutionOptions options;
+        options.schema = schema;
+        options.atomicScript = true;
+        for (const auto &script : {create, drop}) {
+            const auto error = agentDirectSqlError(workspace, script, profile, profile.database, schema);
+            QVERIFY2(error.isEmpty(), qPrintable(error));
+            QVERIFY(service.run(profile, script, {}, options));
+            QTRY_COMPARE(executed.size(), 1);
+            const auto outcome = executed.takeFirst().first().value<QueryOutcome>();
+            QVERIFY2(outcome.result.error.isEmpty(), qPrintable(outcome.result.error));
+            QCOMPARE(outcome.executedStatements, 6);
+            QVERIFY(outcome.scriptCommitted);
+        }
     }
 
     void highGoOracleAgentCatalogFixture() {

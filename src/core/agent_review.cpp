@@ -6,6 +6,7 @@
 #include "quesail/profile_store.hpp"
 #include "quesail/query_safety.hpp"
 #include "quesail/secret_store.hpp"
+#include "quesail/sql/compiler/conversion.hpp"
 #include <QDateTime>
 #include <QFileInfo>
 #include <QJsonDocument>
@@ -28,9 +29,108 @@ bool expires(const QJsonObject &row) {
            QDateTime::currentMSecsSinceEpoch() - qint64(row.value("created").toDouble()) > lifetime;
 }
 
-QString proposedStatementError(DatabaseKind driver, const QString &database, const QString &schema,
-                       std::string_view source, AgentPermission permission) {
-    const auto dialect = compilerProfileFor(driver);
+QString syntaxError(const sql::compiler::SourceBuffer &buffer, const sql::compiler::Diagnostic &diagnostic) {
+    const std::string_view source = buffer.text();
+    const auto offset = std::min(diagnostic.range.begin, source.size());
+    const auto position = buffer.position(offset);
+    const auto lineStart = offset - (position.byteColumn - 1);
+    const auto lineEnd = std::min(source.find_first_of("\r\n", offset), source.size());
+    const auto column = QString::fromUtf8(source.data() + lineStart, qsizetype(offset - lineStart)).size();
+    const auto line = QString::fromUtf8(source.data() + lineStart, qsizetype(lineEnd - lineStart));
+    auto start = qMax<qsizetype>(0, column - 80);
+    if (start < line.size() && line.at(start).isLowSurrogate())
+        --start;
+    auto nearby = line.mid(start, 160);
+    if (!nearby.isEmpty() && nearby.back().isHighSurrogate())
+        nearby.chop(1);
+    auto detail = QStringLiteral("语法校验未通过 · %1（语句内第 %2 行，第 %3 列）")
+        .arg(QString::fromStdString(diagnostic.message)).arg(position.line).arg(column + 1);
+    if (!nearby.trimmed().isEmpty())
+        detail += QStringLiteral("\n附近 SQL\n") + nearby;
+    return detail;
+}
+
+bool usesHighGoOracleObjectSyntax(std::string_view source) {
+    QStringList head;
+    for (const auto &token : sql::lex(source, sql::Dialect::PostgreSQL).tokens) {
+        if (token.kind == sql::TokenKind::Comment)
+            continue;
+        if (token.kind != sql::TokenKind::Word || head.size() == 7)
+            break;
+        head.append(QString::fromLatin1(source.data() + token.begin, qsizetype(token.end - token.begin)).toUpper());
+    }
+    if (head.value(0) != "CREATE" && head.value(0) != "DROP")
+        return false;
+    int index = head.value(1) == "OR" && head.value(2) == "REPLACE" ? 3 : 1;
+    if (head.value(index) == "EDITIONABLE" || head.value(index) == "NONEDITIONABLE")
+        ++index;
+    return head.value(index) == "PACKAGE" || head.value(index) == "SYNONYM";
+}
+
+QString routineDefinitionError(const sql::compiler::DialectProfile &dialect,
+                               const sql::compiler::LanguageOptions &options,
+                               const QString &database, const QString &schema, const QString &expected,
+                               std::string_view source, AgentPermission permission) {
+    namespace sc = sql::compiler;
+    if (permission != AgentPermission::FullAccess)
+        return QStringLiteral("创建函数、存储过程等对象需要当前范围的「完全访问」授权。");
+    const auto routine = sc::compileRoutine(dialect.dialect, std::string(source), options, nullptr,
+        {database.toStdString(), schema.toStdString(), dialect.dialect, {}});
+    if (!routine.ok())
+        return routine.diagnostics.empty() ? QStringLiteral("过程定义语法校验未通过。") :
+            syntaxError(sc::SourceBuffer(std::string(source)), routine.diagnostics.front());
+    const auto &ast = routine.ast;
+    if (ast.name.empty() || ast.anonymousBlock || ast.action == sc::RoutineDefinitionAction::Alter || ast.definer ||
+        (dialect.dialect == sc::Dialect::PostgreSQL && ast.securityDefiner))
+        return QStringLiteral("此过程定义的执行方式无法限定在当前授权范围。请在查询页核对后运行。");
+    const auto scoped = [&expected](const std::vector<std::string> &name) {
+        return name.size() < 2 || (name.size() == 2 && QString::fromStdString(name.front()) == expected);
+    };
+    const auto scopeError = QStringLiteral("对象超出当前授权范围（%1）。").arg(expected);
+    if (!scoped(ast.name))
+        return scopeError;
+    if ((dialect.dialect == sc::Dialect::PostgreSQL || dialect.dialect == sc::Dialect::Oracle) && ast.name.size() != 2)
+        return QStringLiteral("请使用当前模式限定对象名（%1）。").arg(expected);
+    if ((ast.mySqlTrigger && !scoped(ast.mySqlTrigger->header.target)) ||
+        (ast.damengTrigger && !scoped(ast.damengTrigger->relation)))
+        return scopeError;
+    for (const auto &node : routine.model.nodes) {
+        if (node.syntax.kind == sc::ProceduralKind::ExecuteDynamic || node.syntax.edbAutonomousPragma ||
+            node.syntax.oracleDynamicSql || node.syntax.firebirdDynamicSql)
+            return QStringLiteral("过程定义中的动态 SQL 或自治事务无法核对授权范围。请在查询页核对后运行。");
+        for (const auto &query : node.code) {
+            // The Oracle compiler lowers scalar expressions to SELECT ... FROM SYS.DUAL.
+            const auto scopedTable = [&](const auto &table) {
+                return scoped(table.name) || (dialect.dialect == sc::Dialect::Oracle &&
+                    query.kind == sc::StatementKind::Select && table.name.size() == 2 &&
+                    table.name[0] == "SYS" && table.name[1] == "DUAL");
+            };
+            if ((query.target && !scoped(query.target->name)) || !scoped(query.routine) ||
+                !std::all_of(query.tables.begin(), query.tables.end(), scopedTable) ||
+                std::any_of(query.deleteTargets.begin(), query.deleteTargets.end(),
+                                 [&scoped](const auto &name) { return !scoped(name); }))
+                return scopeError;
+            if (query.kind == sc::StatementKind::PostgresSearchPath || query.kind == sc::StatementKind::UseSchema ||
+                query.kind == sc::StatementKind::Role || query.kind == sc::StatementKind::PostgresRole ||
+                query.kind == sc::StatementKind::OracleSession || query.kind == sc::StatementKind::PostgresRuntimeSetting)
+                return scopeError;
+            if (query.ddl) {
+                const auto &ddl = *query.ddl;
+                if (ddl.object == sc::ObjectKind::Database || ddl.object == sc::ObjectKind::Schema ||
+                    ddl.object == sc::ObjectKind::LoadableFunction || !scoped(ddl.name) ||
+                    !scoped(ddl.indexedTable) || !scoped(ddl.likeTable) || !std::all_of(ddl.names.begin(), ddl.names.end(), scoped))
+                    return scopeError;
+            }
+        }
+    }
+    return {};
+}
+
+QString proposedStatementError(const ConnectionProfile &profile, const QString &database, const QString &schema,
+                              std::string_view source, AgentPermission permission) {
+    const auto driver = profile.driver;
+    const auto versions = compilerServerVersions(profile);
+    auto dialect = compilerProfileFor(driver, versions);
     if (!dialect)
         return QStringLiteral("当前 SQL 方言不支持在 AI 对话中执行。");
     if (agentUsesPostgresSql(driver)) {
@@ -43,40 +143,34 @@ QString proposedStatementError(DatabaseKind driver, const QString &database, con
                 .compare(QStringLiteral("DO"), Qt::CaseInsensitive) == 0)
             return QStringLiteral("DO 匿名块可在运行时生成 SQL，AI 无法逐条核对目标范围。请打开 SQL 草稿，在查询页确认后运行。");
     }
-    const auto parsed = sql::compiler::compile(dialect->dialect, std::string(source));
-    if (!parsed->syntaxValid || parsed->statements.size() != 1) {
-        if (parsed->diagnostics.empty())
-            return QStringLiteral("语法校验未通过。");
-        const auto &diagnostic = parsed->diagnostics.front();
-        const auto offset = std::min(diagnostic.range.begin, source.size());
-        const auto position = parsed->source.position(offset);
-        const auto lineStart = offset - (position.byteColumn - 1);
-        const auto lineEnd = std::min(source.find_first_of("\r\n", offset), source.size());
-        const auto column = QString::fromUtf8(source.data() + lineStart, qsizetype(offset - lineStart)).size();
-        const auto line = QString::fromUtf8(source.data() + lineStart, qsizetype(lineEnd - lineStart));
-        auto start = qMax<qsizetype>(0, column - 80);
-        if (start < line.size() && line.at(start).isLowSurrogate())
-            --start;
-        auto nearby = line.mid(start, 160);
-        if (!nearby.isEmpty() && nearby.back().isHighSurrogate())
-            nearby.chop(1);
-        auto detail = QStringLiteral("语法校验未通过 · %1（语句内第 %2 行，第 %3 列）")
-            .arg(QString::fromStdString(diagnostic.message)).arg(position.line).arg(column + 1);
-        if (!nearby.trimmed().isEmpty())
-            detail += QStringLiteral("\n附近 SQL\n") + nearby;
-        return detail;
-    }
     const auto expected = agentUsesPostgresSql(driver) ? (schema.isEmpty() ? QString("public") : schema) :
                           driver == DatabaseKind::SQLite ? QString("main") : database;
     const auto scopeError = QStringLiteral("对象超出当前授权范围（%1）。").arg(expected);
+    if (driver == DatabaseKind::HighGo && !agentPostgresUserSchema(driver, expected))
+        return scopeError;
+    // HighGo uses PostgreSQL for ordinary SQL and Oracle grammar for packages and synonyms.
+    if (driver == DatabaseKind::HighGo && usesHighGoOracleObjectSyntax(source))
+        dialect = sql::compiler::DialectProfile{sql::compiler::Dialect::Oracle};
+    sql::compiler::LanguageOptions options;
+    options.extension = dialect->extension;
+    options.setServerVersions(versions);
+    const auto script = scriptDialect(driver);
+    if (driver != DatabaseKind::SQLite && sql::isCompoundDefinition(source, script) &&
+        !sql::isCreateTrigger(source, script) && !sql::isPackageSpecification(source, sql::Dialect::Oracle))
+        return routineDefinitionError(*dialect, options, database, schema, expected, source, permission);
+
+    const auto parsed = sql::compiler::compile(dialect->dialect, std::string(source), options);
+    if (!parsed->syntaxValid || parsed->statements.size() != 1) {
+        if (parsed->diagnostics.empty())
+            return QStringLiteral("语法校验未通过。");
+        return syntaxError(parsed->source, parsed->diagnostics.front());
+    }
     const auto &statement = parsed->statements.front();
     auto type = QString::fromLatin1(sql::compiler::statementKindName(statement.kind)).toUpper();
     if (statement.ddl)
         type += ' ' + QString::fromLatin1(sql::compiler::objectKindName(statement.ddl->object)).toUpper();
     type.replace('_', ' ');
     const auto unsupported = QStringLiteral("此语句类型暂不支持在 AI 对话中执行（%1）。").arg(type);
-    if (driver == DatabaseKind::HighGo && !agentPostgresUserSchema(driver, expected))
-        return scopeError;
     const auto qualified = [&](const sql::compiler::QualifiedName &name) {
         if (name.size() > 2)
             return false;
@@ -124,6 +218,33 @@ QString proposedStatementError(DatabaseKind driver, const QString &database, con
                (!trigger.postgres || (qualified(trigger.postgres->function) &&
                                        qualified(trigger.postgres->referencedTable))) ? QString{} : scopeError;
     }
+    if (statement.package) {
+        const auto &package = *statement.package;
+        if (package.auth == sql::compiler::PackageAuth::Definer)
+            return unsupported;
+        return package.name.size() == 2 && qualified(package.name) ? QString{} : scopeError;
+    }
+    if (statement.oracleSynonym) {
+        const auto &synonym = *statement.oracleSynonym;
+        using Action = sql::compiler::OracleSynonymAction;
+        if (synonym.publicSynonym || !synonym.databaseLink.empty() ||
+            (synonym.action != Action::Create && synonym.action != Action::Drop))
+            return unsupported;
+        return synonym.name.size() == 2 && qualified(synonym.name) && qualified(synonym.target) ? QString{} : scopeError;
+    }
+    if (statement.rowPolicy) {
+        const auto action = statement.rowPolicy->action;
+        return (action == sql::compiler::RowPolicyAction::Create || action == sql::compiler::RowPolicyAction::Drop) &&
+            statement.target ? QString{} : unsupported;
+    }
+    if (statement.postgresStatistics) {
+        const auto &statistics = *statement.postgresStatistics;
+        using Action = sql::compiler::PostgresStatisticsAction;
+        if (statistics.action != Action::Create && statistics.action != Action::Drop)
+            return unsupported;
+        return !statistics.names.empty() && std::all_of(statistics.names.begin(), statistics.names.end(), qualified)
+            ? QString{} : scopeError;
+    }
     const auto scopedPostgresDdl = [&](const sql::compiler::QualifiedName &name) -> QString {
         if (!agentUsesPostgresSql(driver) || permission != AgentPermission::FullAccess)
             return unsupported;
@@ -161,11 +282,11 @@ QString proposedStatementError(DatabaseKind driver, const QString &database, con
         if (!statement.ddl)
             return unsupported;
         const auto &ddl = *statement.ddl;
-        if (ddl.object == Object::MaterializedView)
-            return statement.kind == Kind::Create ? scopedPostgresDdl(ddl.name) : unsupported;
-        if (ddl.object == Object::Sequence) {
-            if (!agentUsesPostgresSql(driver) || permission != AgentPermission::FullAccess ||
-                (statement.kind != Kind::Create && statement.kind != Kind::Alter) || ddl.temporary || ddl.unlogged)
+        const bool createOrDrop = statement.kind == Kind::Create || statement.kind == Kind::Drop;
+        if (ddl.object == Object::MaterializedView && agentUsesPostgresSql(driver) && statement.kind == Kind::Create)
+            return scopedPostgresDdl(ddl.name);
+        if (ddl.object == Object::Sequence && agentUsesPostgresSql(driver) && statement.kind != Kind::Drop) {
+            if ((statement.kind != Kind::Create && statement.kind != Kind::Alter) || ddl.temporary || ddl.unlogged)
                 return unsupported;
             if (statement.kind == Kind::Alter) {
                 if (ddl.sequenceOptions.empty())
@@ -188,7 +309,21 @@ QString proposedStatementError(DatabaseKind driver, const QString &database, con
             }
             return {};
         }
-        if (ddl.object != Object::Table && ddl.object != Object::View && ddl.object != Object::Index)
+        if (ddl.object == Object::Schema && createOrDrop && agentUsesPostgresSql(driver)) {
+            if (ddl.postgresNamespace && (ddl.postgresNamespace->owner || !ddl.postgresNamespace->elements.empty()))
+                return unsupported;
+            const auto current = [&parsed, &dialect, &expected](const auto &name) {
+                return name.size() == 1 && QString::fromStdString(sql::compiler::canonicalIdentifier(dialect->dialect,
+                    parsed->ast.identifier(name.front().identifier), name.front().quoted)) == expected;
+            };
+            return agentPostgresUserSchema(driver, expected) && current(ddl.name) &&
+                std::all_of(ddl.names.begin(), ddl.names.end(), current) ? QString{} : scopeError;
+        }
+        const bool scopedObject = ddl.object == Object::Sequence || ddl.object == Object::MaterializedView ||
+            ddl.object == Object::Function || ddl.object == Object::Procedure || ddl.object == Object::Routine ||
+            ddl.object == Object::Macro || ddl.object == Object::Type;
+        if (ddl.object != Object::Table && ddl.object != Object::View && ddl.object != Object::Index &&
+            !(createOrDrop && scopedObject))
             return unsupported;
         if (!qualified(ddl.name) || !qualified(ddl.indexedTable) || !qualified(ddl.likeTable))
             return scopeError;
@@ -201,6 +336,10 @@ QString proposedStatementError(DatabaseKind driver, const QString &database, con
         for (const auto &constraint : ddl.constraints)
             if (!qualified(constraint.referencedTable))
                 return scopeError;
+        for (const auto &column : ddl.definitions)
+            for (const auto &constraint : column.constraints)
+                if (!qualified(constraint.referencedTable))
+                    return scopeError;
         return {};
     }
     default:
@@ -236,7 +375,7 @@ ScriptCheck proposedScript(const QString &workspace, const QJsonObject &policy, 
         int number = 0;
         for (const auto &span : spans) {
             ++number;
-            const auto error = proposedStatementError(profile.driver, database, schema,
+            const auto error = proposedStatementError(profile, database, schema,
                                                       sql::statementSource(source, span, dialect), permission);
             if (!error.isEmpty())
                 return {0, QStringLiteral("第 %1 条 SQL · %2").arg(number).arg(error)};
@@ -263,7 +402,10 @@ QJsonObject proposalTool(const QString &workspace) {
     const auto preferences = loadAiAssistantPreferences(workspace);
     return definition("quesail_propose_sql", QStringLiteral(
         "Submit one SQL approval request in Quesail. Data Write accepts bounded DML. Full Access also accepts "
-        "supported DDL, including triggers. On PostgreSQL and HighGo, Full Access also permits schema-qualified "
+        "supported CREATE and DROP statements for scoped tables, views, materialized views, indexes, sequences, "
+        "triggers, functions, procedures and other recognized dialect objects. Qualify routine and package names "
+        "with the selected schema. For HighGo Oracle-compatible packages, place / on its own line after each definition. "
+        "On PostgreSQL and HighGo, Full Access also permits schema-qualified "
         "COMMENT ON for tables, columns, views, materialized views, indexes and sequences, CREATE MATERIALIZED VIEW, "
         "and ALTER SEQUENCE with supported constant options in the selected user schema. "
         "Each request accepts up to %1 statements and %2 UTF-8 bytes. "
