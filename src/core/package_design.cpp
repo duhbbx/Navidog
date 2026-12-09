@@ -1675,14 +1675,15 @@ SourceDefinition readPackageDefinition(Database &db, const ConnectionProfile &p,
         const auto row = r.rows.value(0);
         if (r.rows.size() != 1 || row.value(0).toString().trimmed().isEmpty())
             fail("包头 / 包体不存在或完整源码不可见");
-        auto source = row[0].toString().trimmed();
-        if (!source.endsWith(';')) source += ';';
+        const auto source = row[0].toString().trimmed();
         d.node.tableProperties["highGoBarePackageSchema"] = row.value(body ? 1 : 5);
         d.node.tableProperties["highGoBarePackageName"] = row.value(body ? 2 : 6);
         d.sql = sourceText(source, p, d.node);
+        auto parsed = header(d.sql, p.driver);
+        auto bytes = parsed.bytes;
+        if (!parsed.wrapped && tokenText(parsed, parsed.tokens.size() - 1) != ";")
+            bytes.insert(parsed.tokens.last().end, ";");
         if (!body) {
-            const auto parsed = header(d.sql, p.driver);
-            auto bytes = d.sql.toUtf8();
             // Catalog source usually contains only the declarations and END.
             // A stored CREATE statement already includes its creation clauses.
             if (d.sql.startsWith("CREATE OR REPLACE PACKAGE " + qualified(p, d.node) + " AS\n")) {
@@ -1690,13 +1691,13 @@ SourceDefinition readPackageDefinition(Database &db, const ConnectionProfile &p,
                 if (truth(row.value(4).toString())) attributes += " DEFAULT COLLATION USING_NLS_COMP";
                 bytes.insert(parsed.nameEnd, attributes.toUtf8());
                 bytes.insert(parsed.verbEnd, truth(row.value(1).toString()) ? " EDITIONABLE" : " NONEDITIONABLE");
-                d.sql = QString::fromUtf8(bytes);
             }
             if (!row.value(3).toString().isEmpty()) {
                 d.creationContext["readOnlyDefinition"] = true;
                 d.creationContext["readOnlyReason"] = "该包带有访问白名单，请通过原始 DDL 编辑。";
             }
         }
+        d.sql = QString::fromUtf8(bytes);
     } else if (p.driver == K::IvorySql) {
         ivoryPackageSource(r, p, d);
     } else if (p.driver == K::OpenTenBase) {

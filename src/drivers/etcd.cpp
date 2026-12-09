@@ -203,8 +203,8 @@ class EtcdDatabase final : public Database {
         if (response.cancelled) return;
         const auto body=decodeObject(response.body);
         if (!health || !body.contains("health")) verifyStatus(response);
-        collector.result.columns={"属性","值"};
-        collector.result.columnTypes={"TEXT","TEXT"};
+        collector.result.columns=QStringList{"属性","值"};
+        collector.result.columnTypes=QStringList{"TEXT","TEXT"};
         for (auto field=body.constBegin(); field!=body.constEnd(); ++field) {
             if (field.value().isObject() || field.value().isArray()) {
                 const auto json=field.value().isObject() ? QJsonDocument(field.value().toObject()) :

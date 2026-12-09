@@ -9183,7 +9183,7 @@ printf '%s\n' '{"type":"item.completed","item":{"type":"agent_message","text":"C
 
     void queryEditorPaintsContinuousMultilineSelection() {
         SqlEditor editor;
-        const QString sql = QStringLiteral("    DO $sample$\n    DECLARE\n    n integer;\n    sequence_name text;\n    -- 注释\n");
+        const QString sql = QStringLiteral("            DO $sample$\n            DECLARE\n            n integer;\n            sequence_name text;\n            -- 注释\n");
         editor.setPlainText(sql);
         editor.resize(510, 260);
         editor.show();
@@ -9199,7 +9199,9 @@ printf '%s\n' '{"type":"item.completed","item":{"type":"agent_message","text":"C
         const auto image = editor.viewport()->grab().toImage();
         const auto scale = image.devicePixelRatio();
         const auto first = editor.cursorRect(QTextCursor(editor.document()->firstBlock()));
-        const auto x = qRound((first.left() + 4) * scale);
+        QTextCursor whitespace(editor.document()->firstBlock());
+        whitespace.movePosition(QTextCursor::Right, QTextCursor::MoveAnchor, 6);
+        const auto x = qRound(editor.cursorRect(whitespace).left() * scale);
         const auto top = first.top();
         const auto end = editor.cursorRect(QTextCursor(editor.document()->findBlockByNumber(4))).top();
         QVERIFY(end > top);
@@ -12688,9 +12690,9 @@ a
         quesail::CatalogNode node;node.kind="database";node.name=node.database="owned";auto* database=new QTreeWidgetItem(parent,{node.name});database->setData(0,Qt::UserRole,pg.id);database->setData(0,Qt::UserRole+2,QVariant::fromValue(node));
         // Mark the parent loaded before expanding to avoid fixture network access.
         parent->setData(0,Qt::UserRole+3,true);parent->setExpanded(true);
-        inspect(database,{"打开数据库","---","编辑数据库","新建数据库","新建 Schema","级联删除数据库","属性","---","新建查询","---","命令列","执行 SQL 文件","转储 SQL 文件","数据库字典","逆向到 ER 图","在数据库中查找","---","清空所有表数据","删除所有表","---","刷新","复制名称"},false);
+        inspect(database,{"打开数据库","---","编辑数据库","新建数据库","新建 Schema","级联删除数据库","属性","---","新建查询","---","命令列","执行 SQL 文件","转储 SQL 文件","数据库字典","逆向到 ER 图","在数据库中查找","---","清空所有表数据","删除所有表","---","生成 SQL","刷新","复制名称"},false);
         node.kind="schema";node.name=node.schema="draft";database->setData(0,Qt::UserRole+2,QVariant::fromValue(node));
-        inspect(database,{"打开 Schema","---","新建数据库","新建 Schema","删除 Schema","级联删除Schema","属性","---","新建查询","新建表","新建对象","---","命令列","执行 SQL 文件","转储 SQL 文件","数据库字典","逆向到 ER 图","在 Schema 中查找","---","清空所有表数据","删除所有表","---","刷新","复制名称"},false);
+        inspect(database,{"打开 Schema","---","新建数据库","新建 Schema","删除 Schema","级联删除Schema","属性","---","新建查询","新建表","新建对象","---","命令列","执行 SQL 文件","转储 SQL 文件","数据库字典","逆向到 ER 图","在 Schema 中查找","---","清空所有表数据","删除所有表","---","生成 SQL","刷新","复制名称"},false);
     }
     void bulkTableMenusRequireExactConfirmation() {
         QTemporaryDir directory;
@@ -13995,7 +13997,7 @@ a
                 const auto children = action->menu()->actions();
                 submenuHasIcon = !action->icon().pixmap(16, 16).isNull() &&
                     !children.isEmpty() && std::all_of(children.cbegin(), children.cend(), [](QAction* child) {
-                        return !child->icon().pixmap(16, 16).isNull();
+                        return child->isSeparator() || !child->icon().pixmap(16, 16).isNull();
                     });
             }
             checked = labels.contains("打开表") && !labels.contains("新建连接") && !labels.contains("删除连接");

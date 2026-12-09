@@ -204,12 +204,12 @@ QueryResult decodeNacos(const NacosRequest& request,int status,const QByteArray&
         }
     } else if (operation=="info") {
         const auto state=data.isObject() ? data.toObject() : wrapper;
-        out.result.columns={"服务","版本","运行模式","鉴权类型"};
+        out.result.columns=QStringList{"服务","版本","运行模式","鉴权类型"};
         add({"Nacos",state.value("version").toString(),state.value("startup_mode").toString(),state.value("auth_system_type").toString()});
     } else if (operation=="namespaces" || operation=="namespace") {
         const bool list=operation=="namespaces";
         if (list ? !data.isArray() : !data.isObject()) fail("Nacos 命名空间响应格式无效。");
-        out.result.columns={"命名空间 ID","显示名称","说明","配置数","配额"};
+        out.result.columns=QStringList{"命名空间 ID","显示名称","说明","配置数","配额"};
         const auto entries=list ? data.toArray() : QJsonArray{data};
         for (const auto& value : entries) {
             if (cancel->load()) break;
@@ -260,7 +260,7 @@ QueryResult decodeNacos(const NacosRequest& request,int status,const QByteArray&
         if (!matchesIdentity(request,item) ||
             (operation=="historyVersion" && stringId(item.value("id"))!=request.historyId))
             fail("Nacos 返回的配置标识与请求不符。");
-        out.result.columns={"配置 ID","组","命名空间 ID","内容","类型","MD5","记录 ID","修改时间","配置元数据"};
+        out.result.columns=QStringList{"配置 ID","组","命名空间 ID","内容","类型","MD5","记录 ID","修改时间","配置元数据"};
         add({request.dataId,request.group,request.namespaceId,item.value("content").toVariant(),item.value("type").toString(),
              item.value("md5").toString(),stringId(item.value("id")),stringId(item.value("modifyTime")),
              QString::fromUtf8(QJsonDocument(configMetadata(item)).toJson(QJsonDocument::Compact))});

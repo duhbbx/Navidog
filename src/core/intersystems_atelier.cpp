@@ -120,10 +120,10 @@ QString atelierClassMemberXml(const QString& xml, const AtelierClassMember& expe
         if (token==QXmlStreamReader::StartElement) {
             ++depth;
             const auto name=reader.qualifiedName();
-            if (depth==1 && (name!="Export" || !reader.namespaceUri().isEmpty()))
+            if (depth==1 && (name!=QLatin1String("Export") || !reader.namespaceUri().isEmpty()))
                 fail("Atelier 未返回类源码 XML。");
             if (depth==2) {
-                if (owner || name!="Class" || !reader.namespaceUri().isEmpty() ||
+                if (owner || name!=QLatin1String("Class") || !reader.namespaceUri().isEmpty() ||
                     reader.attributes().value("name")!=expected.owner)
                     fail("Caché 类源码 XML 与当前对象所属类不一致。");
                 owner=true;
@@ -132,8 +132,8 @@ QString atelierClassMemberXml(const QString& xml, const AtelierClassMember& expe
                 selected=name==expected.category && reader.namespaceUri().isEmpty() &&
                     reader.attributes().value("name")==expected.name;
                 if (selected) ++members;
-                if (name=="TimeCreated" || name=="TimeChanged") {
-                    const bool isCreated=name=="TimeCreated";
+                if (name==QLatin1String("TimeCreated") || name==QLatin1String("TimeChanged")) {
+                    const bool isCreated=name==QLatin1String("TimeCreated");
                     (isCreated?versionsCreated:versionsChanged)++;
                     (isCreated?created:changed)=reader.readElementText();
                     --depth;

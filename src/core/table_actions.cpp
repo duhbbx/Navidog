@@ -4340,7 +4340,7 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
                 const auto outcome=validation.rows.value(0);
                 if (validation.rows.size()!=1 || outcome.value(3).toString()!="1")
                     fail(outcome.value(5).toString().isEmpty()?QString("未收到表维护结果。"):outcome.value(5).toString());
-                out.result.columns={a==A::Check?"索引校验":"统计分析"};
+                out.result.columns=QStringList{a==A::Check?"索引校验":"统计分析"};
                 const auto details=outcome.value(0).toString().trimmed();
                 out.result.rows={{a==A::Check?QString("通过"):details.isEmpty()?QString("已更新"):details}};
             } else if (p.driver == K::TdSql && (a == A::Analyze || a == A::Check || a == A::Optimize)) {

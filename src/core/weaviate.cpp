@@ -476,8 +476,8 @@ QueryResult decodeWeaviateResult(const VectorServiceRequest& request, int status
         if (!rows.isEmpty() && !result.cancelled) {
             const auto id=rows.last().toObject().value("id").toString();
             native::Collector footer({1,4096,1024});
-            footer.result.columns={"最后一个对象 ID"};
-            footer.result.columnTypes={"TEXT"};
+            footer.result.columns=QStringList{"最后一个对象 ID"};
+            footer.result.columnTypes=QStringList{"TEXT"};
             footer.add({id});
             result.moreResults << footer.result;
         }
@@ -520,8 +520,8 @@ QueryResult decodeWeaviateResult(const VectorServiceRequest& request, int status
     case Shape::Credential: {
         const auto key=data.value("apikey").toString();
         if (key.isEmpty() || key.size()>8192) fail("Weaviate 未返回可读取的 API 密钥，请核对账号状态。");
-        out.result.columns={"apikey"};
-        out.result.columnTypes={"TEXT"};
+        out.result.columns=QStringList{"apikey"};
+        out.result.columnTypes=QStringList{"TEXT"};
         out.add({key});
         return std::move(out.result);
     }
@@ -531,8 +531,8 @@ QueryResult decodeWeaviateResult(const VectorServiceRequest& request, int status
         if (!data.isEmpty()) return objectRows({data},{"id","class"},limits,cancel);
         if (document.isArray()) return objectRows(document.array(),{"name","activityStatus"},limits,cancel);
         if (!bytes.trimmed().isEmpty() && document.isNull()) fail("Weaviate 未确认写入结果。");
-        out.result.columns={"状态"};
-        out.result.columnTypes={"TEXT"};
+        out.result.columns=QStringList{"状态"};
+        out.result.columnTypes=QStringList{"TEXT"};
         out.add({QString("成功")});
         return std::move(out.result);
     }

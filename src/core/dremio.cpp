@@ -75,12 +75,12 @@ QStringList dremioPathParts(const QString& text) {
     qsizetype offset=0;
     while (offset<text.size()) {
         QString part;
-        if (text[offset]=='"') {
+        if (text.at(offset)=='"') {
             bool closed=false;
             for (++offset; offset<text.size();) {
-                const auto ch=text[offset++];
+                const auto ch=text.at(offset++);
                 if (ch!='"') { part+=ch; continue; }
-                if (offset<text.size() && text[offset]=='"') { part+='"'; ++offset; continue; }
+                if (offset<text.size() && text.at(offset)=='"') { part+='"'; ++offset; continue; }
                 closed=true;
                 break;
             }
@@ -96,7 +96,7 @@ QStringList dremioPathParts(const QString& text) {
             fail("Dremio 路径无效。");
         parts<<part;
         if (offset==text.size()) break;
-        if (text[offset++]!='.' || offset==text.size()) fail("Dremio 路径缺少名称。");
+        if (text.at(offset++)!='.' || offset==text.size()) fail("Dremio 路径缺少名称。");
     }
     return parts;
 }

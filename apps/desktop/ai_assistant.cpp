@@ -816,7 +816,7 @@ private:
                     const int index = snippets_.size();
                     const bool foldable = isLongChatSql(sql);
                     if (foldable && !expanded_.contains(index)) {
-                        output.resize(output.size() - code.size() - 1);
+                        output.erase(output.end() - code.size() - 1, output.end());
                         output << chatSqlPreview(sql.split('\n'), chatSpacing(density_).previewLines) << line;
                     }
                     output << QString{} << marker + QString::number(index) << QString{};
@@ -911,9 +911,19 @@ public:
         });
     }
 
+    static QPoint mouseGlobalPoint(const QMouseEvent *event) {
+#if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
+        return event->globalPosition().toPoint();
+#else
+        return event->globalPos();
+#endif
+    }
+
     void watch(QAbstractScrollArea *view) {
-        views_.removeIf([](const auto &item) { return item.isNull(); });
-        selection_.removeIf([](const auto &item) { return item.view.isNull(); });
+        views_.erase(std::remove_if(views_.begin(), views_.end(),
+            [](const auto &item) { return item.isNull(); }), views_.end());
+        selection_.erase(std::remove_if(selection_.begin(), selection_.end(),
+            [](const auto &item) { return item.view.isNull(); }), selection_.end());
         views_.append(view);
         view->installEventFilter(this);
         view->viewport()->installEventFilter(this);
@@ -954,13 +964,13 @@ protected:
                 });
                 if (view != views_.cend() && event->type() == QEvent::MouseButtonPress) {
                     anchorView_ = *view;
-                    press_ = mouse->globalPosition().toPoint();
+                    press_ = mouseGlobalPoint(mouse);
                     anchor_ = cursorAt(anchorView_, press_);
                 }
             }
         } else if (event->type() == QEvent::MouseMove && anchorView_) {
             const auto *mouse = static_cast<QMouseEvent *>(event);
-            pointer_ = mouse->globalPosition().toPoint();
+            pointer_ = mouseGlobalPoint(mouse);
             if (mouse->buttons().testFlag(Qt::LeftButton) &&
                 (pointer_ - press_).manhattanLength() >= QApplication::startDragDistance()) {
                 const int y = viewport()->mapFromGlobal(pointer_).y();
@@ -984,7 +994,7 @@ protected:
             auto *origin = anchorView_.data();
             const bool consumedDrag = extending_ && origin;
             if (consumedDrag)
-                selectThrough(static_cast<QMouseEvent *>(event)->globalPosition().toPoint());
+                selectThrough(mouseGlobalPoint(static_cast<QMouseEvent *>(event)));
             selectionScroll_.stop();
             anchorView_.clear();
             anchor_ = {};
@@ -992,8 +1002,13 @@ protected:
             if (consumedDrag) {
                 // End Qt's native drag without activating an inline SQL link.
                 const QSignalBlocker blocker(origin);
+#if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
                 const auto release = std::unique_ptr<QEvent>(event->clone());
                 QApplication::sendEvent(watched, release.get());
+#else
+                auto release = *static_cast<QMouseEvent *>(event);
+                QApplication::sendEvent(watched, &release);
+#endif
                 return true;
             }
         }
@@ -3403,7 +3418,7 @@ void AiAssistant::renderPartialAnswer() {
     if (streamDrainFrames_ != 1) {
         const auto frames = draining ? streamDrainFrames_-- : 24;
         const auto batch = qMax<qsizetype>(1, (remaining.size() + frames - 1) / frames);
-        QTextBoundaryFinder graphemes(QTextBoundaryFinder::Grapheme, remaining);
+        QTextBoundaryFinder graphemes(QTextBoundaryFinder::Grapheme, remaining.data(), remaining.size());
         for (qsizetype i = 0; i < batch; ++i) {
             const auto next = graphemes.toNextBoundary();
             if (next < 0)
@@ -3757,9 +3772,9 @@ QString excerptForHistory(const QString &text, int limit) {
         return text;
     auto head = text.left(limit * 2 / 3);
     auto tail = text.right(limit - head.size());
-    if (!head.isEmpty() && head.back().isHighSurrogate())
+    if (!head.isEmpty() && head.at(head.size() - 1).isHighSurrogate())
         head.chop(1);
-    if (!tail.isEmpty() && tail.front().isLowSurrogate())
+    if (!tail.isEmpty() && tail.at(0).isLowSurrogate())
         tail.remove(0, 1);
     return head + "\n[Earlier message excerpt]\n" + tail;
 }

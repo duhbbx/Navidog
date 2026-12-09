@@ -369,8 +369,8 @@ QueryResult decodeQdrantResult(const VectorServiceRequest& request, int status, 
         const auto cursor = object.value("next_page_offset");
         if (request.operation=="scroll" && !cursor.isUndefined() && !cursor.isNull() && !result.cancelled) {
             native::Collector metadata({1,4096,1024});
-            metadata.result.columns = {"下一页偏移"};
-            metadata.result.columnTypes = {"TEXT"};
+            metadata.result.columns =QStringList{"下一页偏移"};
+            metadata.result.columnTypes =QStringList{"TEXT"};
             metadata.add({QString::fromUtf8(pointId(cursor))});
             result.moreResults << metadata.result;
         }
@@ -388,8 +388,8 @@ QueryResult decodeQdrantResult(const VectorServiceRequest& request, int status, 
         if (data.isObject() && !object.isEmpty())
             return objectRows({object},{"status","operation_id"},limits,cancel);
         if (data != QJsonValue(true)) fail("Qdrant 未确认操作结果。");
-        out.result.columns = {"状态"};
-        out.result.columnTypes = {"TEXT"};
+        out.result.columns =QStringList{"状态"};
+        out.result.columnTypes =QStringList{"TEXT"};
         out.add({QString("成功")});
         return std::move(out.result);
     }

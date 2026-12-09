@@ -110,8 +110,8 @@ QueryResult decodeConsulAcl(const ConsulKvRequest& request,int status,const QByt
         out.result.executionUnknown=request.writes;
         return std::move(out.result);
     }
-    out.result.columns={"ID","名称","说明","版本","属性"};
-    out.result.columnTypes={"TEXT","TEXT","TEXT","TEXT","JSON"};
+    out.result.columns=QStringList{"ID","名称","说明","版本","属性"};
+    out.result.columnTypes=QStringList{"TEXT","TEXT","TEXT","TEXT","JSON"};
     const auto records=list ? doc.array() : QJsonArray{doc.object()};
     for (const auto& item : records) {
         if (cancel->load()) { out.result.cancelled=true; break; }

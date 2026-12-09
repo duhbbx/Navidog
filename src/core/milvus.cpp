@@ -250,8 +250,8 @@ QueryResult decodeMilvusResult(const VectorServiceRequest& request, int status, 
     switch (milvusOperation(request.operation).shape) {
     case ResultShape::Names:
         if (!data.isArray()) fail("Milvus 返回了无效的对象名称列表。");
-        out.result.columns = {"名称"};
-        out.result.columnTypes = {"TEXT"};
+        out.result.columns =QStringList{"名称"};
+        out.result.columnTypes =QStringList{"TEXT"};
         for (const auto& name : data.toArray()) {
             if (cancel->load()) { out.result.cancelled = true; break; }
             const auto text = requiredName(name, "名称");
@@ -309,8 +309,8 @@ QueryResult decodeMilvusResult(const VectorServiceRequest& request, int status, 
             }
             return result;
         }
-        out.result.columns = {"状态"};
-        out.result.columnTypes = {"TEXT"};
+        out.result.columns =QStringList{"状态"};
+        out.result.columnTypes =QStringList{"TEXT"};
         out.add({QString("已接受")});
         break;
     }

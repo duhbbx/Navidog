@@ -2611,7 +2611,7 @@ DataPageResult DataPageReader::read(const ConnectionProfile& p,const DataPageReq
                 fail("请从首页重新浏览 CQL 数据。");
             }
             auto page = db->readCqlPage(query.sql, query.bindings, state,
-                                        {.maxRows = request.pageSize}, cancel);
+                                        {request.pageSize}, cancel);
             if (page.result.cancelled || cancel->load()) {
                 out.cancelled = true;
                 return out;

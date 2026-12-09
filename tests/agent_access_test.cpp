@@ -323,7 +323,8 @@ private slots:
         child.closeWriteChannel();
         QVERIFY(child.waitForFinished(3000));
         QCOMPARE(child.exitCode(), 0);
-        QVERIFY(child.readAllStandardError().isEmpty());
+        const auto diagnostics = child.readAllStandardError();
+        QVERIFY2(diagnostics.isEmpty(), diagnostics.constData());
     }
 
     void scopedCliQueuesOneAuthorizedReview() {

@@ -425,8 +425,8 @@ QueryResult decodeChromaResult(const VectorServiceRequest& request, int status, 
     case Shape::Count: {
         const auto count=jsonInteger(envelope,-1);
         if (count<0) fail("ChromaDB 返回了无效的统计值。");
-        out.result.columns={"总数"};
-        out.result.columnTypes={"BIGINT"};
+        out.result.columns=QStringList{"总数"};
+        out.result.columnTypes=QStringList{"BIGINT"};
         out.add({count});
         return std::move(out.result);
     }
@@ -458,8 +458,8 @@ QueryResult decodeChromaResult(const VectorServiceRequest& request, int status, 
     case Shape::Mutation:
         if (!data.isEmpty()) return objectRows({data},{"name","id","deleted"},limits,cancel);
         if (!bytes.trimmed().isEmpty() && envelope.isUndefined()) fail("ChromaDB 返回了无效的写入响应。");
-        out.result.columns={"状态"};
-        out.result.columnTypes={"TEXT"};
+        out.result.columns=QStringList{"状态"};
+        out.result.columnTypes=QStringList{"TEXT"};
         out.add({QString("已接受")});
         return std::move(out.result);
     }

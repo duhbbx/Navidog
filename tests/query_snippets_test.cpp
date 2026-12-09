@@ -130,7 +130,8 @@ private slots:
         for(const auto &kind:{"querySnippets","snippetGroup","querySnippet"}) {
             const auto actions=nodeActions(kind,false,DatabaseKind::MySQL);
             QVERIFY(!actions.contains(A::NewConnection));QVERIFY(!actions.contains(A::DeleteConnection));
-            QVERIFY(!actions.contains(A::NewDatabase));QVERIFY(!actions.contains(A::Refresh));
+            QVERIFY(!actions.contains(A::NewDatabase));
+            QCOMPARE(actions.contains(A::Refresh), QString(kind) != "querySnippet");
         }
         QVERIFY(nodeActions("querySnippet",false,DatabaseKind::MySQL).contains(A::OpenSnippet));
     }

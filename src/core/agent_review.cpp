@@ -43,7 +43,7 @@ QString syntaxError(const sql::compiler::SourceBuffer &buffer, const sql::compil
     if (start < line.size() && line.at(start).isLowSurrogate())
         --start;
     auto nearby = line.mid(start, 160);
-    if (!nearby.isEmpty() && nearby.back().isHighSurrogate())
+    if (!nearby.isEmpty() && nearby.at(nearby.size() - 1).isHighSurrogate())
         nearby.chop(1);
     auto detail = QStringLiteral("语法校验未通过 · %1（语句内第 %2 行，第 %3 列）")
         .arg(QString::fromStdString(diagnostic.message)).arg(position.line).arg(column + 1);

@@ -265,8 +265,10 @@ QStringList derbyTableStructure(Database& db, const ConnectionProfile& profile, 
     const TableDefinition empty;
     if (delayedForeignKeys) {
         auto foreign=definition;
-        foreign.objects.removeIf([](const auto& object) { return object.kind!=TableObjectKind::ForeignKey; });
-        definition.objects.removeIf([](const auto& object) { return object.kind==TableObjectKind::ForeignKey; });
+        foreign.objects.erase(std::remove_if(foreign.objects.begin(), foreign.objects.end(),
+            [](const auto& object) { return object.kind!=TableObjectKind::ForeignKey; }), foreign.objects.end());
+        definition.objects.erase(std::remove_if(definition.objects.begin(), definition.objects.end(),
+            [](const auto& object) { return object.kind==TableObjectKind::ForeignKey; }), definition.objects.end());
         *delayedForeignKeys<<tableObjectCreates(profile,empty,foreign);
     }
     return QStringList{definition.rawSql}+tableObjectCreates(profile,empty,definition);

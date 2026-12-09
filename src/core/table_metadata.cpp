@@ -266,7 +266,7 @@ void damengDetails(Database& db, TableDefinition& d, const Cancellation& cancel)
                               "JOIN SYS.ALL_OBJECTS t ON t.OBJECT_ID=o.PID WHERE t.OWNER=" + owner +
                               " AND t.OBJECT_NAME=" + table +
                               " AND t.OBJECT_TYPE='TABLE' AND o.TYPE$='TABOBJ' AND o.SUBTYPE$='CNTIND' ORDER BY o.NAME",
-                              {.maxRows=512, .maxBytes=8 * 1024 * 1024, .maxCellBytes=256 * 1024}, cancel);
+                              {512, 8 * 1024 * 1024, 256 * 1024}, cancel);
     } catch (const std::runtime_error&) {
         if (cancel->load()) throw;
         // Accounts without access to the system dictionary can still use the regular catalog.

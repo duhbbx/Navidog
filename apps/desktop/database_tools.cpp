@@ -1281,7 +1281,7 @@ private:
         auto defaultKinds = supported;
         defaultKinds.removeAll("column");
         if (supportsVectorService(driver)) {
-            defaultKinds = {"vectorCollection"};
+            defaultKinds = QStringList{"vectorCollection"};
             if (vectorUsesDatabaseNamespace(driver)) defaultKinds.prepend("vectorDatabase");
             if (driver == K::Qdrant || driver == K::Weaviate) defaultKinds << "vectorAlias";
         }

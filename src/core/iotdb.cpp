@@ -606,7 +606,7 @@ StatementTokens sourceTokens(const ConnectionProfile& profile,const QString& sta
         fail("请输入一条完整的 IoTDB 语句");
     const auto lexed=sql::lex({parsed.text.constData(),size_t(parsed.text.size())},dialect);
     for (const auto& token:lexed.tokens) {
-        const auto part=QString::fromUtf8(parsed.text.sliced(token.begin,token.end-token.begin));
+        const auto part=QString::fromUtf8(parsed.text.mid(token.begin,token.end-token.begin));
         if (token.kind!=sql::TokenKind::Comment && part!=";")
             parsed.tokens<<design::Token{part,token.kind,int(token.begin),int(token.end)};
     }
@@ -741,7 +741,7 @@ QString iotdbSourceStatement(const ConnectionProfile& profile, const CatalogNode
     QStringList targetParts;
     for (auto i=begin;i<index;i+=2) targetParts<<design::unquote(tokens[i].text);
     if (node.kind=="view" && !profile.iotdbTable) {
-        const auto received=QString::fromUtf8(parsed.text.sliced(tokens[begin].begin,
+        const auto received=QString::fromUtf8(parsed.text.mid(tokens[begin].begin,
             tokens[index-1].end-tokens[begin].begin));
         if ((!rewriteTarget && iotdbPath(received)!=name) || !name.startsWith(iotdbPath(node.database)+'.'))
             fail("IoTDB 视图路径和所选数据库不一致");

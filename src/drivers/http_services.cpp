@@ -254,8 +254,8 @@ class HttpServiceDatabase final : public Database {
             auto result=decodeConsulAcl(request,reply.status,reply.body,limits,cancel,editor ? &newToken : nullptr);
             if (reply.header("X-Consul-Results-Filtered-By-ACLs")=="true") result.truncated=true;
             if (!newToken.isEmpty()) {
-                result.columns={"新令牌"};
-                result.columnTypes={"TEXT"};
+                result.columns=QStringList{"新令牌"};
+                result.columnTypes=QStringList{"TEXT"};
                 result.rows={{std::move(newToken)}};
             }
             return result;
@@ -406,11 +406,11 @@ class HttpServiceDatabase final : public Database {
         CatalogResult out;
         if (parent.kind == "vectorCollection") {
             QVector<QPair<const char*,const char*>> groups{{"vectorFields","字段"},{"vectorIndexes","索引"}};
-            if (info_.kind == K::Milvus) groups << qMakePair("vectorPartitions","分区");
+            if (info_.kind == K::Milvus) groups.append(QPair<const char*,const char*>{"vectorPartitions","分区"});
             if (info_.kind == K::Weaviate && parent.tableProperties.value("vectorTenants").toBool())
-                groups << qMakePair("vectorTenants","租户");
+                groups.append(QPair<const char*,const char*>{"vectorTenants","租户"});
             if (info_.kind == K::Weaviate && parent.tableProperties.value("vectorPropertyIndexes").toBool())
-                groups << qMakePair("vectorPropertyIndexes","属性索引");
+                groups.append(QPair<const char*,const char*>{"vectorPropertyIndexes","属性索引"});
             for (const auto& group : groups) {
                 auto node = parent;
                 node.kind = QString::fromLatin1(group.first);

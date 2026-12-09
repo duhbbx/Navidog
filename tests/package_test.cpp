@@ -1602,19 +1602,23 @@ class PackageTest : public QObject {
         auto p = profile(DatabaseKind::HighGo);
         Fixture db;
         db.reader = [](const QString &s) {
-            if (s.contains("all_source"))
-                return rows({"TEXT"},
-                            {{s.contains("'PACKAGE BODY'")
-                                  ? "-- retained body comment\n" + body()
-                                  : "/* retained header */\n" + spec()}});
-            return rows({"OBJECT_NAME", "STATUS"}, {{"API", "VALID"}});
+            if (s.startsWith("SELECT pg_catalog.to_regclass"))
+                return rows({"pg_catalog", "ora_catalog"}, {{true, false}});
+            if (s.startsWith("SELECT (SELECT b.bodysrc"))
+                return rows({"bodysrc", "schema", "package"}, {{"-- retained body comment\n" + body(), "APP", "API"}});
+            if (s.startsWith("SELECT (SELECT b.oid"))
+                return rows({"oid"}, {{7}});
+            if (s.startsWith("SELECT p.pkgsrc"))
+                return rows({"pkgsrc", "editable", "define_invok", "accesssource", "use_collation", "schema", "package"},
+                            {{"/* retained header */\n" + spec(), true, true, QVariant{}, false, "APP", "API"}});
+            return rows({"pkgname", "schema", "package"}, {{"API", "APP", "API"}});
         };
         auto folder = node();
         folder.kind = "packages";
         const auto list = loadPackageCatalog(db, p, folder, cancellation());
         QCOMPARE(list.nodes.size(), 1);
-        QCOMPARE(list.nodes[0].detail, QString("VALID"));
-        QCOMPARE(loadPackageCatalog(db, p, node(), cancellation()).nodes.size(),
+        QCOMPARE(list.nodes[0].object, QString("API"));
+        QCOMPARE(loadPackageCatalog(db, p, list.nodes[0], cancellation()).nodes.size(),
                  2);
         const auto definition =
             readPackageDefinition(db, p, node("packageBody"), cancellation());
@@ -1630,9 +1634,9 @@ class PackageTest : public QObject {
         QCOMPARE(
             packageCompileSql(p, node("packageBody")),
             QString(
-                "ALTER PACKAGE \"APP\".\"API\" COMPILE BODY REUSE SETTINGS"));
+                "ALTER PACKAGE U&\"APP\".U&\"API\" COMPILE BODY REUSE SETTINGS"));
         QCOMPARE(packageDropSql(p, node("packageBody")),
-                 QString("DROP PACKAGE BODY \"APP\".\"API\""));
+                 QString("DROP PACKAGE BODY U&\"APP\".U&\"API\""));
         const auto script = packageScript(db, p, node(), cancellation());
         QCOMPARE(scriptDialect(p.driver), sql::Dialect::PostgreSQL);
         const auto spans =
@@ -2214,7 +2218,9 @@ class PackageTest : public QObject {
                           "BEGIN PROCEDURE run; END; -- trailing annotation")
                     : QString("CREATE PACKAGE \"APP\".\"API\" AS PROCEDURE "
                               "run; END -- trailing annotation");
-            db.reader = [kind, text](const QString &) {
+            db.reader = [kind, text](const QString &query) {
+                if (kind == DatabaseKind::HighGo && query.startsWith("SELECT pg_catalog.to_regclass"))
+                    return rows({"pg_catalog", "ora_catalog"}, {{true, false}});
                 if (kind == DatabaseKind::Firebird)
                     return rows({"RDB$PACKAGE_HEADER_SOURCE",
                                  "RDB$PACKAGE_BODY_SOURCE",
@@ -2361,6 +2367,8 @@ class PackageTest : public QObject {
             const auto source =
                 QString("CREATE PACKAGE API AS -- 跨片段中文\nEND;");
             db.reader = [kind, source](const QString &query) {
+                if (query.startsWith("SELECT pg_catalog.to_regclass"))
+                    return rows({"pg_catalog", "ora_catalog"}, {{true, false}});
                 if (query.contains("to_regclass('all_source')")) return rows({},{{true}});
                 if (query.contains("ivorysql.compatible_mode"))
                     return rows({},{{"oracle","on","interchange","UTF8",true}});
@@ -2379,7 +2387,8 @@ class PackageTest : public QObject {
                     return rows(
                         {"schema", "name", "kind", "text", "comment", "parent"},
                         {{"app", "API", "package",
-                          kind == DatabaseKind::Vastbase ||
+                          kind == DatabaseKind::HighGo ||
+                                  kind == DatabaseKind::Vastbase ||
                                   kind == DatabaseKind::GBase8c ||
                                   kind == DatabaseKind::OpenTenBase ||
                                   kind == DatabaseKind::Inceptor ||

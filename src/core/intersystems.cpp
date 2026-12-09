@@ -277,7 +277,7 @@ CatalogResult loadInterSystemsNamespaces(const ConnectionProfile& profile,const 
         if (cancel->load()) { out.cancelled=true; return out; }
         if (namespaces.isEmpty()) { out.error=QString::fromUtf8(error.what()); return out; }
     }
-    out.nodes=namespaces.values();
+    out.nodes=QVector<CatalogNode>(namespaces.cbegin(),namespaces.cend());
     return out;
 }
 CatalogResult loadInterSystemsSchemas(Database& db,const ConnectionProfile& profile,const CatalogNode& parent,

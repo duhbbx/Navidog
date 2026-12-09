@@ -258,7 +258,7 @@ QVariant fieldValue(const QJsonValue& value, native::Collector& out) {
     const auto size = out.limits.maxCellBytes / int(sizeof(QChar));
     if (text.size() > size) {
         text.truncate(size);
-        if (!text.isEmpty() && text.back().isHighSurrogate()) text.chop(1);
+        if (!text.isEmpty() && text.at(text.size() - 1).isHighSurrogate()) text.chop(1);
         out.result.cellTruncated = true;
     }
     return text;

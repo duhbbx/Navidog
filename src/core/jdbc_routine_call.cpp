@@ -430,7 +430,7 @@ QueryResult executeTrinoRoutineTrial(Database& db, const SourceDefinition& defin
         return result;
     }
     QueryResult diagnostics;
-    diagnostics.columns={"会话跟踪","值"};
+    diagnostics.columns=QStringList{"会话跟踪","值"};
     diagnostics.rows={{"函数参数签名",definition.node.key},
         {"调用方式","内联草稿（当前账号）"}, {"客户端耗时（ms）",timer.elapsed()},
         {"执行状态",result.error.isEmpty() ? "完成" : "错误"}};

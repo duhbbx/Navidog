@@ -42,7 +42,7 @@ public:
             if (!parameters.isEmpty()) fail("Ignite 3 账号读取参数无效。");
             const auto registered=catalog(cancel);
             QueryResult result;
-            result.columns={"provider","username"};
+            result.columns=QStringList{"provider","username"};
             for (const auto& provider:registered.providers) result.rows<<QVector<QVariant>{provider,QVariant{}};
             for (const auto& user:registered.principals) result.rows<<QVector<QVariant>{user.host,user.name};
             return result;

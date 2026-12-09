@@ -5167,7 +5167,7 @@ private slots:
         QVERIFY(!menu.contains(NodeAction::DropCascade));
         QVERIFY(menu.contains(NodeAction::DumpDatabaseSql));
         QVERIFY(menu.contains(NodeAction::SetDatabaseTablespace));
-        QCOMPARE(dropNamespaceSql(profile,NamespaceKind::Database,"sample"),QString(R"(DROP DATABASE "sample";)"));
+        QCOMPARE(dropNamespaceSql(profile,NamespaceKind::Database,"sample"),QString(R"(DROP DATABASE U&"sample";)"));
         QVERIFY_EXCEPTION_THROWN(dropNamespaceSql(profile,NamespaceKind::Database,"highgo"),std::runtime_error);
         QVERIFY_EXCEPTION_THROWN(dropNamespaceSql(profile,NamespaceKind::Database,"sample",true),std::runtime_error);
         CatalogNode space;
@@ -5178,13 +5178,13 @@ private slots:
         request.plannerOption="effective_io_concurrency";
         request.plannerValue="64";
         QCOMPARE(tablespaceSql(profile,space,request),
-            QString(R"(ALTER TABLESPACE "archive" SET (effective_io_concurrency = 64))"));
+            QString(R"(ALTER TABLESPACE U&"archive" SET (effective_io_concurrency = 64))"));
         QVERIFY(!tablespaceActions(profile,space).contains(TablespaceAction::Offline));
         CatalogNode pkg;
         pkg.kind="packageBody";
         pkg.schema="OracleCompat";
         pkg.name=pkg.object="ledger";
-        QCOMPARE(packageCompileSql(profile,pkg),QString(R"(ALTER PACKAGE "OracleCompat"."ledger" COMPILE BODY REUSE SETTINGS)"));
+        QCOMPARE(packageCompileSql(profile,pkg),QString(R"(ALTER PACKAGE U&"OracleCompat".U&"ledger" COMPILE BODY REUSE SETTINGS)"));
         QVERIFY(supportsPackageMembers(kind));
     }
 

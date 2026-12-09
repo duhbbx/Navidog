@@ -402,7 +402,7 @@ QVector<int> selectedDataRows(const QTableView& grid) {
             rows.insert(row);
     if (rows.isEmpty() && grid.currentIndex().isValid())
         rows.insert(grid.currentIndex().row());
-    return rows.values();
+    return QVector<int>(rows.cbegin(), rows.cend());
 }
 }
 
@@ -878,7 +878,7 @@ DataPane::DataPane(const quesail::ConnectionProfile &p, const quesail::CatalogNo
             {CqlAction::RenameKeyColumn, "重命名主键字段", Icon::EditTable},
         };
         for (const auto& [action,label,icon] : commands) {
-            quesail::ui::addIconAction(*menu, icon, label, this, [this,action] {
+            quesail::ui::addIconAction(*menu, icon, label, this, [this, action = action] {
                 const auto& table = page.schema.node;
                 if (loaded && !dirty() && !busy_ && !blocked &&
                     quesail::supportsCqlTableAction(driver_,table,action))
@@ -920,7 +920,7 @@ DataPane::DataPane(const quesail::ConnectionProfile &p, const quesail::CatalogNo
         }
         const auto text = task == TableAction::ExportCsv ? QString("导出整表") : quesail::tableActionName(task);
         auto* item = quesail::ui::addIconAction(*dataMenu, icon, text, this,
-                                               [this, task] { emit tableTaskRequested(task); });
+                                               [this, task = task] { emit tableTaskRequested(task); });
         if (writes)
             writeTools_ << item;
     }

@@ -2619,7 +2619,7 @@ private slots:
                 return rows({{"SELECT 1 AS original"}});
             };
             const auto d=readSourceDefinition(db,p,n,cancellation());
-            const auto expected=k==DatabaseKind::IvorySql
+            const auto expected=k==DatabaseKind::IvorySql || k==DatabaseKind::HighGo
                 ? QString("U&\"owned.schema\".U&\"quoted.view\" (U&\"column.alias\") WITH (security_barrier=true)")
                 : QString("\"owned.schema\".\"quoted.view\" (\"column.alias\") WITH (security_barrier=true)");
             QVERIFY2(d.sql.contains(expected),qPrintable(d.sql));

@@ -60,7 +60,7 @@ QByteArray etcdPrefixEnd(QByteArray prefix) {
     for (qsizetype i=prefix.size(); i>0; --i) {
         const auto byte=static_cast<unsigned char>(prefix.at(i-1));
         if (byte!=255) {
-            prefix[i-1]=char(byte+1);
+            prefix.data()[i-1]=char(byte+1);
             return prefix.left(i);
         }
     }
@@ -123,8 +123,8 @@ QueryResult decodeEtcdV3Mutation(const EtcdMutation& request, const QJsonObject&
     } else if (!change.value("response_put").isObject()) {
         fail("etcd 未确认该键已写入。");
     }
-    out.result.columns={"键","Revision"};
-    out.result.columnTypes={"TEXT","BIGINT"};
+    out.result.columns=QStringList{"键","Revision"};
+    out.result.columnTypes=QStringList{"TEXT","BIGINT"};
     out.result.affectedRows=1;
     out.add({etcdKeyLabel(request.key),revision});
     return std::move(out.result);
@@ -209,8 +209,8 @@ QueryResult decodeEtcdV2Mutation(const EtcdV2KeyRequest& request,const QJsonObje
     if (node.value("key").toString()!=request.key || node.value("dir").toBool()!=request.directory ||
         !QStringList{"create","set","update","delete","compareAndSwap","compareAndDelete"}.contains(action))
         fail("etcd v2 未确认键操作结果。");
-    out.result.columns={"键","修改索引"};
-    out.result.columnTypes={"TEXT","BIGINT"};
+    out.result.columns=QStringList{"键","修改索引"};
+    out.result.columnTypes=QStringList{"TEXT","BIGINT"};
     out.result.affectedRows=1;
     out.add({request.key,etcdWireInteger(node.value("modifiedIndex"))});
     return std::move(out.result);
@@ -301,13 +301,13 @@ QueryResult decodeEtcdV3Account(const EtcdAccountRequest& request, const QJsonOb
     const auto records=reply.value(request.resultField);
     if (!records.isUndefined() && !records.isArray()) fail("etcd 返回了无效的账号列表。");
     if (request.resultField!="perm") {
-        out.result.columns={"名称"};
+        out.result.columns=QStringList{"名称"};
         for (const auto& name : records.toArray()) {
             if (!name.isString()) fail("etcd 账号列表中存在无效名称。");
             if (!out.add({name.toString()})) break;
         }
     } else {
-        out.result.columns={"权限","键","范围终点"};
+        out.result.columns=QStringList{"权限","键","范围终点"};
         for (const auto& value : records.toArray()) {
             if (!value.isObject()) fail("etcd 返回了无效的角色权限。");
             const auto permission=value.toObject();
@@ -395,7 +395,7 @@ QueryResult decodeEtcdV2Account(const EtcdAccountRequest& request,const QJsonObj
     if (request.resultField=="rolePermissions") {
         if (!reply.value("role").isString()) fail("etcd v2 返回了无效的角色。");
         const auto permissions=reply.value("permissions").toObject().value("kv").toObject();
-        out.result.columns={"权限","键","范围终点"};
+        out.result.columns=QStringList{"权限","键","范围终点"};
         for (const auto* field : {"read","write"}) {
             for (const auto& path : permissions.value(field).toArray()) {
                 if (!path.isString() || path.toString().isEmpty()) fail("etcd v2 返回了无效的键模式。");
@@ -407,7 +407,7 @@ QueryResult decodeEtcdV2Account(const EtcdAccountRequest& request,const QJsonObj
             fail("etcd v2 返回了无效的用户。");
         const auto userList=request.resultField=="users";
         const auto key=userList ? "user" : "role";
-        out.result.columns={"名称"};
+        out.result.columns=QStringList{"名称"};
         const auto list=reply.value(userList ? "users" : "roles");
         if (!list.isArray() && !list.isNull() && !list.isUndefined()) fail("etcd v2 返回了无效的账号列表。");
         for (const auto& entry : list.toArray()) {

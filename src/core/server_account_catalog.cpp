@@ -1654,12 +1654,12 @@ QStringList serverAccountSchemas(Database &db, const ConnectionProfile &p, const
     case E::Hive: case E::Impala: case E::Databend: return firstColumn(read(db,"SHOW DATABASES",cancel));
     case E::CnosDb: case E::IoTDb: case E::GBase8a: {
         auto names=firstColumn(read(db,"SHOW DATABASES",cancel));
-        names.removeIf([&](const QString& name) {
+        names.erase(std::remove_if(names.begin(), names.end(), [&](const QString& name) {
             CatalogNode node;
             node.kind="database";
             node.database=name;
             return name.isEmpty() || isSystemCatalogNode(p.driver,node);
-        });
+        }), names.end());
         return names;
     }
     case E::Databricks: case E::Snowflake: {
@@ -1704,23 +1704,23 @@ QStringList serverAccountSchemas(Database &db, const ConnectionProfile &p, const
     case E::Oracle: return firstColumn(read(db,"SELECT username FROM all_users WHERE ROWNUM<=5001 ORDER BY username",cancel));
     case E::Derby: {
         auto names=firstColumn(read(db,"SELECT SCHEMANAME FROM SYS.SYSSCHEMAS ORDER BY SCHEMANAME FETCH FIRST 5001 ROWS ONLY",cancel));
-        names.removeIf([&](const auto& name) {
+        names.erase(std::remove_if(names.begin(), names.end(), [&](const auto& name) {
             CatalogNode scope;
             scope.kind="schema";
             scope.schema=name;
             return isSystemCatalogNode(p.driver,scope);
-        });
+        }), names.end());
         return names;
     }
     case E::HsqlDb: {
         auto names=firstColumn(read(db,"SELECT SCHEMA_NAME FROM INFORMATION_SCHEMA.SCHEMATA "
             "ORDER BY SCHEMA_NAME FETCH FIRST 5001 ROWS ONLY",cancel));
-        names.removeIf([&](const auto& name) {
+        names.erase(std::remove_if(names.begin(), names.end(), [&](const auto& name) {
             CatalogNode scope;
             scope.kind="schema";
             scope.schema=name;
             return isSystemCatalogNode(p.driver,scope);
-        });
+        }), names.end());
         return names;
     }
     case E::Db2: return firstColumn(read(db,"SELECT SCHEMANAME FROM SYSCAT.SCHEMATA ORDER BY SCHEMANAME FETCH FIRST 5001 ROWS ONLY",cancel));

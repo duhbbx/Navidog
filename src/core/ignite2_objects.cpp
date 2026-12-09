@@ -148,7 +148,7 @@ bool ignite2ScalarColumn(const TableColumn& field) {
 QString ignite2BoundValue(const QString& marker, QVariant& value, const TableColumn& field) {
     if (!ignite2ScalarColumn(field)) fail("Ignite 2 需要可绑定的标量字段。");
     const auto type=field.type.simplified().toUpper();
-    if (type.contains("BINARY") && value.isValid() && !value.isNull() && value.metaType().id()!=QMetaType::QByteArray) {
+    if (type.contains("BINARY") && value.isValid() && !value.isNull() && value.userType()!=QMetaType::QByteArray) {
         static const QRegularExpression hex(R"(\A(?:[A-Fa-f0-9]{2})*\z)");
         if (!hex.match(value.toString()).hasMatch()) fail("Ignite 2 二进制值需要十六进制字节。");
         value=QByteArray::fromHex(value.toString().toLatin1());

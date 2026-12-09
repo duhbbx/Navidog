@@ -149,13 +149,13 @@ bool ignite3WritableColumn(const TableColumn& column) {
 QString ignite3BoundValue(const QString& marker, QVariant& value, const TableColumn& column) {
     if (!ignite3ScalarColumn(column)) fail("Ignite 3 写入需要可无损绑定的标量字段。");
     const auto type=column.type.simplified().toUpper();
-    if (type.startsWith("VARBINARY") && value.isValid() && !value.isNull() && value.metaType().id()!=QMetaType::QByteArray) {
+    if (type.startsWith("VARBINARY") && value.isValid() && !value.isNull() && value.userType()!=QMetaType::QByteArray) {
         static const QRegularExpression hexadecimal(R"(\A(?:[0-9A-Fa-f]{2})*\z)");
         const auto hex=value.toString();
         if (!hexadecimal.match(hex).hasMatch()) fail("Ignite 3 二进制值请使用完整的十六进制字节。");
         value=QByteArray::fromHex(hex.toLatin1());
     }
-    if (type.startsWith("TIME") && value.metaType().id()==QMetaType::QString) {
+    if (type.startsWith("TIME") && value.userType()==QMetaType::QString) {
         auto timestamp=value.toString();
         if (type.startsWith("TIMESTAMP")) {
             if (timestamp.size()>10 && timestamp[10]=='T') timestamp[10]=' ';

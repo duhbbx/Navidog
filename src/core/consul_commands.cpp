@@ -141,7 +141,7 @@ QueryResult decodeConsulKv(const ConsulKvRequest& request,int status,const QByte
         if (response=="false") out.result.error=request.operation=="create" ?
             "键已存在，请刷新目录。" : "键已变化或已删除，请重新读取后提交。";
         else if (response=="true") {
-            out.result.columns={"键","操作"};
+            out.result.columns=QStringList{"键","操作"};
             out.result.affectedRows=1;
             out.add({request.key,request.operation});
         } else {
@@ -165,7 +165,7 @@ QueryResult decodeConsulKv(const ConsulKvRequest& request,int status,const QByte
     const auto json=QJsonDocument::fromJson(keyNames ? bytes : quoteUnsigned(bytes));
     if (!json.isArray()) fail("Consul 返回了无效的 KV 列表。");
     if (keyNames) {
-        out.result.columns={"键"};
+        out.result.columns=QStringList{"键"};
         for (const auto& value : json.array()) {
             if (cancel->load()) break;
             if (!value.isString()) fail("Consul 返回了无效的键名。");
@@ -175,8 +175,8 @@ QueryResult decodeConsulKv(const ConsulKvRequest& request,int status,const QByte
             if (!out.add({key})) break;
         }
     } else {
-        out.result.columns={"键","值","修改索引","创建索引","标记","会话","锁索引"};
-        out.result.columnTypes={"TEXT","BLOB","UINT64","UINT64","UINT64","TEXT","UINT64"};
+        out.result.columns=QStringList{"键","值","修改索引","创建索引","标记","会话","锁索引"};
+        out.result.columnTypes=QStringList{"TEXT","BLOB","UINT64","UINT64","UINT64","TEXT","UINT64"};
         for (const auto& value : json.array()) {
             if (cancel->load()) break;
             const auto item=value.toObject();

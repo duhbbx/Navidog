@@ -151,7 +151,7 @@ public:
             const auto lexed=sql::lex(bytes.toStdString(),sql::Dialect::CnosDb);
             for (const auto& token:lexed.tokens) {
                 if (token.kind==sql::TokenKind::Comment) continue;
-                const auto verb=bytes.sliced(token.begin,token.end-token.begin).toUpper();
+                const auto verb=bytes.mid(token.begin,token.end-token.begin).toUpper();
                 submittedWrite=QList<QByteArray>{"UPDATE","DELETE","INSERT","ALTER","CREATE","DROP","COPY","GRANT","REVOKE"}.contains(verb);
                 break;
             }
