@@ -246,10 +246,14 @@ jobs:
             image: ubuntu:24.04
           - edition: debian
             image: debian:13
+          - edition: debian12
+            image: debian:12
           - edition: archlinux
             image: archlinux:base-devel
           - edition: fedora
             image: fedora:44
+          - edition: rocky9
+            image: rockylinux:9
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
@@ -262,22 +266,44 @@ jobs:
           EDITION: ${{ matrix.edition }}
         run: |
           docker run --rm -e EDITION -e LC_ALL=C.UTF-8 -e JAVA_HOME=/opt/quesail-jdk --mount "type=bind,src=$JAVA_HOME,dst=/opt/quesail-jdk,readonly" --mount "type=bind,src=$PWD,dst=/src" "$IMAGE" bash -ec '
+            build_args=(-DQUESAIL_BUNDLE_HIREDIS=ON)
             if [[ "$EDITION" == archlinux ]]; then
               pacman -Syu --noconfirm --needed cmake ninja python qt6-base qt6-5compat sqlite openssl postgresql-libs mariadb-libs libssh2 unixodbc ca-certificates hiredis
-            elif [[ "$EDITION" == fedora ]]; then
-              dnf -y --setopt=install_weak_deps=False install gcc-c++ cmake ninja-build python3 pkgconf-pkg-config ca-certificates qt6-qtbase-devel qt6-qt5compat-devel qt6-qtwebsockets-devel sqlite-devel openssl-devel libpq-devel mariadb-connector-c-devel hiredis-devel libssh2-devel unixODBC-devel rpm-build file tar gzip
+            elif [[ "$EDITION" == fedora || "$EDITION" == rocky9 ]]; then
+              repo_args=()
+              if [[ "$EDITION" == rocky9 ]]; then
+                dnf -y install epel-release
+                repo_args+=(--enablerepo=crb)
+                dnf -y install unzip
+                sqlite_dir=$(mktemp -d)
+                curl -fsSL --retry 2 https://www.sqlite.org/2025/sqlite-amalgamation-3510000.zip -o "$sqlite_dir/sqlite.zip"
+                echo "1caf7116f2910600d04473ad69d37ec538fa62fa36adccd37b5e0e43647c98be  $sqlite_dir/sqlite.zip" | sha256sum -c -
+                unzip -q "$sqlite_dir/sqlite.zip" -d "$sqlite_dir"
+                build_args+=(-DQUESAIL_SQLITE_SOURCE="$sqlite_dir/sqlite-amalgamation-3510000")
+              fi
+              dnf -y "${repo_args[@]}" --setopt=install_weak_deps=False install gcc-c++ cmake ninja-build python3 pkgconf-pkg-config ca-certificates qt6-qtbase-devel qt6-qt5compat-devel qt6-qtwebsockets-devel sqlite-devel openssl-devel libpq-devel mariadb-connector-c-devel hiredis-devel libssh2-devel unixODBC-devel rpm-build file tar gzip dejavu-sans-mono-fonts
             else
               export DEBIAN_FRONTEND=noninteractive
               apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=20 update
               apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=20 install -y --no-install-recommends build-essential cmake ninja-build python3 pkg-config ca-certificates qt6-base-dev qt6-qpa-plugins qt6-5compat-dev qt6-websockets-dev libsqlite3-dev libssl-dev libpq-dev default-libmysqlclient-dev libhiredis-dev libssh2-1-dev unixodbc-dev dpkg-dev file
             fi
-            /src/scripts/build-linux.sh "$EDITION" -DQUESAIL_BUNDLE_HIREDIS=ON
-            if [[ "$EDITION" == fedora ]]; then
-              dnf -y install /src/dist/fedora/*.rpm
+            /src/scripts/build-linux.sh "$EDITION" "${build_args[@]}"
+            if [[ "$EDITION" == fedora || "$EDITION" == rocky9 ]]; then
+              dnf -y "${repo_args[@]}" install /src/dist/"$EDITION"/*.rpm
               QT_QPA_PLATFORM=offscreen /usr/bin/quesail --version
               /usr/bin/quesail-cli --version
             fi
           '
+      - name: Check the Rocky Linux portable package on Ubuntu 22.04
+        if: matrix.edition == 'rocky9'
+        run: |
+          docker run --rm -e LC_ALL=C.UTF-8 -e QT_QPA_PLATFORM=offscreen \
+            --mount "type=bind,src=$PWD/dist/rocky9,dst=/packages,readonly" ubuntu:22.04 bash -ec '
+              work=$(mktemp -d)
+              tar -xzf /packages/*-Portable.tar.gz -C "$work"
+              "$work/Quesail/Quesail" --version
+              "$work/Quesail/quesail-cli" --version
+            '
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: Quesail-${{ matrix.edition }}-x64

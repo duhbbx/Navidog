@@ -1075,7 +1075,7 @@ printf '%s\n' '{"type":"item.completed","item":{"type":"agent_message","text":"C
         auto *savedProgress = assistant->findChild<QTextBrowser *>("aiAgentProgress");
         QVERIFY(progressToggle && savedProgress && savedProgress->isHidden());
         progressToggle->click();
-        QVERIFY(savedProgress->isVisible());
+        QTRY_VERIFY(savedProgress->isVisible());
         const auto expectedProgress = firstProgress + "\n\n" + secondProgress;
         QCOMPARE(savedProgress->toPlainText(), expectedProgress);
         const auto history = QJsonDocument::fromJson(readWorkspaceSecret(workspace, "ai-history-v2")).array();

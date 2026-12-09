@@ -6,9 +6,10 @@
 | --- | --- | --- |
 | macOS Arm、Intel、Universal | ZIP 内为 `Quesail.app` | PKG |
 | Windows 7 SP1、8、10、11 x64 | ZIP 内为 `quesail.exe` 和运行库 | Setup EXE |
-| Ubuntu 24.04、Debian 13 x64 | TAR.GZ 内运行 `Quesail` | DEB |
+| Ubuntu 24.04、Debian 12 / 13 x64 | TAR.GZ 内运行 `Quesail` | DEB |
 | Arch Linux x64 | TAR.GZ 内运行 `Quesail` | `.pkg.tar.zst` |
 | Fedora 44 x86_64 | TAR.GZ 内运行 `Quesail` | RPM |
+| Rocky Linux 9 x86_64 | TAR.GZ 内运行 `Quesail` | RPM |
 | 统信 UOS、麒麟 | 在目标发行版打包的 TAR.GZ | 目标发行版的 DEB 或 RPM |
 | HarmonyOS GUI | — | Qt 技术预览版生成的 HAP |
 | HarmonyOS SQL 工具 | NDK 原生命令行工具 TAR.GZ | — |
@@ -56,13 +57,17 @@ scripts\build-windows7.cmd 8
 ```sh
 ./scripts/build-linux.sh ubuntu
 ./scripts/build-linux.sh debian
+./scripts/build-linux.sh debian12
 ./scripts/build-linux.sh archlinux
 ./scripts/build-linux.sh fedora
+./scripts/build-linux.sh rocky9 -DQUESAIL_SQLITE_SOURCE=/path/to/sqlite-amalgamation-3510000
 ./scripts/build-linux.sh uos -DCMAKE_PREFIX_PATH=/path/to/Qt
 ./scripts/build-linux.sh kylin -DCMAKE_PREFIX_PATH=/path/to/Qt
 ```
 
-每条命令都在对应发行版上运行。生成 DEB 包需要 `dpkg-dev` 和 `file`，生成 Fedora 的 RPM 需要 `rpm-build`。Fedora 包可通过 `dnf install` 安装，依赖由 Fedora 软件源或内网镜像提供。
+每条命令都在对应发行版上运行。生成 DEB 包需要 `dpkg-dev` 和 `file`。Fedora 和 Rocky Linux 的 RPM 需要 `rpm-build`，可以通过 `dnf install` 安装。Rocky Linux 需启用 EPEL 和 CRB 以获取 Qt 6 等依赖。内网部署时可通过同版本的软件源镜像准备这些依赖。
+
+Rocky Linux 9 使用 glibc 2.34。构建时使用 SQLite 3.51.0 amalgamation，便携包随附 Qt 和非系统动态库。CI 在 Ubuntu 22.04 上检查桌面程序和 CLI 能否启动。
 
 UOS 与麒麟的产物绑定构建机的架构、系统库和 Qt ABI。用 GitHub Actions 时，注册带 `uos` 或 `kylin` 标签的 Linux 自托管 Runner，并预装上述工具及本发行版的 DEB 或 RPM 打包工具。
 
