@@ -25,6 +25,7 @@
 #include "quesail/view_design.hpp"
 #include "metadata_relation_proofs.hpp"
 #include "database_search_internal.hpp"
+#include "postgres_catalog_names.hpp"
 #include "postgres_type_metadata.hpp"
 #include "sqlserver_type_metadata.hpp"
 #include <QCryptographicHash>
@@ -219,7 +220,7 @@ MetadataSnapshot collectMetadata(Database &db, const ConnectionProfile &p,
     return r;
   };
   QString tables, columns, routines, parameters, postgresRoutineColumns;
-  QString postgresRoutineKind = "p.prokind";
+  const auto postgresRoutineKind = postgresRoutineKindSql(p.driver);
   QString postgresRoutineType;
   QString oraclePackageRoutines, oraclePackageParameters, oracleMacros;
   auto sch = literal(schema, p), database = literal(p.database, p);
@@ -265,16 +266,6 @@ MetadataSnapshot collectMetadata(Database &db, const ConnectionProfile &p,
         " AND p.ordinal_position>0 ORDER BY r.routine_name,p.ordinal_position";
   } else if (usesNativePostgres(p.driver)) {
     auto path = query("SELECT unnest(current_schemas(true))", 64);
-    if (p.driver == DatabaseKind::HighGo) {
-      const auto modern = query(
-          "SELECT CASE WHEN EXISTS(SELECT 1 FROM pg_catalog.pg_attribute "
-          "WHERE attrelid='pg_catalog.pg_proc'::regclass AND attname='prokind' AND NOT attisdropped) "
-          "THEN 1 ELSE 0 END", 1);
-      if (modern.rows.value(0).value(0).toInt() == 0) {
-        postgresRoutineKind = "CASE WHEN p.proisagg THEN 'a' WHEN p.proiswindow THEN 'w' "
-                              "ELSE COALESCE(pg_catalog.to_jsonb(p)->>'protype','f') END";
-      }
-    }
     postgresRoutineType = "CASE WHEN (" + postgresRoutineKind + ")='p' THEN 'procedure' ELSE 'function' END";
     if (schema.isEmpty())
       for (const auto &row : path.rows)

@@ -9,6 +9,10 @@
 #include "quesail/ai_completion.hpp"
 #include "quesail/database.hpp"
 #include "quesail/catalog.hpp"
+#include "quesail/package_design.hpp"
+#include "quesail/database_tools.hpp"
+#include "quesail/data_edit.hpp"
+#include "quesail/postgres_materialized_view.hpp"
 #include "quesail/local_store.hpp"
 #include "quesail/metadata_cache.hpp"
 #include "quesail/profile_store.hpp"
@@ -1335,6 +1339,137 @@ FOR EACH ROW EXECUTE FUNCTION app.trg_demo_obj_main_bi();
             QVERIFY2(outcome.result.error.isEmpty(), qPrintable(outcome.result.error));
             QCOMPARE(outcome.executedStatements, 6);
             QVERIFY(outcome.scriptCommitted);
+        }
+    }
+
+    void highGoDesktopRoutineAndPackageCatalogFixture() {
+        const auto port = qEnvironmentVariableIntValue("QUESAIL_TEST_HIGHGO_CATALOG_PORT");
+        if (!port)
+            QSKIP("Supply a disposable HighGo Oracle-mode server with the fixture_catalog objects.");
+        ConnectionProfile profile;
+        profile.driver = DatabaseKind::HighGo;
+        profile.host = "127.0.0.1";
+        profile.port = port;
+        profile.database = "postgres";
+        profile.user = "agentfixture";
+        profile.tls = false;
+        const auto cancel = cancellation();
+        try {
+            auto db = connectDatabase(profile);
+            CatalogNode folder;
+            folder.database = profile.database;
+            folder.schema = "fixture_catalog";
+            folder.kind = "schema";
+            const auto schema = loadCatalog(*db, profile, folder, cancel);
+            QVERIFY2(schema.error.isEmpty(), qPrintable(schema.error));
+            QVERIFY(std::any_of(schema.nodes.cbegin(), schema.nodes.cend(),
+                [](const auto &node) { return node.kind == "packages"; }));
+            for (const auto &entry : {qMakePair(QString("functions"), QString("read_count")),
+                                      qMakePair(QString("procedures"), QString("run_count"))}) {
+                folder.kind = entry.first;
+                const auto list = loadCatalog(*db, profile, folder, cancel);
+                QVERIFY2(list.error.isEmpty(), qPrintable(list.error));
+                QCOMPARE(list.nodes.size(), 1);
+                QCOMPARE(list.nodes.front().object, entry.second);
+                const auto definition = readSourceDefinition(*db, profile, list.nodes.front(), cancel);
+                QVERIFY(definition.exists);
+                QVERIFY(definition.sql.contains(entry.second));
+                QCOMPARE(definition.parameters.size(), 1);
+                QCOMPARE(definition.parameters.front().name, QString("n"));
+            }
+
+            folder.kind = "packages";
+            const auto packages = loadCatalog(*db, profile, folder, cancel);
+            QVERIFY2(packages.error.isEmpty(), qPrintable(packages.error));
+            const auto package = std::find_if(packages.nodes.cbegin(), packages.nodes.cend(),
+                [](const auto &node) { return node.object == "demo_pkg"; });
+            QVERIFY(package != packages.nodes.cend());
+            const auto parts = loadCatalog(*db, profile, *package, cancel);
+            QVERIFY2(parts.error.isEmpty(), qPrintable(parts.error));
+            QCOMPARE(parts.nodes.size(), 3);
+            QCOMPARE(parts.nodes[0].kind, QString("packageSpec"));
+            QCOMPARE(parts.nodes[1].kind, QString("packageBody"));
+            QCOMPARE(parts.nodes[2].object, QString("active_count"));
+            const auto ddl = packageScript(*db, profile, *package, cancel);
+            QVERIFY(ddl.contains("AUTHID DEFINER"));
+            QVERIFY(ddl.contains("PACKAGE BODY"));
+            QVERIFY(ddl.contains("RETURN 1"));
+
+            const auto specOnly = std::find_if(packages.nodes.cbegin(), packages.nodes.cend(),
+                [](const auto &node) { return node.object == "spec_only"; });
+            QVERIFY(specOnly != packages.nodes.cend());
+            const auto specParts = loadCatalog(*db, profile, *specOnly, cancel);
+            QVERIFY2(specParts.error.isEmpty(), qPrintable(specParts.error));
+            QVERIFY(std::none_of(specParts.nodes.cbegin(), specParts.nodes.cend(),
+                [](const auto &node) { return node.kind == "packageBody"; }));
+            QVERIFY(std::none_of(packages.nodes.cbegin(), packages.nodes.cend(),
+                [](const auto &node) { return node.object == "neighbor"; }));
+
+            DatabaseSearchRequest request;
+            request.schema = folder.schema;
+            request.text = "RETURN 1";
+            request.scope = DatabaseSearchScope::ObjectDefinitions;
+            request.objectKinds = {"package"};
+            const auto search = searchDatabase(profile, request, cancel);
+            QCOMPARE(search.hits.size(), 1);
+            QCOMPARE(search.hits.front().node.object, QString("demo_pkg"));
+        } catch (const std::exception &error) {
+            QFAIL(error.what());
+        }
+    }
+
+    void highGoViewCatalogAndPreviewFixture() {
+        const auto port = qEnvironmentVariableIntValue("QUESAIL_TEST_HIGHGO_CATALOG_PORT");
+        if (!port)
+            QSKIP("Supply a disposable HighGo Oracle-mode server with display_view and display_matview.");
+        ConnectionProfile profile;
+        profile.driver = DatabaseKind::HighGo;
+        profile.host = "127.0.0.1";
+        profile.port = port;
+        profile.database = "postgres";
+        profile.user = "agentfixture";
+        profile.tls = false;
+        const auto cancel = cancellation();
+        try {
+            auto db = connectDatabase(profile);
+            const QVector<QPair<QString, QString>> views{
+                {"view", "display_view"}, {"materializedView", "display_matview"}};
+            for (const auto &[kind, name] : views) {
+                CatalogNode node;
+                node.database = profile.database;
+                node.schema = "fixture_catalog";
+                node.kind = kind;
+                node.object = name;
+                const auto definition = readSourceDefinition(*db, profile, node, cancel);
+                QVERIFY(definition.exists);
+                QVERIFY(definition.sql.contains("U&\"fixture_catalog\".U&\"" + name + '"'));
+                const bool materialized = kind == "materializedView";
+                if (materialized) {
+                    const auto ddl = postgresMaterializedViewScript(definition);
+                    QVERIFY(ddl.contains("CREATE MATERIALIZED VIEW"));
+                    QVERIFY(ddl.contains("WITH DATA"));
+                    QVERIFY(ddl.contains("OWNER TO U&\"system\""));
+                } else {
+                    QVERIFY(definition.sql.contains("U&\"MixedCol\""));
+                }
+
+                const auto preview = db->execute(previewSql(profile, node), {2,8192,256}, cancel);
+                QVERIFY2(preview.error.isEmpty(), qPrintable(preview.error));
+                QCOMPARE(preview.rows.value(0).value(0).toInt(), 7);
+                DataPageRequest request;
+                request.node = node;
+                request.filters = {{"id", DataFilter::Equal, 7}};
+                request.order = {{"id", false}};
+                const auto page = readDataPage(profile, request, cancel);
+                QVERIFY2(page.error.isEmpty(), qPrintable(page.error));
+                QVERIFY2(page.result.error.isEmpty(), qPrintable(page.result.error));
+                QCOMPARE(page.result.rows.size(), 1);
+                QCOMPARE(page.result.rows.front().front().toInt(), 7);
+                if (!materialized)
+                    QCOMPARE(page.result.rows.front().at(1).toInt(), 10);
+            }
+        } catch (const std::exception &error) {
+            QFAIL(error.what());
         }
     }
 

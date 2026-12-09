@@ -370,7 +370,7 @@ void verifyRoutineIdentity(Database& db, const ConnectionProfile& original, cons
         "JOIN pg_namespace n ON n.oid=p.pronamespace WHERE p.oid=" + literal(node.key, profile.driver) +
         "::oid AND n.nspname=" + literal(node.schema, profile.driver) +
         " AND p.proname=" + literal(node.object, profile.driver) +
-        (node.kind == "procedure" ? " AND p.prokind='p'" : " AND p.prokind IN ('f','w')"), cancel, 2);
+        postgresRoutineKindFilter(original.driver, node.kind == "procedure"), cancel, 2);
     if (identity.rows.size() != 1 || identity.rows[0][0].toString() != node.detail)
         fail("例程签名已变化，请刷新后重新选择");
 }

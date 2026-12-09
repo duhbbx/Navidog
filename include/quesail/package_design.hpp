@@ -6,6 +6,14 @@ inline bool isPackageObject(const QString &kind) {
 }
 bool supportsPackages(DatabaseKind);
 bool usesOraclePackages(DatabaseKind);
+struct HighGoPackageCatalog {
+    QString table;
+    QString bodyTable;
+    QString bodySource;
+    QString definer;
+    bool hasCollation = false;
+};
+std::optional<HighGoPackageCatalog> highGoPackageCatalog(Database &, const Cancellation &);
 bool ivorySqlPackageMode(Database &, const Cancellation &);
 bool mogDbPackageMode(Database &, const Cancellation &);
 bool supportsPackageCompile(DatabaseKind);

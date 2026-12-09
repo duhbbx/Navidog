@@ -878,6 +878,8 @@ QString previewSql(const ConnectionProfile &p, const CatalogNode &node) {
   if ((p.driver==DatabaseKind::GBase8a || p.driver==DatabaseKind::Phoenix) && (node.kind=="table" || isSourceRelation(node.kind)))
     return "SELECT * FROM "+analyticalJdbcName(p,node)+" LIMIT 100";
   if (p.driver==DatabaseKind::ManticoreSearch) return manticorePreview(node);
+  if (p.driver==DatabaseKind::HighGo && isSourceRelation(node.kind))
+    return "SELECT * FROM " + viewQualifiedName(p,node) + " LIMIT 100";
   if(node.kind=="view" && viewSqlKind(p.driver)!=p.driver){auto sqlProfile=p;sqlProfile.driver=viewSqlKind(p.driver);return previewSql(sqlProfile,node);}
   if(node.kind=="sequence")return sequenceDetailsSql(p,node);
   if(node.kind=="sequences")return sequenceListSql(p,node);
@@ -1168,6 +1170,10 @@ QString definitionSql(const ConnectionProfile &p, const CatalogNode &n) {
   if (p.driver==DatabaseKind::DatabricksSql &&
       QStringList{"database","schema","table","view","materializedView","function","procedure"}.contains(n.kind))
     return databricksDefinitionSql(p,n);
+  if (p.driver==DatabaseKind::HighGo && isSourceRelation(n.kind))
+    return "SELECT pg_catalog.pg_get_viewdef(c.oid,true) AS definition FROM pg_catalog.pg_class c "
+           "JOIN pg_catalog.pg_namespace s ON s.oid=c.relnamespace WHERE s.nspname="+sqlLiteral(n.schema,p)+
+           " AND c.relname="+sqlLiteral(n.object,p)+(n.kind=="materializedView" ? " AND c.relkind='m'" : " AND c.relkind='v'");
   if(n.kind=="view" && viewSqlKind(p.driver)!=p.driver){auto sqlProfile=p;sqlProfile.driver=viewSqlKind(p.driver);return definitionSql(sqlProfile,n);}
   if(isPackageObject(n.kind))return packageDefinitionSql(p,n);
   if (p.driver==DatabaseKind::Doltgres && n.kind=="table")
@@ -1241,7 +1247,7 @@ QString definitionSql(const ConnectionProfile &p, const CatalogNode &n) {
     if(!QRegularExpression("^[1-9][0-9]{0,9}$").match(n.key).hasMatch())throw std::runtime_error("请刷新目录并选择带精确 OID 的例程");
     return "SELECT definition FROM pg_get_functiondef("+n.key+") WHERE EXISTS (SELECT 1 FROM pg_proc p JOIN pg_namespace s ON s.oid=p.pronamespace WHERE p.oid="+n.key+" AND s.nspname="+sqlLiteral(n.schema,p)+" AND p.proname="+sqlLiteral(n.object,p)+" AND p.prokind="+QString(n.kind=="procedure"?"'p'":"'f'")+")";
   }
-  if ((isRoutineObject(n.kind) || (n.kind=="trigger" && routineSqlKind(p.driver)==DatabaseKind::MySQL)) && routineSqlKind(p.driver)!=p.driver && !usesSchemaOnlyJdbc(p.driver)) {
+  if ((isRoutineObject(n.kind) || (n.kind=="trigger" && routineSqlKind(p.driver)==DatabaseKind::MySQL)) && routineSqlKind(p.driver)!=p.driver && !usesSchemaOnlyJdbc(p.driver) && p.driver!=DatabaseKind::HighGo) {
     auto sqlProfile=p;sqlProfile.driver=routineSqlKind(p.driver);
     return definitionSql(sqlProfile,n);
   }
@@ -1395,7 +1401,7 @@ QString definitionSql(const ConnectionProfile &p, const CatalogNode &n) {
     return "SELECT pg_get_functiondef(p.oid) AS definition FROM pg_proc p "
            "JOIN pg_namespace n ON n.oid=p.pronamespace WHERE p.oid=" + n.key +
            "::oid AND n.nspname=" + literal(n.schema) + " AND p.proname=" + literal(n.object) +
-           (n.kind == "procedure" ? " AND p.prokind='p'" : " AND p.prokind IN ('f','w')");
+           postgresRoutineKindFilter(p.driver, n.kind == "procedure");
   }
   if (isSourceRelation(n.kind))
     return "SELECT pg_get_viewdef(" + literal(p.driver==DatabaseKind::IvorySql ? ivorySqlCatalogRelationName(n) : qualified(p,n)) +
@@ -1495,7 +1501,7 @@ static CatalogResult loadBaseCatalog(Database &db, const ConnectionProfile &p,
   if ((isRoutineObject(n.kind) || n.kind=="functions" || n.kind=="procedures" || n.kind=="parameters" ||
        (n.kind=="triggers" && supportsSourceDesign(p.driver,"trigger") &&
         (routineSqlKind(p.driver)==DatabaseKind::MySQL || p.driver==DatabaseKind::Dolt))) &&
-      routineSqlKind(p.driver)!=p.driver) {
+      routineSqlKind(p.driver)!=p.driver && p.driver!=DatabaseKind::HighGo) {
     auto sqlProfile=p;sqlProfile.driver=routineSqlKind(p.driver);
     return loadBaseCatalog(db,sqlProfile,n,cancel,definition);
   }
@@ -2050,7 +2056,7 @@ static CatalogResult loadBaseCatalog(Database &db, const ConnectionProfile &p,
       query("SELECT p.proname, pg_get_function_identity_arguments(p.oid), "
             "p.oid::text, obj_description(p.oid, 'pg_proc') AS quesail_comment FROM pg_proc p JOIN pg_namespace s ON "
             "s.oid=p.pronamespace WHERE s.nspname=" +
-                sch + QString(n.kind == "functions" ? " AND p.prokind IN ('f','w')" : " AND p.prokind='p'") +
+                sch + postgresRoutineKindFilter(p.driver, n.kind == "procedures") +
                 " ORDER BY p.proname,p.oid",
             n.kind == "functions" ? "function" : "procedure");
     else if (n.kind == "parameters") {
@@ -2252,6 +2258,8 @@ static CatalogResult loadCatalogNodes(Database& db, const ConnectionProfile& p,
   if(packageFolder && p.driver==DatabaseKind::PolarDbPostgres) {
     const auto available=db.execute("SELECT CASE WHEN to_regclass('all_source') IS NOT NULL THEN 1 ELSE 0 END",{1,8192,1024},cancel);
     packageFolder=available.error.isEmpty() && !available.cancelled && available.rows.size()==1 && available.rows[0].value(0).toInt()==1;
+  } else if(packageFolder && p.driver==DatabaseKind::HighGo) {
+    packageFolder=highGoPackageCatalog(db,cancel).has_value();
   } else if(packageFolder && p.driver==DatabaseKind::IvorySql) {
     packageFolder=ivorySqlPackageMode(db,cancel);
   } else if(packageFolder && p.driver==DatabaseKind::MogDb) {

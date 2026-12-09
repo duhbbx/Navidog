@@ -4,6 +4,21 @@
 
 namespace quesail {
 
+// HighGo's legacy and current pg_proc layouts use different kind columns.
+// Inspect the row as JSON so neither layout references a missing column.
+inline QString postgresRoutineKindSql(DatabaseKind kind) {
+    if (kind != DatabaseKind::HighGo) return "p.prokind";
+    return "COALESCE(pg_catalog.to_jsonb(p)->>'prokind',CASE "
+           "WHEN (pg_catalog.to_jsonb(p)->>'proisagg')::boolean THEN 'a' "
+           "WHEN (pg_catalog.to_jsonb(p)->>'proiswindow')::boolean THEN 'w' "
+           "ELSE COALESCE(pg_catalog.to_jsonb(p)->>'protype','f') END)";
+}
+
+inline QString postgresRoutineKindFilter(DatabaseKind kind, bool procedure) {
+    return " AND " + postgresRoutineKindSql(kind) +
+           (procedure ? "='p'" : " IN ('f','w')");
+}
+
 // PostgreSQL-derived servers expose the same catalog relationships under
 // different schemas and prefixes. The names passed here are SQL constants.
 struct PostgresCatalogNames {

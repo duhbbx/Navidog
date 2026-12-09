@@ -1,4 +1,5 @@
 #include "quesail/package_members.hpp"
+#include "quesail/ivorysql_identifiers.hpp"
 #include "quesail/informix.hpp"
 #include "quesail/routine_design.hpp"
 #include "postgres_catalog_names.hpp"
@@ -186,7 +187,7 @@ QVector<PublicPackageMember> publicPackageMembers(const SourceDefinition& specif
     const bool maria = driver == K::MariaDB;
     const auto modes = specification.sqlMode.split(',');
     const bool ansiQuotes = modes.contains("ORACLE") || modes.contains("ANSI_QUOTES");
-    auto lexed = sql::lex(source.toStdString(), maria ? sql::Dialect::MySQL : sql::Dialect::Oracle);
+    auto lexed = sql::lex(source.toStdString(), maria ? sql::Dialect::MySQL : driver == K::HighGo ? sql::Dialect::PostgreSQL : sql::Dialect::Oracle);
     if (!lexed.diagnostics.empty()) fail("无法完整解析包规范。");
     auto& tokens = lexed.tokens;
     tokens.erase(std::remove_if(tokens.begin(), tokens.end(), [](const auto& token) {
@@ -205,9 +206,11 @@ QVector<PublicPackageMember> publicPackageMembers(const SourceDefinition& specif
         if (index >= count) fail("公开包成员名称缺失。");
         const auto token = word(index);
         if (tokens[index].kind == sql::TokenKind::Word)
-            return maria ? token : driver==K::PolarDbPostgres ? token.toLower() : token.toUpper();
+            return maria ? token : (driver==K::PolarDbPostgres || driver==K::HighGo) ? token.toLower() : token.toUpper();
         if (tokens[index].kind != sql::TokenKind::Identifier && !(maria && ansiQuotes && token.startsWith('"')))
             fail("公开包成员名称无效。");
+        if (driver==K::HighGo && token.startsWith("U&\"",Qt::CaseInsensitive))
+            return decodeIvorySqlIdentifier(token);
         const auto quote = token.front();
         return token.mid(1,token.size()-2).replace(QString(2,quote),QString(quote));
     };

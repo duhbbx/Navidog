@@ -17,7 +17,7 @@ constexpr auto engine = DatabaseKind::PostgreSQL;
 QString ident(const QString& value, DatabaseKind driver = engine) {
     if (value.isEmpty() || value.toUtf8().size() > 63 || value.contains(QChar(0)))
         fail("PostgreSQL 对象或参数名称无效。");
-    return quoteIdentifier(value, driver);
+    return quoteIdentifier(value, driver == DatabaseKind::HighGo ? DatabaseKind::IvorySql : driver);
 }
 
 QString quoted(const QString& schema, const QString& object, DatabaseKind driver = engine) {
@@ -167,7 +167,7 @@ void readPostgresRoutineCall(Database& db, const ConnectionProfile& profile, Sou
             QString(package ? "" : " OR p.oid=ANY(k.pkgbodyfuncs)") + "))"
         : openGauss ? QString(package ? " AND p.propackageid<>0 AND NOT p.proisprivate" : " AND p.propackageid=0") : QString{};
     const auto schemaName=openTenBase ? "COALESCE(owner.nspname,n.nspname)" : "n.nspname";
-    const auto identity = readBound("SELECT pg_catalog.current_database(),"+QString(schemaName)+",p.proname,p.prokind,"
+    const auto identity = readBound("SELECT pg_catalog.current_database(),"+QString(schemaName)+",p.proname,"+postgresRoutineKindSql(profile.driver)+","
         "l.lanname,p.pronargdefaults,EXISTS(SELECT 1 FROM pg_catalog.pg_proc q WHERE q.pronamespace=p.pronamespace "
         "AND q.proname=p.proname AND q.oid<>p.oid" +
         QString(openGauss ? " AND q.propackageid=p.propackageid AND NOT q.proisprivate" : "") +
@@ -184,15 +184,18 @@ void readPostgresRoutineCall(Database& db, const ConnectionProfile& profile, Sou
     const auto reported=row.value(0).toString();
     const bool matchesDatabase=database.isEmpty() || reported==database ||
         (profile.driver==DatabaseKind::Doltgres && reported==database.section('/',0,0));
+    const auto reportedKind = row.value(3).toString();
+    const bool matchesKind = reportedKind == kind || (profile.driver == DatabaseKind::HighGo &&
+        kind == "f" && reportedKind == "w");
     if (identity.rows.size() != 1 || !matchesDatabase ||
-        row.value(1).toString() != node.schema || row.value(2).toString() != node.object || row.value(3).toString() != kind)
+        row.value(1).toString() != node.schema || row.value(2).toString() != node.object || !matchesKind)
         fail("例程或参数签名已变化，请刷新目录。");
     if (node.database.isEmpty()) node.database = row.value(0).toString();
     const bool overloaded = QStringList{"t","true","1"}.contains(row.value(6).toString());
     definition.creationContext["pgCallOverloaded"] = overloaded;
     if (profile.driver == DatabaseKind::IvorySql) definition.creationContext["ivoryCallIdentifiers"] = true;
     if (usesGaussJdbc(profile.driver)) definition.creationContext["openGaussCall"]=true;
-    if (usesRenamedPostgresCatalog(profile.driver) || openTenBase)
+    if (usesRenamedPostgresCatalog(profile.driver) || openTenBase || profile.driver==DatabaseKind::HighGo)
         definition.creationContext["pgCallDriver"]=int(profile.driver);
     definition.creationContext["pgRoutineLanguage"] = row.value(4).toString();
     if (genericJdbc) definition.creationContext["pgGenericJdbc"]=true;
@@ -387,7 +390,8 @@ void validatePostgresRoutine(Database& db, const ConnectionProfile& profile, con
             "FROM pg_catalog.pg_proc p JOIN pg_catalog.pg_namespace n ON n.oid=p.pronamespace "
             "JOIN pg_catalog.pg_language l ON l.oid=p.prolang LEFT JOIN pg_catalog.pg_proc v ON v.oid=l.lanvalidator "
             "LEFT JOIN pg_catalog.pg_namespace vn ON vn.oid=v.pronamespace "
-            "WHERE p.oid=$1::oid AND n.nspname=$2 AND p.proname=$3 AND p.prokind::text=$4",
+            "WHERE p.oid=$1::oid AND n.nspname=$2 AND p.proname=$3 AND ("+
+            postgresRoutineKindSql(profile.driver)+")::text=$4",
             {oidText(node.key),node.schema,node.object,node.kind=="procedure"?"p":"f"});
     }
     const auto row = result.rows.value(0);

@@ -2674,7 +2674,8 @@ DataPageResult DataPageReader::read(const ConnectionProfile& p,const DataPageReq
             out.readOnlyReason=out.editable?"逐条提交。写入前核对原记录，失败时显示已提交行数。":"此对象仅供查看。";
             return out;
         }
-        const auto columns = names(out.schema, k);
+        const bool highGoView = k == K::HighGo && isSourceRelation(node.kind);
+        const auto columns = names(out.schema, highGoView ? K::IvorySql : k);
         const auto keys = primaryKeyColumns(out.schema);
         QVector<QVariant> args;
         QStringList predicates;
@@ -2786,6 +2787,7 @@ DataPageResult DataPageReader::read(const ConnectionProfile& p,const DataPageReq
         if (isStreamingSql(k) && order.isEmpty())
             for (const auto& column : columns) order<<"CAST("+column+" AS TEXT) ASC";
         auto from = " FROM " + (analytical ? analyticalDataName(out.schema.node, k)
+                              : highGoView ? viewQualifiedName(p, out.schema.node)
                                            : tableQualifiedName(p, out.schema.node));
         if (!predicates.isEmpty())
             from += " WHERE " + predicates.join(" AND ");

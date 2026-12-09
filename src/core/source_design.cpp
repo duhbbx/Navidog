@@ -428,7 +428,7 @@ QStringList pgOids(Database& db,const ConnectionProfile& p,const CatalogNode& n,
     const PostgresCatalogNames names(p.driver);
     const auto result=checked(db,"SELECT p.oid::text FROM "+names.object("proc")+" p JOIN "+names.object("namespace")+
         " s ON s.oid=p.pronamespace WHERE s.nspname="+literal(n.schema,p.driver)+" AND p.proname="+
-        literal(n.object,p.driver)+(n.kind=="procedure"?" AND p.prokind='p'":" AND p.prokind IN ('f','w')")+
+        literal(n.object,p.driver)+postgresRoutineKindFilter(p.driver,n.kind=="procedure")+
         " ORDER BY p.oid",cancel,{10000,1024*1024,1024});
     if (result.truncated || result.cellTruncated) fail("例程重载目录超过完整读取上限");
     QStringList out;
@@ -704,7 +704,8 @@ QString rewriteSourceTarget(const QString& sql,const ConnectionProfile& original
     const auto found=target(bytes.mid(span.begin,span.end-span.begin),p.driver);
     if (usesInformixObjectCatalog(p.driver) && found.kind!=node.kind)
         fail("Informix 定义的对象类型与所选对象不一致。");
-    bytes.replace(span.begin+found.begin,found.end-found.begin,qualified(p,node).toUtf8());
+    const auto &targetProfile = original.driver == K::HighGo && isSourceRelation(node.kind) ? original : p;
+    bytes.replace(span.begin+found.begin,found.end-found.begin,qualified(targetProfile,node).toUtf8());
     return QString::fromUtf8(bytes);
 }
 namespace {
@@ -1556,8 +1557,9 @@ SourceDefinition readSourceDefinition(Database& db,const ConnectionProfile& orig
             cancel,{4096,1048576,8192});
         if (columns.truncated || columns.cellTruncated || columns.rows.isEmpty()) fail("未能完整读取视图字段");
         QStringList columnNames;
-        for (const auto& row:columns.rows) columnNames<<quoteIdentifier(row.value(0).toString(),p.driver);
-        out.sql="CREATE OR REPLACE VIEW "+qualified(p,node)+" ("+columnNames.join(", ")+")"+
+        for (const auto& row:columns.rows)
+            columnNames<<quoteIdentifier(row.value(0).toString(),original.driver == K::HighGo ? K::IvorySql : p.driver);
+        out.sql="CREATE OR REPLACE VIEW "+qualified(original.driver == K::HighGo ? original : p,node)+" ("+columnNames.join(", ")+")"+
             (values.isEmpty()?QString{}:" WITH ("+values.join(", ")+")")+" AS\n"+out.sql;
     }
     if (p.driver == K::Firebird && node.kind == "view") {
@@ -2084,7 +2086,7 @@ SourceDesignResult applySourceChanges(const ConnectionProfile& original,const So
             if(mysql(p.driver) && !before.creationContext["collation_connection"].toString().isEmpty())
                 checked(*db,"SET SESSION collation_connection="+literal(before.creationContext["collation_connection"].toString(),p.driver),cancel);
         }
-        QStringList priorOids;if(quesail::usesNativePostgres(p.driver) && isRoutineObject(node.kind))priorOids=pgOids(*db,(usesRenamedPostgresCatalog(original.driver)) ? original : p,node,cancel);
+        QStringList priorOids;if(quesail::usesNativePostgres(p.driver) && isRoutineObject(node.kind))priorOids=pgOids(*db,(usesRenamedPostgresCatalog(original.driver) || original.driver==K::HighGo) ? original : p,node,cancel);
         if (postgresJdbc && !remove) {
             checked(*db,"SET LOCAL search_path = pg_catalog, "+quoteIdentifier(node.schema,p.driver),cancel);
         }
@@ -2158,7 +2160,7 @@ SourceDesignResult applySourceChanges(const ConnectionProfile& original,const So
         auto actualNode=node;
         if (derbyView && !remove) actualNode.key.clear();
         if (postgresJdbc && !remove) checked(*db,"SET LOCAL search_path = pg_catalog",cancel);
-        if(quesail::usesNativePostgres(p.driver) && isRoutineObject(node.kind) && !remove){auto current=pgOids(*db,(usesRenamedPostgresCatalog(original.driver)) ? original : p,node,cancel);if(before.exists && current!=priorOids)fail(original.driver==K::YugabyteDb?"例程重载目录在保存期间发生变化，请重新读取核对。":"已有例程的参数签名发生变化，请新建重载；本次修改已回滚");if(before.exists)actualNode=before.node;else{for(auto oid:current)if(!priorOids.contains(oid))actualNode.key=oid;if(actualNode.key.isEmpty())fail("未能唯一确认新建例程");if(original.driver==K::Doltgres){auto args=actualNode;args.kind="parameters";const auto r=loadCatalog(*db,original,args,cancel);if(!r.error.isEmpty() || r.truncated || r.cancelled)fail("未能完整读取新建例程参数签名："+r.error);actualNode.detail=routineInputTypeSignature(r.nodes);}else{auto r=checked(*db,"SELECT "+PostgresCatalogNames((usesRenamedPostgresCatalog(original.driver)) ? original.driver : p.driver)
+        if(quesail::usesNativePostgres(p.driver) && isRoutineObject(node.kind) && !remove){auto current=pgOids(*db,(usesRenamedPostgresCatalog(original.driver) || original.driver==K::HighGo) ? original : p,node,cancel);if(before.exists && current!=priorOids)fail(original.driver==K::YugabyteDb?"例程重载目录在保存期间发生变化，请重新读取核对。":"已有例程的参数签名发生变化，请新建重载；本次修改已回滚");if(before.exists)actualNode=before.node;else{for(auto oid:current)if(!priorOids.contains(oid))actualNode.key=oid;if(actualNode.key.isEmpty())fail("未能唯一确认新建例程");if(original.driver==K::Doltgres){auto args=actualNode;args.kind="parameters";const auto r=loadCatalog(*db,original,args,cancel);if(!r.error.isEmpty() || r.truncated || r.cancelled)fail("未能完整读取新建例程参数签名："+r.error);actualNode.detail=routineInputTypeSignature(r.nodes);}else{auto r=checked(*db,"SELECT "+PostgresCatalogNames((usesRenamedPostgresCatalog(original.driver)) ? original.driver : p.driver)
     .object("get_function_identity_arguments")+"("+actualNode.key+")",cancel);actualNode.detail=r.rows[0][0].toString();}}}
         if (!remove && p.driver==K::ArgoDb && node.kind=="materializedView")
             actualNode.tableProperties["argoMaterializedV2"]=!statement.startsWith("CREATE MATERIALIZED VIEW",Qt::CaseInsensitive);

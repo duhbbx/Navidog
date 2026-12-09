@@ -611,13 +611,12 @@ MetadataSnapshot collect(Database& db, const ConnectionProfile& p, const QString
     MetadataSnapshot out;
     const bool scopedPostgres = hasGaussDatabaseNode(p.driver) || usesPostgresDatabaseCatalogJdbc(p.driver);
     const PostgresCatalogNames names(p.driver);
-    bool polarPackages=false, highGoPackages=false;
-    if (p.driver==K::PolarDbPostgres || p.driver==K::HighGo) {
+    bool polarPackages=false;
+    if (p.driver==K::PolarDbPostgres) {
         const auto capability=db.execute("SELECT to_regclass('all_source') IS NOT NULL",{1,8192,1024},cancel);
-        const bool available=capability.error.isEmpty() && !capability.cancelled && capability.rows.value(0).value(0).toBool();
-        polarPackages=p.driver==K::PolarDbPostgres && available;
-        highGoPackages=p.driver==K::HighGo && available;
+        polarPackages=capability.error.isEmpty() && !capability.cancelled && capability.rows.value(0).value(0).toBool();
     }
+    const auto highGo = p.driver == K::HighGo ? highGoPackageCatalog(db, cancel) : std::nullopt;
     if(p.driver==K::GoldenDb && (schema.contains('\\') || p.database.contains('\\')))
         throw std::runtime_error("GoldenDB 程序包搜索暂不接受包含反斜杠的 Schema");
     if ((p.driver == K::DuckDb || isDistributedPostgres(p.driver)) && schema.isEmpty()) {
@@ -816,7 +815,12 @@ MetadataSnapshot collect(Database& db, const ConnectionProfile& p, const QString
         extraObjects("SELECT n.nspname,p.pkgname,'package',COALESCE(p.pkgspecsrc,'') || chr(10) || COALESCE(p."+QString(kingbase?"pkgbodysrc":"pkgbodydeclsrc")+",'') || chr(10) || COALESCE(p."+QString(kingbase?"pkginitsrc":"pkgbodyinitsrc")+",''),'','' FROM "+QString(kingbase?"sys_catalog.sys_package":"pg_catalog.gs_package")+" p JOIN "+QString(kingbase?"sys_catalog.sys_namespace":"pg_catalog.pg_namespace")+" n ON n.oid=p.pkgnamespace WHERE n.nspname NOT IN('pg_catalog','information_schema','sys_catalog')"+(schema.isEmpty()?QString{}:" AND n.nspname="+lit(schema,p.driver)));
     } else if(p.driver==K::SunDb) {
         extraObjects("SELECT schema_name,object_name,'package','','','' FROM DICTIONARY_SCHEMA.ALL_OBJECTS WHERE object_type='PACKAGE'"+(schema.isEmpty()?QString{}:" AND schema_name="+lit(schema,p.driver)));
-    } else if(highGoPackages || p.driver==K::Oscar) {
+    } else if(highGo) {
+        extraObjects("SELECT n.nspname,p.pkgname,'package',COALESCE(p.pkgsrc,' ') || chr(10) || COALESCE(b." +
+            highGo->bodySource + ",' '),NULL,NULL FROM " + highGo->table + " p JOIN pg_catalog.pg_namespace n "
+            "ON n.oid=p.pkgnamespace LEFT JOIN " + highGo->bodyTable + " b ON b.pkgoid=p.oid WHERE "
+            "has_schema_privilege(n.oid,'USAGE')" + (schema.isEmpty() ? QString{} : " AND n.nspname=" + lit(schema,p.driver)));
+    } else if(p.driver==K::Oscar) {
         extraObjects("SELECT owner,object_name,'package','','','' FROM all_objects WHERE object_type='PACKAGE'"+(schema.isEmpty()?QString{}:" AND owner="+lit(schema,p.driver)));
     } else if(p.driver==K::XuguDb) {
         extraObjects("SELECT s.SCHEMA_NAME,p.PACK_NAME,'package',COALESCE(TO_CHAR(p.SPEC),'') || CHR(10) || COALESCE(TO_CHAR(p.BODY),''),p.COMMENTS,'' FROM ALL_PACKAGES p JOIN ALL_SCHEMAS s ON s.DB_ID=p.DB_ID AND s.SCHEMA_ID=p.SCHEMA_ID WHERE p.DB_ID=CURRENT_DB_ID"+(schema.isEmpty()?QString{}:" AND s.SCHEMA_NAME="+lit(schema,p.driver)));
@@ -893,9 +897,6 @@ MetadataSnapshot collect(Database& db, const ConnectionProfile& p, const QString
         const auto selected=schema.isEmpty() && p.driver==K::GoldenDb ? p.database : schema;
         enrich("SELECT " + field + ",name,'package',text FROM all_source WHERE type IN('PACKAGE','PACKAGE BODY')"+(selected.isEmpty()?QString{}:" AND " + field + "="+lit(selected,p.driver))+" ORDER BY " + field + ",name,type,line",true,true,{"package"});
     }
-    if (highGoPackages)
-        enrich("SELECT owner,name,'package',text FROM all_source WHERE type IN('PACKAGE','PACKAGE BODY')" +
-            (schema.isEmpty()?QString{}:" AND owner="+lit(schema,p.driver)) + " ORDER BY owner,name,type,line",true,true,{"package"});
     const auto relationComments = [&](const QString& sql) { enrich(sql,false,false,{"table","view","materializedView"}); };
     const auto routineComments = [&](const QString& sql) { enrich(sql,false,false,{"function","procedure"}); };
     const auto database = lit(p.database, p.driver);

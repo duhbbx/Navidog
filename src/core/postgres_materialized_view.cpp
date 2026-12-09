@@ -13,12 +13,17 @@ namespace {
 constexpr auto engine = DatabaseKind::PostgreSQL;
 [[noreturn]] void fail(const QString& message) { throw std::runtime_error(message.toStdString()); }
 
-QString ident(const QString& value) {
+QString ident(const QString& value, DatabaseKind driver = engine) {
     if (value.isEmpty() || value.toUtf8().size() > 63 || value.contains(QChar(0)))
         fail("PostgreSQL 对象名称无效。");
-    return quoteIdentifier(value,engine);
+    return quoteIdentifier(value, driver == DatabaseKind::HighGo ? DatabaseKind::IvorySql : engine);
 }
-QString objectName(const CatalogNode& node) { return ident(node.schema) + '.' + ident(node.object); }
+QString objectName(const CatalogNode& node, DatabaseKind driver = engine) {
+    return ident(node.schema,driver) + '.' + ident(node.object,driver);
+}
+DatabaseKind identifierDriver(const SourceDefinition& definition) {
+    return definition.creationContext.value("pgMatHighGoIdentifiers").toBool() ? DatabaseKind::HighGo : engine;
+}
 
 QString literal(QString value) {
     if (value.contains(QChar(0))) fail("PostgreSQL 元数据包含非法字符。");
@@ -39,10 +44,10 @@ QueryResult read(Database& db, const QString& sql, const Cancellation& cancel,
     return result;
 }
 
-QString optionName(const QString& name) {
+QString optionName(const QString& name, DatabaseKind driver) {
     const auto pieces = name.split('.');
     QStringList quoted;
-    for (const auto& part : pieces) quoted << ident(part);
+    for (const auto& part : pieces) quoted << ident(part,driver);
     return quoted.join('.');
 }
 
@@ -52,35 +57,38 @@ QString privilege(const QJsonObject& entry) {
     if (!valid.contains(name)) fail("无法确认物化视图授权类型。");
     return name;
 }
-QString grantee(const QJsonObject& entry) {
-    return entry.value("public").toBool() ? QString("PUBLIC") : ident(entry.value("role").toString());
+QString grantee(const QJsonObject& entry, DatabaseKind driver = engine) {
+    return entry.value("public").toBool() ? QString("PUBLIC") : ident(entry.value("role").toString(),driver);
 }
-QString grant(const QString& name, const QJsonObject& entry) {
-    return "GRANT " + privilege(entry) + " ON TABLE " + name + " TO " + grantee(entry) +
+QString grant(const QString& name, const QJsonObject& entry, DatabaseKind driver = engine) {
+    return "GRANT " + privilege(entry) + " ON TABLE " + name + " TO " + grantee(entry,driver) +
         (entry.value("grantable").toBool() ? " WITH GRANT OPTION" : "");
 }
 
 QSet<QString> grants(const SourceDefinition& definition) {
     QSet<QString> keys;
     for (const auto& value : definition.creationContext.value("pgMatAcl").toArray())
-        keys.insert(grant(objectName(definition.node),value.toObject()));
+        keys.insert(grant(objectName(definition.node,identifierDriver(definition)),
+                          value.toObject(),identifierDriver(definition)));
     return keys;
 }
 
 QStringList indexes(const SourceDefinition& definition) {
     QStringList statements;
+    const auto driver = identifierDriver(definition);
     const auto entries = definition.creationContext.value("pgMatIndexes").toArray();
     for (const auto& entry : entries) {
         const auto index = entry.toObject();
         statements << index.value("definition").toString();
-        statements << "ALTER INDEX " + ident(definition.node.schema) + '.' + ident(index.value("name").toString()) +
-            " SET TABLESPACE " + ident(index.value("space").toString());
+        statements << "ALTER INDEX " + ident(definition.node.schema,driver) + '.' + ident(index.value("name").toString(),driver) +
+            " SET TABLESPACE " + ident(index.value("space").toString(),driver);
     }
     return statements;
 }
 
 QStringList attributes(const SourceDefinition& definition) {
-    const auto name = objectName(definition.node);
+    const auto driver = identifierDriver(definition);
+    const auto name = objectName(definition.node,driver);
     const auto context = definition.creationContext;
     QStringList clauses;
     if (context.contains("pgMatComment"))
@@ -88,12 +96,12 @@ QStringList attributes(const SourceDefinition& definition) {
     const auto columns = context.value("pgMatColumns").toArray();
     for (const auto& item : columns) {
         const auto column = item.toObject();
-        const auto col = ident(column.value("name").toString());
+        const auto col = ident(column.value("name").toString(),driver);
         if (column.contains("comment"))
             clauses << "COMMENT ON COLUMN " + name + '.' + col + " IS " + literal(column.value("comment").toString());
     }
     const auto cluster = context.value("pgMatClusterIndex").toString();
-    if (!cluster.isEmpty()) clauses << "ALTER MATERIALIZED VIEW " + name + " CLUSTER ON " + ident(cluster);
+    if (!cluster.isEmpty()) clauses << "ALTER MATERIALIZED VIEW " + name + " CLUSTER ON " + ident(cluster,driver);
     return clauses;
 }
 
@@ -255,6 +263,7 @@ SourceDefinition readPostgresMaterializedView(Database& db, const ConnectionProf
     const bool generic=isGenericJdbc(profile.driver) && genericJdbcViewDialect(node)==DatabaseKind::PostgreSQL;
     const bool jdbc=usesRenamedPostgresCatalog(profile.driver) || generic;
     const bool cloudberry=profile.driver==DatabaseKind::Cloudberry;
+    const bool highGo=profile.driver==DatabaseKind::HighGo;
     if ((!usesPostgresCatalogDdl(profile.driver) && !yugabyte && !jdbc) || node.kind != "materializedView")
         fail("请选择 PostgreSQL 兼容的物化视图。");
     const PostgresCatalogNames catalog(profile.driver);
@@ -271,14 +280,16 @@ SourceDefinition readPostgresMaterializedView(Database& db, const ConnectionProf
         sql.replace(markers,"?");
         return read(db,catalog.qualifyCatalogSql(sql),token,bindings,limit);
     };
+    const bool statistics = !highGo || truth(inspect(
+        "SELECT pg_catalog.to_regclass('pg_catalog.pg_statistic_ext') IS NOT NULL",cancel).rows.value(0).value(0));
     const auto identity = inspect( "SELECT pg_catalog.current_database(),n.nspname,c.relname,c.oid::text,"
         "pg_catalog.pg_get_viewdef(c.oid,false),pg_catalog.pg_get_userbyid(c.relowner),c.relispopulated,"
         "COALESCE(am.amname,''),COALESCE(s.spcname,''),pg_catalog.obj_description(c.oid,'pg_class'),"
         "EXISTS(SELECT 1 FROM pg_catalog.pg_depend d WHERE d.classid='pg_catalog.pg_class'::regclass "
         "AND d.objid=c.oid AND d.deptype IN ('e','x')) OR EXISTS(SELECT 1 FROM pg_catalog.pg_seclabel l "
-        "WHERE l.classoid='pg_catalog.pg_class'::regclass AND l.objoid=c.oid) OR EXISTS("
-        "SELECT 1 FROM pg_catalog.pg_statistic_ext e WHERE e.stxrelid=c.oid),c.relowner::text " +
-        QString(cloudberry ? ",pg_catalog.pg_get_table_distributedby(c.oid),"
+        "WHERE l.classoid='pg_catalog.pg_class'::regclass AND l.objoid=c.oid)" +
+        QString(statistics ? " OR EXISTS(SELECT 1 FROM pg_catalog.pg_statistic_ext e WHERE e.stxrelid=c.oid)" : "") +
+        ",c.relowner::text " + QString(cloudberry ? ",pg_catalog.pg_get_table_distributedby(c.oid),"
             "COALESCE((pg_catalog.to_jsonb(c)->>'relisivm')::bool,false),"
             "COALESCE((pg_catalog.to_jsonb(c)->>'relisdynamic')::bool,false),c.relpersistence::text " : "") +
         "FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace "
@@ -316,6 +327,7 @@ SourceDefinition readPostgresMaterializedView(Database& db, const ConnectionProf
     auto& context = result.creationContext;
     context = {{"pgMatOid",id},{"pgMatOwner",owner},{"pgMatOwnerId",ownerId},
                {"pgMatPopulated",populated},{"pgMatTablespace",tablespace}};
+    if (highGo) context["pgMatHighGoIdentifiers"] = true;
     if (!row.value(9).isNull()) context["pgMatComment"] = row.value(9).toString();
     const auto columns = inspect("SELECT a.attname,pg_catalog.col_description(a.attrelid,a.attnum),"
         "a.attstattarget>=0 OR a.attoptions IS NOT NULL OR a.attacl IS NOT NULL OR a.attstorage<>t.typstorage "
@@ -326,7 +338,7 @@ SourceDefinition readPostgresMaterializedView(Database& db, const ConnectionProf
     QJsonArray columnSettings;
     for (const auto& column : columns.rows) {
         const auto name = column.value(0).toString();
-        names << ident(name);
+        names << ident(name,profile.driver);
         QJsonObject settings{{"name",name}};
         if (!column.value(1).isNull()) settings["comment"] = column.value(1).toString();
         columnSettings << settings;
@@ -343,7 +355,7 @@ SourceDefinition readPostgresMaterializedView(Database& db, const ConnectionProf
         "CROSS JOIN LATERAL pg_catalog.pg_options_to_table(toast.reloptions) opt WHERE c.oid=$1::oid "
         "ORDER BY 1",cancel,{id},128);
     for (const auto& opt : storage.rows)
-        options << optionName(opt.value(0).toString()) + " = " + literal(opt.value(1).toString());
+        options << optionName(opt.value(0).toString(),profile.driver) + " = " + literal(opt.value(1).toString());
     QString refreshClause, advancedReason;
     if (profile.driver==DatabaseKind::PolarDbPostgres) {
         const auto ivm=inspect("SELECT EXISTS(SELECT 1 FROM pg_catalog.pg_extension WHERE extname='polar_ivm'),"
@@ -368,7 +380,7 @@ SourceDefinition readPostgresMaterializedView(Database& db, const ConnectionProf
             advancedReason="此库启用了 polar_ivm。定义可查看，替换请通过 PolarDB 原生工具保留刷新方式、日志和调度。";
         }
     }
-    auto spaceClause=" TABLESPACE "+ident(tablespace);
+    auto spaceClause=" TABLESPACE "+ident(tablespace,profile.driver);
     if (yugabyte) {
         const auto layout=inspect("SELECT is_colocated,pg_catalog.yb_is_database_colocated(false) "
             "FROM pg_catalog.yb_table_properties($1::oid)",cancel,{id});
@@ -395,8 +407,8 @@ SourceDefinition readPostgresMaterializedView(Database& db, const ConnectionProf
             (incremental ? "INCREMENTAL " : "")+"MATERIALIZED VIEW ";
         if (!placement.isEmpty()) distribution="\n"+placement;
     }
-    result.sql = materializedPrefix + objectName(node) + " (" + names.join(", ") + ")" +
-        (method.isEmpty() || yugabyte ? QString{} : " USING " + ident(method)) +
+    result.sql = materializedPrefix + objectName(node,profile.driver) + " (" + names.join(", ") + ")" +
+        (method.isEmpty() || yugabyte ? QString{} : " USING " + ident(method,profile.driver)) +
         (options.isEmpty() ? QString{} : " WITH (" + options.join(", ") + ")") +
         spaceClause+refreshClause+" AS\n"+query+(populated ? "\nWITH DATA" : "\nWITH NO DATA")+distribution+';';
 
@@ -444,17 +456,18 @@ SourceDefinition readPostgresMaterializedView(Database& db, const ConnectionProf
 
 QString postgresMaterializedViewScript(const SourceDefinition& definition) {
     auto statements = QStringList{definition.sql};
-    const auto name = objectName(definition.node);
-    statements << "ALTER MATERIALIZED VIEW " + name + " OWNER TO " + ident(definition.creationContext.value("pgMatOwner").toString());
+    const auto driver = identifierDriver(definition);
+    const auto name = objectName(definition.node,driver);
+    statements << "ALTER MATERIALIZED VIEW " + name + " OWNER TO " + ident(definition.creationContext.value("pgMatOwner").toString(),driver);
     statements << indexes(definition) << attributes(definition);
     for (const auto& entry : definition.creationContext.value("pgMatIndexes").toArray()) {
         const auto index = entry.toObject();
         if (index.contains("comment"))
-            statements << "COMMENT ON INDEX " + ident(definition.node.schema) + '.' + ident(index.value("name").toString()) +
+            statements << "COMMENT ON INDEX " + ident(definition.node.schema,driver) + '.' + ident(index.value("name").toString(),driver) +
                 " IS " + literal(index.value("comment").toString());
     }
     for (const auto& entry : definition.creationContext.value("pgMatAcl").toArray())
-        statements << grant(name,entry.toObject());
+        statements << grant(name,entry.toObject(),driver);
     for (auto& statement : statements) if (!statement.endsWith(';')) statement += ';';
     return statements.join("\n\n");
 }
@@ -478,7 +491,8 @@ SourceDesignResult replacePostgresMaterializedView(Database& db, const Connectio
             fail(before.creationContext.value("readOnlyReason").toString());
         const auto oldId = before.creationContext.value("pgMatOid").toString();
         if (oldId.toUInt() == 0) fail("请重新读取物化视图定义后保存。");
-        const auto name = objectName(node);
+        const auto driver = profile.driver;
+        const auto name = objectName(node,driver);
         const auto owner = before.creationContext.value("pgMatOwner").toString();
         const auto apply = [&](const QString& sql) { read(db,sql,cancel); };
         transaction = true;
@@ -488,11 +502,11 @@ SourceDesignResult replacePostgresMaterializedView(Database& db, const Connectio
         if (profile.driver==DatabaseKind::IvorySql)
             apply("SET LOCAL ivorysql.identifier_case_switch = normal");
         // A no-op owner assignment acquires the same relation lock used for DDL.
-        apply("ALTER MATERIALIZED VIEW " + name + " OWNER TO " + ident(owner));
+        apply("ALTER MATERIALIZED VIEW " + name + " OWNER TO " + ident(owner,driver));
         const auto fresh = readPostgresMaterializedView(db,profile,before.node,cancel);
         if (fresh.sql != before.sql || fresh.creationContext != before.creationContext)
             fail("物化视图定义、索引或权限已变化，请重新读取。");
-        apply("SET LOCAL ROLE " + ident(owner));
+        apply("SET LOCAL ROLE " + ident(owner,driver));
         apply("DROP MATERIALIZED VIEW " + name + " RESTRICT");
         if (generic) apply("SET LOCAL search_path = " + ident(node.schema) + ", pg_catalog");
         apply(statement);
@@ -505,16 +519,16 @@ SourceDesignResult replacePostgresMaterializedView(Database& db, const Connectio
         const auto desired = grants(before);
         for (const auto& entry : initial) {
             const auto permission = entry.toObject();
-            if (!desired.contains(grant(name,permission)))
-                apply("REVOKE " + privilege(permission) + " ON TABLE " + name + " FROM " + grantee(permission));
+            if (!desired.contains(grant(name,permission,driver)))
+                apply("REVOKE " + privilege(permission) + " ON TABLE " + name + " FROM " + grantee(permission,driver));
         }
-        for (const auto& entry : wanted) apply(grant(name,entry.toObject()));
+        for (const auto& entry : wanted) apply(grant(name,entry.toObject(),driver));
         for (const auto& ddl : indexes(before)) apply(ddl);
         for (const auto& ddl : attributes(before)) apply(ddl);
         for (const auto& entry : before.creationContext.value("pgMatIndexes").toArray()) {
             const auto index = entry.toObject();
             if (index.contains("comment"))
-                apply("COMMENT ON INDEX " + ident(node.schema) + '.' + ident(index.value("name").toString()) +
+                apply("COMMENT ON INDEX " + ident(node.schema,driver) + '.' + ident(index.value("name").toString(),driver) +
                     " IS " + literal(index.value("comment").toString()));
         }
         const auto rebuilt = readPostgresMaterializedView(db,profile,newNode,cancel);
