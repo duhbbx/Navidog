@@ -3568,8 +3568,14 @@ private slots:
         QVERIFY(coversNonNullUniqueKey(*ordinalFacts,keyPlan.logical.nodes.at(keyPlan.logical.root).outputs));
         QVERIFY(!compile(names.dialect,"SELECT * FROM pg_catalog.unnest(CAST('{1}' AS integer[])) "
                          "WITH ORDINALITY AS u(val,pos,extra)",{},&catalog,names)->ok());
-        QVERIFY(!compile(names.dialect,"SELECT * FROM pg_catalog.unnest(CAST('{x}' AS text[])) AS u",
-                         {},&catalog,names)->ok());
+        const std::string textExpansion = "SELECT u.element FROM "
+            "pg_catalog.unnest(CAST('{x,y,NULL}' AS text[])) AS u(element) ORDER BY u.element NULLS FIRST";
+        const auto nativeTextArray = compile(names.dialect, textExpansion, {}, &catalog, names);
+        QVERIFY(nativeTextArray->ok());
+        const auto emittedTextArray = generateSql(nativeTextArray->model, names.dialect);
+        QVERIFY(emittedTextArray.ok());
+        QCOMPARE(run(emittedTextArray.sql).rows, run(textExpansion).rows);
+        QVERIFY(!optimize(nativeTextArray->model).ok());
         run("DROP TABLE public.unnest_rule_owned");
     }catch(const std::exception &e){QFAIL(e.what());}}
     void nativeBernoulliPreservesSamplingAndTypedResults() {try {

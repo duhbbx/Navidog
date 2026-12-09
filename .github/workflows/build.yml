@@ -259,7 +259,7 @@ jobs:
           IMAGE: ${{ matrix.image }}
           EDITION: ${{ matrix.edition }}
         run: |
-          docker run --rm -e EDITION -e JAVA_HOME=/opt/quesail-jdk --mount "type=bind,src=$JAVA_HOME,dst=/opt/quesail-jdk,readonly" --mount "type=bind,src=$PWD,dst=/src" "$IMAGE" bash -ec '
+          docker run --rm -e EDITION -e LC_ALL=C.UTF-8 -e JAVA_HOME=/opt/quesail-jdk --mount "type=bind,src=$JAVA_HOME,dst=/opt/quesail-jdk,readonly" --mount "type=bind,src=$PWD,dst=/src" "$IMAGE" bash -ec '
             if [[ "$EDITION" == archlinux ]]; then
               pacman -Syu --noconfirm --needed cmake ninja python qt6-base qt6-5compat sqlite openssl postgresql-libs mariadb-libs libssh2 unixodbc ca-certificates hiredis
             else
