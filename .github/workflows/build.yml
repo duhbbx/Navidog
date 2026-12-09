@@ -237,7 +237,7 @@ jobs:
     if: github.event_name != 'workflow_dispatch' || inputs.platform == 'all' || inputs.platform == 'linux'
     name: Linux ${{ matrix.edition }} x64
     runs-on: ubuntu-24.04
-    timeout-minutes: 90
+    timeout-minutes: ${{ matrix.edition == 'rocky9' && 120 || 90 }}
     strategy:
       fail-fast: false
       matrix:
@@ -284,6 +284,9 @@ jobs:
               dnf -y "${repo_args[@]}" --setopt=install_weak_deps=False install gcc-c++ cmake ninja-build python3 pkgconf-pkg-config ca-certificates qt6-qtbase-devel qt6-qt5compat-devel qt6-qtwebsockets-devel sqlite-devel openssl-devel libpq-devel mariadb-connector-c-devel hiredis-devel libssh2-devel unixODBC-devel rpm-build file tar gzip dejavu-sans-mono-fonts
             else
               export DEBIAN_FRONTEND=noninteractive
+              if [[ "$EDITION" == ubuntu ]]; then
+                sed -i "s|http://security.ubuntu.com/ubuntu|http://archive.ubuntu.com/ubuntu|g" /etc/apt/sources.list.d/ubuntu.sources
+              fi
               apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=20 update
               apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=20 install -y --no-install-recommends build-essential cmake ninja-build python3 pkg-config ca-certificates qt6-base-dev qt6-qpa-plugins qt6-5compat-dev qt6-websockets-dev libsqlite3-dev libssl-dev libpq-dev default-libmysqlclient-dev libhiredis-dev libssh2-1-dev unixodbc-dev dpkg-dev file
             fi
