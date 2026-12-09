@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
 set -euo pipefail
 root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
-target="${1:?Usage: build-linux.sh ubuntu|debian|archlinux|uos|kylin}"
+target="${1:?Usage: build-linux.sh ubuntu|debian|archlinux|fedora|uos|kylin}"
 . /etc/os-release
 case "$target:$ID" in
   ubuntu:ubuntu|debian:debian) generator=DEB ;;
   archlinux:arch) generator=ARCH ;;
+  fedora:fedora) generator=RPM ;;
   uos:uos|uos:uniontech|kylin:kylin|kylin:kylinlinux|kylin:openkylin|kylin:neokylin)
     if command -v dpkg-shlibdeps >/dev/null; then generator=DEB
     elif command -v rpmbuild >/dev/null; then generator=RPM
@@ -55,6 +56,12 @@ if [[ "${QUESAIL_RELEASE_BUILD:-false}" == true ]]; then
   fi
 elif [[ "$generator" == ARCH ]]; then
   python3 "$root/scripts/package-linux.py" arch "$build_dir" "$package_dir" "$version"
+elif [[ "$target" == fedora ]]; then
+  installer="Quesail-$version-Fedora-$version_tag-$arch.rpm"
+  cpack --config "$build_dir/CPackConfig.cmake" -G RPM -B "$package_dir" \
+    -D "CPACK_RPM_FILE_NAME=$installer" \
+    -D "CPACK_RPM_PACKAGE_REQUIRES=qt6-qtbase-gui"
+  [[ "$(rpm -qp --queryformat '%{VERSION} %{ARCH}' "$package_dir/$installer")" == "$version $arch" ]]
 else
   cpack --config "$build_dir/CPackConfig.cmake" -G "$generator" -B "$package_dir" \
     -D "CPACK_SYSTEM_NAME=$target-$version_tag-$arch"

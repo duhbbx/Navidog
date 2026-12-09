@@ -163,7 +163,7 @@ struct ToolSetInfo {
     bool highRisk = false;
 };
 
-constexpr ToolSetInfo toolSets[]{
+const ToolSetInfo toolSets[]{
     {ToolSet::Metadata, "连接与对象", Icon::Tables, "发现已共享的连接，查看模式、表、字段、索引和约束。",
      "仅结构即可浏览已授权的元数据。", AgentPermission::Schema},
     {ToolSet::Sql, "SQL 查询", Icon::Query, "只读查询、数据抽样和结构化筛选。",

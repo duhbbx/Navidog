@@ -13,6 +13,7 @@ Quesail is a native database workbench built with C++ and Qt Widgets. Manage con
 
 [0.57.43 TiDB object operations and table constraints](docs/release-0.57.43.md)
 
+- [0.59.27 Fedora RPM packages](docs/release-0.59.27.md)
 - [0.59.26 Restore compatibility with older Qt builds](docs/release-0.59.26.md)
 - [0.59.25 Generate catalog CREATE and DROP drafts](docs/release-0.59.25.md)
 - [0.59.24 Fix HighGo routine and package catalogs](docs/release-0.59.24.md)

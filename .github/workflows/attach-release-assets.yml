@@ -79,6 +79,8 @@ jobs:
                   Quesail-debian-x64) filename="Quesail-$version-Debian-13-amd64.deb" ;;
                   *) exit 1 ;;
                 esac ;;
+              "Quesail-$version-Fedora-"*.rpm)
+                [[ "$artifact" == Quesail-fedora-x64 && "$filename" =~ ^Quesail-$vendor_version-Fedora-[0-9]+-x86_64[.]rpm$ ]] || exit 1 ;;
               "Quesail-$version-"*.zip|"Quesail-$version-"*.pkg|"Quesail-$version-"*.exe|"Quesail-$version-"*.tar.gz|"Quesail-$version-"*.tar.gz.sha256|"quesail-$version-"*.pkg.tar.zst) ;;
               *) continue ;;
             esac

@@ -35,7 +35,7 @@ struct Preset {
     Icon icon = Icon::Network;
 };
 
-constexpr Preset presets[] = {
+const Preset presets[] = {
     {"自定义接口", AiApi::ChatCompletions, "", true, AiProviderKind::Api, Icon::Settings},
     {"OpenAI", AiApi::OpenAiResponses, "https://api.openai.com/v1/responses", true},
     {"Anthropic (Claude)", AiApi::AnthropicMessages, "https://api.anthropic.com/v1/messages", true},

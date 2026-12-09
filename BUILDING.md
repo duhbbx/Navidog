@@ -8,6 +8,7 @@
 | Windows 7 SP1、8、10、11 x64 | ZIP 内为 `quesail.exe` 和运行库 | Setup EXE |
 | Ubuntu 24.04、Debian 13 x64 | TAR.GZ 内运行 `Quesail` | DEB |
 | Arch Linux x64 | TAR.GZ 内运行 `Quesail` | `.pkg.tar.zst` |
+| Fedora 44 x86_64 | TAR.GZ 内运行 `Quesail` | RPM |
 | 统信 UOS、麒麟 | 在目标发行版打包的 TAR.GZ | 目标发行版的 DEB 或 RPM |
 | HarmonyOS GUI | — | Qt 技术预览版生成的 HAP |
 | HarmonyOS SQL 工具 | NDK 原生命令行工具 TAR.GZ | — |
@@ -56,11 +57,14 @@ scripts\build-windows7.cmd 8
 ./scripts/build-linux.sh ubuntu
 ./scripts/build-linux.sh debian
 ./scripts/build-linux.sh archlinux
+./scripts/build-linux.sh fedora
 ./scripts/build-linux.sh uos -DCMAKE_PREFIX_PATH=/path/to/Qt
 ./scripts/build-linux.sh kylin -DCMAKE_PREFIX_PATH=/path/to/Qt
 ```
 
-每条命令都在对应发行版上运行。生成 DEB 包需要安装 `dpkg-dev` 和 `file`。UOS 与麒麟的产物绑定构建机的架构、系统库和 Qt ABI。用 GitHub Actions 时，注册带 `uos` 或 `kylin` 标签的 Linux 自托管 Runner，并预装上述工具及本发行版的 DEB 或 RPM 打包工具。
+每条命令都在对应发行版上运行。生成 DEB 包需要 `dpkg-dev` 和 `file`，生成 Fedora 的 RPM 需要 `rpm-build`。Fedora 包可通过 `dnf install` 安装，依赖由 Fedora 软件源或内网镜像提供。
+
+UOS 与麒麟的产物绑定构建机的架构、系统库和 Qt ABI。用 GitHub Actions 时，注册带 `uos` 或 `kylin` 标签的 Linux 自托管 Runner，并预装上述工具及本发行版的 DEB 或 RPM 打包工具。
 
 ### 发布到 GitHub Releases
 
