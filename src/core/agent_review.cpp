@@ -7,6 +7,7 @@
 #include "quesail/query_safety.hpp"
 #include "quesail/secret_store.hpp"
 #include "quesail/sql/compiler/conversion.hpp"
+#include "quesail/sql/compiler/script_context.hpp"
 #include <QDateTime>
 #include <QFileInfo>
 #include <QJsonDocument>
@@ -15,6 +16,7 @@
 
 namespace quesail {
 namespace {
+namespace sc = sql::compiler;
 constexpr auto reviewStore = "agent-sql-review-v2";
 constexpr int queueLimit = 24;
 constexpr int queueBytes = 4 * 1024 * 1024;
@@ -67,21 +69,19 @@ bool usesHighGoSynonymSyntax(std::string_view source) {
     return head.value(index) == "SYNONYM";
 }
 
-QString routineDefinitionError(const sql::compiler::DialectProfile &dialect,
-                               const sql::compiler::LanguageOptions &options,
-                               const QString &database, const QString &schema, const QString &expected,
-                               std::string_view source, AgentPermission permission) {
-    namespace sc = sql::compiler;
+QString routineDefinitionError(const sc::LanguageOptions &options, sc::NameResolutionContext names,
+                               const QString &expected, std::string_view source, AgentPermission permission,
+                               sc::ScriptContext *declarations) {
     if (permission != AgentPermission::FullAccess)
         return QStringLiteral("创建函数、存储过程等对象需要当前范围的「完全访问」授权。");
-    const auto routine = sc::compileRoutine(dialect.dialect, std::string(source), options, nullptr,
-        {database.toStdString(), schema.toStdString(), dialect.dialect, {}});
+    const auto dialect = names.dialect;
+    const auto routine = sc::compileRoutine(dialect, std::string(source), options, declarations, std::move(names));
     if (!routine.ok())
         return routine.diagnostics.empty() ? QStringLiteral("过程定义语法校验未通过。") :
             syntaxError(sc::SourceBuffer(std::string(source)), routine.diagnostics.front());
     const auto &ast = routine.ast;
     if (ast.name.empty() || ast.anonymousBlock || ast.action == sc::RoutineDefinitionAction::Alter || ast.definer ||
-        (dialect.dialect == sc::Dialect::PostgreSQL && ast.securityDefiner))
+        (dialect == sc::Dialect::PostgreSQL && ast.securityDefiner))
         return QStringLiteral("此过程定义的执行方式无法限定在当前授权范围。请在查询页核对后运行。");
     const auto scoped = [&expected](const std::vector<std::string> &name) {
         return name.size() < 2 || (name.size() == 2 && QString::fromStdString(name.front()) == expected);
@@ -89,7 +89,7 @@ QString routineDefinitionError(const sql::compiler::DialectProfile &dialect,
     const auto scopeError = QStringLiteral("对象超出当前授权范围（%1）。").arg(expected);
     if (!scoped(ast.name))
         return scopeError;
-    if ((dialect.dialect == sc::Dialect::PostgreSQL || dialect.dialect == sc::Dialect::Oracle) && ast.name.size() != 2)
+    if ((dialect == sc::Dialect::PostgreSQL || dialect == sc::Dialect::Oracle) && ast.name.size() != 2)
         return QStringLiteral("请使用当前模式限定对象名（%1）。").arg(expected);
     if ((ast.mySqlTrigger && !scoped(ast.mySqlTrigger->header.target)) ||
         (ast.damengTrigger && !scoped(ast.damengTrigger->relation)))
@@ -101,7 +101,7 @@ QString routineDefinitionError(const sql::compiler::DialectProfile &dialect,
         for (const auto &query : node.code) {
             // The Oracle compiler lowers scalar expressions to SELECT ... FROM SYS.DUAL.
             const auto scopedTable = [&](const auto &table) {
-                return scoped(table.name) || (dialect.dialect == sc::Dialect::Oracle &&
+                return scoped(table.name) || (dialect == sc::Dialect::Oracle &&
                     query.kind == sc::StatementKind::Select && table.name.size() == 2 &&
                     table.name[0] == "SYS" && table.name[1] == "DUAL");
             };
@@ -123,11 +123,15 @@ QString routineDefinitionError(const sql::compiler::DialectProfile &dialect,
             }
         }
     }
+    if (declarations)
+        if (const auto error = declarations->observe(routine))
+            return syntaxError(sc::SourceBuffer(std::string(source)), *error);
     return {};
 }
 
 QString proposedStatementError(const ConnectionProfile &profile, const QString &database, const QString &schema,
-                              std::string_view source, AgentPermission permission) {
+                              std::string_view source, AgentPermission permission, sc::ScriptContext *declarations,
+                              std::unique_ptr<sc::Compilation> &parsed) {
     const auto driver = profile.driver;
     const auto versions = compilerServerVersions(profile);
     auto dialect = compilerProfileFor(driver, versions);
@@ -148,17 +152,24 @@ QString proposedStatementError(const ConnectionProfile &profile, const QString &
     const auto scopeError = QStringLiteral("对象超出当前授权范围（%1）。").arg(expected);
     if (driver == DatabaseKind::HighGo && !agentPostgresUserSchema(driver, expected))
         return scopeError;
-    if (driver == DatabaseKind::HighGo && usesHighGoSynonymSyntax(source))
+    if (driver == DatabaseKind::HighGo && usesHighGoSynonymSyntax(source)) {
         dialect = sql::compiler::DialectProfile{sql::compiler::Dialect::Oracle};
+        declarations = nullptr;
+    }
     sql::compiler::LanguageOptions options;
     options.extension = dialect->extension;
     options.setServerVersions(versions);
+    sc::NameResolutionContext names{database.toStdString(), schema.toStdString(), dialect->dialect};
+    if (declarations) {
+        names.schema = expected.toStdString();
+        names = declarations->namesAtStatement(std::move(names));
+    }
     const auto script = scriptDialect(driver);
     if (driver != DatabaseKind::SQLite && sql::isCompoundDefinition(source, script) &&
         !sql::isCreateTrigger(source, script) && !sql::isPackageSpecification(source, sql::Dialect::Oracle))
-        return routineDefinitionError(*dialect, options, database, schema, expected, source, permission);
+        return routineDefinitionError(options, std::move(names), expected, source, permission, declarations);
 
-    const auto parsed = sql::compiler::compile(dialect->dialect, std::string(source), options);
+    parsed = sc::compile(dialect->dialect, std::string(source), options, declarations, std::move(names));
     if (!parsed->syntaxValid || parsed->statements.size() != 1) {
         if (parsed->diagnostics.empty())
             return QStringLiteral("语法校验未通过。");
@@ -371,11 +382,23 @@ ScriptCheck proposedScript(const QString &workspace, const QJsonObject &policy, 
         const auto spans = sql::splitStatements(source, dialect, {scriptBytes, std::size_t(agentReviewStatementLimit(permission, preferences.sqlStatementLimit))});
         if (spans.empty())
             return {0, QStringLiteral("脚本中没有可执行的 SQL 语句。")};
+        std::optional<sc::ScriptContext> declarations;
+        if (agentUsesPostgresSql(profile.driver))
+            declarations.emplace(sc::Dialect::PostgreSQL, nullptr, sc::NameResolutionContext{
+                database.toStdString(), (schema.isEmpty() ? QStringLiteral("public") : schema).toStdString(),
+                sc::Dialect::PostgreSQL});
         int number = 0;
         for (const auto &span : spans) {
             ++number;
-            const auto error = proposedStatementError(profile, database, schema,
-                                                      sql::statementSource(source, span, dialect), permission);
+            std::unique_ptr<sc::Compilation> parsed;
+            auto error = proposedStatementError(profile, database, schema,
+                sql::statementSource(source, span, dialect), permission, declarations ? &*declarations : nullptr, parsed);
+            if (error.isEmpty() && declarations && parsed && parsed->dialect == sc::Dialect::PostgreSQL && parsed->ok())
+                for (const auto root : parsed->model.roots)
+                    if (const auto diagnostic = declarations->observe(parsed->model, root)) {
+                        error = syntaxError(parsed->source, *diagnostic);
+                        break;
+                    }
             if (!error.isEmpty())
                 return {0, QStringLiteral("第 %1 条 SQL · %2").arg(number).arg(error)};
         }

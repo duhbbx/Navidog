@@ -151,6 +151,22 @@ LexResult lex(std::string_view s, Dialect dialect) {
 }
 bool isCreateTrigger(std::string_view source,Dialect dialect) {
     const auto parsed=lex(source,dialect);if(!parsed.diagnostics.empty())return false;
+    if (dialect == Dialect::PostgreSQL) {
+        auto token = parsed.tokens.begin();
+        const auto eat = [&](std::string_view keyword) {
+            while (token != parsed.tokens.end() && token->kind == TokenKind::Comment) ++token;
+            if (token == parsed.tokens.end() || token->kind != TokenKind::Word) return false;
+            const auto word = source.substr(token->begin, token->end - token->begin);
+            if (word.size() != keyword.size() || !std::equal(word.begin(), word.end(), keyword.begin(),
+                    [](unsigned char a, char b) { return std::toupper(a) == b; }))
+                return false;
+            ++token;
+            return true;
+        };
+        if (!eat("CREATE") || (eat("OR") && !eat("REPLACE"))) return false;
+        if (!eat("CONSTRAINT")) eat("EVENT");
+        return eat("TRIGGER");
+    }
     bool first=true;int count=0;
     for(auto t:parsed.tokens){if(t.kind==TokenKind::Comment)continue;auto text=std::string(source.substr(t.begin,t.end-t.begin));std::transform(text.begin(),text.end(),text.begin(),[](unsigned char c){return std::toupper(c);});
         if(first){if(text!="CREATE")return false;first=false;continue;}

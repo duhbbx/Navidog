@@ -910,6 +910,43 @@ private slots:
         QVERIFY(validationError(ddl + ";\n" + block).startsWith("第 2 条 SQL · DO 匿名块"));
         const auto approved = validationError(script);
         QVERIFY2(approved.isEmpty(), qPrintable(approved));
+        const QString generatedObjects = QString::fromUtf8(R"SQL(
+CREATE SEQUENCE app.demo_obj_seq START WITH 1 INCREMENT BY 1;
+CREATE TABLE app.demo_obj_main (
+    id bigint PRIMARY KEY DEFAULT nextval('app.demo_obj_seq'),
+    code varchar(32) NOT NULL UNIQUE,
+    status char(1) NOT NULL DEFAULT 'A',
+    created_at timestamp NOT NULL DEFAULT current_timestamp
+);
+CREATE TABLE app.demo_obj_detail (
+    id bigint PRIMARY KEY,
+    main_id bigint NOT NULL REFERENCES app.demo_obj_main(id),
+    qty integer NOT NULL DEFAULT 1
+);
+CREATE INDEX ix_demo_obj_detail_main_id ON app.demo_obj_detail (main_id);
+COMMENT ON TABLE app.demo_obj_main IS '示例主表';
+COMMENT ON COLUMN app.demo_obj_main.code IS '业务编码';
+CREATE VIEW app.v_demo_obj_main AS SELECT id, code FROM app.demo_obj_main WHERE status = 'A';
+CREATE FUNCTION app.fn_demo_obj_total(p_main_id bigint) RETURNS numeric
+LANGUAGE sql AS $$
+    SELECT coalesce(sum(d.qty), 0) FROM app.demo_obj_detail d
+    WHERE d.main_id = p_main_id;
+$$;
+CREATE FUNCTION app.trg_demo_obj_main_bi() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    NEW.created_at := coalesce(NEW.created_at, current_timestamp);
+    RETURN NEW;
+END;
+$$;
+CREATE TRIGGER trg_demo_obj_main_bi BEFORE INSERT ON app.demo_obj_main
+FOR EACH ROW EXECUTE FUNCTION app.trg_demo_obj_main_bi();
+)SQL");
+        const auto generatedError = validationError(generatedObjects);
+        QVERIFY2(generatedError.isEmpty(), qPrintable(generatedError));
+        auto badColumn = generatedObjects;
+        badColumn.replace("sum(d.qty)", "sum(d.missing_qty)");
+        const auto columnError = validationError(badColumn);
+        QVERIFY2(columnError.contains("第 8 条 SQL") && columnError.contains("missing_qty"), qPrintable(columnError));
         const QString comment = "COMMENT ON TABLE app.agent_items IS 'A demo; with punctuation'";
         const QString commentedTable = ddl + ";\n" + comment;
         const QString alterSequence = "ALTER SEQUENCE app.agent_id_seq INCREMENT BY -2 CACHE 5";
