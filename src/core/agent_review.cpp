@@ -50,7 +50,7 @@ QString syntaxError(const sql::compiler::SourceBuffer &buffer, const sql::compil
     return detail;
 }
 
-bool usesHighGoOracleObjectSyntax(std::string_view source) {
+bool usesHighGoSynonymSyntax(std::string_view source) {
     QStringList head;
     for (const auto &token : sql::lex(source, sql::Dialect::PostgreSQL).tokens) {
         if (token.kind == sql::TokenKind::Comment)
@@ -64,7 +64,7 @@ bool usesHighGoOracleObjectSyntax(std::string_view source) {
     int index = head.value(1) == "OR" && head.value(2) == "REPLACE" ? 3 : 1;
     if (head.value(index) == "EDITIONABLE" || head.value(index) == "NONEDITIONABLE")
         ++index;
-    return head.value(index) == "PACKAGE" || head.value(index) == "SYNONYM";
+    return head.value(index) == "SYNONYM";
 }
 
 QString routineDefinitionError(const sql::compiler::DialectProfile &dialect,
@@ -148,8 +148,7 @@ QString proposedStatementError(const ConnectionProfile &profile, const QString &
     const auto scopeError = QStringLiteral("对象超出当前授权范围（%1）。").arg(expected);
     if (driver == DatabaseKind::HighGo && !agentPostgresUserSchema(driver, expected))
         return scopeError;
-    // HighGo uses PostgreSQL for ordinary SQL and Oracle grammar for packages and synonyms.
-    if (driver == DatabaseKind::HighGo && usesHighGoOracleObjectSyntax(source))
+    if (driver == DatabaseKind::HighGo && usesHighGoSynonymSyntax(source))
         dialect = sql::compiler::DialectProfile{sql::compiler::Dialect::Oracle};
     sql::compiler::LanguageOptions options;
     options.extension = dialect->extension;
@@ -404,7 +403,7 @@ QJsonObject proposalTool(const QString &workspace) {
         "Submit one SQL approval request in Quesail. Data Write accepts bounded DML. Full Access also accepts "
         "supported CREATE and DROP statements for scoped tables, views, materialized views, indexes, sequences, "
         "triggers, functions, procedures and other recognized dialect objects. Qualify routine and package names "
-        "with the selected schema. For HighGo Oracle-compatible packages, place / on its own line after each definition. "
+        "with the selected schema. "
         "On PostgreSQL and HighGo, Full Access also permits schema-qualified "
         "COMMENT ON for tables, columns, views, materialized views, indexes and sequences, CREATE MATERIALIZED VIEW, "
         "and ALTER SEQUENCE with supported constant options in the selected user schema. "

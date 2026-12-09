@@ -959,6 +959,15 @@ private slots:
             const auto error = validationError(statement);
             QVERIFY2(error.isEmpty(), qPrintable(statement + '\n' + error));
         }
+        QString generatedPackage = package + body;
+        generatedPackage.replace("\"app\".", "app.");
+        generatedPackage.replace("\n/\n", "\n");
+        const auto packageError = validationError(generatedPackage);
+        QVERIFY2(packageError.isEmpty(), qPrintable(packageError));
+        QVERIFY(validationError(generatedPackage + "DROP TABLE other.agent_items;").contains("第 3 条 SQL · 对象超出"));
+        auto foreignPackage = generatedPackage;
+        foreignPackage.replace("BEGIN RETURN 1;", "BEGIN DELETE FROM other.agent_items; RETURN 1;");
+        QVERIFY(validationError(foreignPackage).contains("第 2 条 SQL · 对象超出"));
         QVERIFY(validationError("DROP FUNCTION app.agent_total(), other.agent_total()").contains("授权范围"));
         QVERIFY(validationError("DROP SCHEMA other CASCADE").contains("授权范围"));
         QVERIFY(validationError("DROP DATABASE reporting").contains("语句类型暂不支持"));

@@ -124,6 +124,7 @@ public:
   using Parser::Parser;
 
 protected:
+  std::optional<Statement> dialectStatement() override;
   std::pair<std::string, int> binaryOperator() const override;
   DmlGrammar dmlGrammar() const override;
   void lockingRead(SelectStatement &) override;

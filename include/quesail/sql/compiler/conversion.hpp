@@ -575,6 +575,8 @@ struct RoutineAst {
 // Oracle anonymous PL/SQL blocks use the same procedural parser.
 bool isRoutineStart(Dialect, const std::vector<Token> &, std::size_t index = 0);
 bool isRoutineStart(DialectProfile, const std::vector<Token> &, std::size_t index = 0);
+// End offset of a HighGo package specification or body at the start of a script.
+std::optional<std::size_t> highGoPackageDefinitionEnd(std::string_view);
 struct ProceduralModelNode {
   ProceduralAstNode syntax;
   ModelProgram code; // Scalar projection or complete embedded SQL statement.

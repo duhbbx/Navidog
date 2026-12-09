@@ -503,6 +503,8 @@ const std::unordered_map<std::string, Entries> &registry() {
     addProfile(edb, "SYSDATE", scalar, 0, 0, FunctionVolatility::Stable,
                std::make_shared<const SqlType>(edbSystemDate), false);
     addProfile(edb, "NVL", scalar, 2, 2, FunctionVolatility::Immutable, {}, false);
+    addProfile({Dialect::PostgreSQL, SqlExtension::HighGo}, "NVL", scalar, 2, 2,
+               FunctionVolatility::Immutable, {}, false);
     addProfile(edb, "NVL2", scalar, 3, 3, FunctionVolatility::Immutable, {}, false);
     addProfile(edb, "DECODE", scalar, 3, many, FunctionVolatility::Immutable, {}, false);
     addProfile(edb, "SYS_CONNECT_BY_PATH", scalar, 2, 2, FunctionVolatility::Immutable, text, false);

@@ -557,10 +557,12 @@ std::size_t statementEndIndex(DialectProfile profile, const std::vector<Token> &
   bool trigger = dialect == Dialect::SQLite && word(start, "CREATE") &&
       (word(start+1, "TRIGGER") || ((word(start+1, "TEMP") || word(start+1, "TEMPORARY")) && word(start+2, "TRIGGER")));
   bool package=false;
-  if ((dialect == Dialect::Oracle || profile.extension == SqlExtension::EdbAdvancedServer) && word(start, "CREATE")) {
+  if ((dialect == Dialect::Oracle || profile.extension == SqlExtension::EdbAdvancedServer ||
+       profile.extension == SqlExtension::HighGo) && word(start, "CREATE")) {
     auto next=start+1;
     if(word(next,"OR") && word(next+1,"REPLACE"))next+=2;
-    if (dialect == Dialect::Oracle && (word(next,"EDITIONABLE") || word(next,"NONEDITIONABLE"))) ++next;
+    if (profile.extension != SqlExtension::EdbAdvancedServer &&
+        (word(next,"EDITIONABLE") || word(next,"NONEDITIONABLE"))) ++next;
     package=word(next,"PACKAGE") && !word(next+1,"BODY");
   }
   if(mysqlFamily(dialect) && word(start,"CREATE")) {
@@ -609,6 +611,34 @@ std::size_t scriptStatementEnd(DialectProfile profile, const std::vector<Token> 
   return tokens[next].range.end;
 }
 } // namespace
+
+std::optional<std::size_t> highGoPackageDefinitionEnd(std::string_view source) {
+  LanguageOptions options;
+  options.extension = SqlExtension::HighGo;
+  if (source.size() > options.limits.sourceBytes) return {};
+  Compilation lexer(Dialect::PostgreSQL, std::string(source), options, "<package>");
+  lex(lexer, false, true);
+  if (!lexer.diagnostics.empty()) return {};
+  std::vector<Token> tokens;
+  for (const auto &token : lexer.tokens)
+    if (token.kind != TokenKind::Comment) tokens.push_back(token);
+  const auto word = [&](std::size_t i, std::string_view value) {
+    return i < tokens.size() && tokens[i].kind == TokenKind::Word && asciiUpper(tokens[i].value) == value;
+  };
+  if (!word(0, "CREATE")) return {};
+  std::size_t object = word(1, "OR") && word(2, "REPLACE") ? 3 : 1;
+  if (word(object, "EDITIONABLE") || word(object, "NONEDITIONABLE")) ++object;
+  if (!word(object, "PACKAGE")) return {};
+  if (isRoutineStart({Dialect::PostgreSQL, options.extension}, tokens)) {
+    const auto parsed = parseRoutineForCompletion(Dialect::PostgreSQL, std::string(source), options,
+                                                  nullptr, false, nullptr, nullptr);
+    if (parsed.ast.oraclePackageBody && parsed.ast.origin.end) return parsed.ast.origin.end;
+    return {};
+  }
+  const auto index = statementEndIndex({Dialect::PostgreSQL, options.extension}, tokens, 0);
+  if (index < tokens.size() && statementSeparator(tokens[index])) return tokens[index].range.end;
+  return {};
+}
 
 bool sqlServerControlSyntax(const std::vector<Token> &tokens, std::size_t start, std::size_t end,
                             const LanguageOptions &options) {
@@ -981,6 +1011,7 @@ ScriptCheckResult checkSqlScript(Dialect dialect, std::string source,
                                                         begin + expression.origin.begin + expression.value.size()});
     };
     const bool routineStart = isRoutineStart({dialect, options.extension}, tokens, i);
+    bool highGoPackage = false;
     bool controlBatch = false;
     if (dialect == Dialect::SQLServer && begin >= scannedBatch) {
       scannedBatch = batch == separators.end() ? normalized.size() : *batch;
@@ -1017,6 +1048,7 @@ ScriptCheckResult checkSqlScript(Dialect dialect, std::string source,
           for (const auto &node : routine.model.nodes) recordReturningModifiers(node.code);
       }
       errors = routine.diagnostics;
+      highGoPackage = options.extension == SqlExtension::HighGo && routine.ast.oraclePackageBody.has_value();
       shift(routine.runtimeDiagnostics, begin);
       for (auto &warning : routine.runtimeDiagnostics)
         if (result.runtimeDiagnostics.size() < std::max<std::size_t>(1, options.limits.diagnostics))
@@ -1039,9 +1071,11 @@ ScriptCheckResult checkSqlScript(Dialect dialect, std::string source,
                        activeCatalog, context.namesAtStatement(names));
       if (dialect == Dialect::Oracle && options.extension == SqlExtension::None) recordReturningModifiers(c->model);
       for (const auto &statement : c->statements)
-        if (const auto &package = statement.package)
+        if (const auto &package = statement.package) {
+          highGoPackage |= options.extension == SqlExtension::HighGo && !package->drop;
           for (const auto &member : package->declarations)
             recordMacro(member.oracleSqlMacro);
+        }
       errors = c->diagnostics;
       if (dialect == Dialect::SQLServer && c->statements.size() > 1) {
         result.statements += c->statements.size() - 1;
@@ -1076,6 +1110,16 @@ ScriptCheckResult checkSqlScript(Dialect dialect, std::string source,
     result.metadataUsed |= catalog && catalog->current();
     while (i < tokens.size() && tokens[i].range.begin < end)
       ++i;
+    if (highGoPackage && i < tokens.size() && tokens[i].kind == TokenKind::Symbol && tokens[i].value == "/") {
+      const auto slash = tokens[i].range.begin;
+      const auto line = normalized.find_last_of('\n', slash - 1);
+      const auto lineStart = line == std::string::npos ? 0 : line + 1;
+      const auto tail = normalized.find('\n', slash);
+      if (normalized.find_first_not_of(" \t\r", lineStart) == slash &&
+          normalized.substr(slash + 1, tail == std::string::npos ? tail : tail - slash - 1)
+              .find_first_not_of(" \t\r") == std::string::npos)
+        ++i;
+    }
     if (end <= begin) {
       result.complete = false;
       break;

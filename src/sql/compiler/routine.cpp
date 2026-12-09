@@ -5163,8 +5163,9 @@ class RoutineParser {
 
   void oraclePackageBody() {
     auto &package = out.ast.oraclePackageBody.emplace();
-    if (!out.ast.edbSpl && eat("EDITIONABLE")) package.edition = PackageEdition::Editionable;
-    else if (!out.ast.edbSpl && eat("NONEDITIONABLE")) package.edition = PackageEdition::NonEditionable;
+    const bool edition = !out.ast.edbSpl || lexed.options.extension == SqlExtension::HighGo;
+    if (edition && eat("EDITIONABLE")) package.edition = PackageEdition::Editionable;
+    else if (edition && eat("NONEDITIONABLE")) package.edition = PackageEdition::NonEditionable;
     need("PACKAGE");
     need("BODY");
     if (completionSite) {
@@ -5895,8 +5896,11 @@ public:
       }
       const auto packageOffset = is("EDITIONABLE") || is("NONEDITIONABLE") ? 1u : 0u;
       const bool edbPackage = edbProfile() && is("PACKAGE") && is("BODY", 1);
-      if (edbPackage || (lexed.dialect == Dialect::Oracle && is("PACKAGE", packageOffset) && is("BODY", packageOffset + 1))) {
-        out.ast.edbSpl = edbPackage;
+      const bool highGoPackage = lexed.options.extension == SqlExtension::HighGo &&
+          is("PACKAGE", packageOffset) && is("BODY", packageOffset + 1);
+      if (edbPackage || highGoPackage ||
+          (lexed.dialect == Dialect::Oracle && is("PACKAGE", packageOffset) && is("BODY", packageOffset + 1))) {
+        out.ast.edbSpl = edbPackage || highGoPackage;
         oraclePackageBody();
         out.model.syntax = out.ast;
         return out;
@@ -7710,7 +7714,8 @@ void lower(RoutineCompilation &out, const std::string &source,
           context.routines.push_back(declaration);
         }
       }
-      if (postgresSql)
+      const bool highGoPackage = out.ast.extension == SqlExtension::HighGo && out.ast.oraclePackageBody.has_value();
+      if (postgresSql || highGoPackage)
         context.localPolicy = LocalNamePolicy::PreferColumns;
       else if (!scalar || postgresScalar)
         context.localPolicy = (out.ast.dialect == Dialect::Oracle || out.ast.firebirdModule)
@@ -7756,7 +7761,7 @@ void lower(RoutineCompilation &out, const std::string &source,
             const bool writable = routineSymbolWritable({out.ast.dialect, out.ast.extension}, symbol);
             if (!spelling.empty() && visible.insert(spelling).second)
               context.locals.push_back({{spelling}, id, valueType, typed, record, recordDefinition,
-                                        cursorQuery && symbol.kind == SymbolKind::CursorParameter,
+                                        highGoPackage || (cursorQuery && symbol.kind == SymbolKind::CursorParameter),
                                         writable, collection});
             if (triggerCondition && damengRow(id) && (spelling == ":OLD" || spelling == ":NEW"))
               context.locals.push_back({{spelling.substr(1)}, id, valueType, typed, record, recordDefinition});
@@ -9026,7 +9031,7 @@ bool isRoutineStart(DialectProfile profile, const std::vector<Token> &tokens, st
   }
   if (profile.extension == SqlExtension::EdbAdvancedServer && keyword(index, "PACKAGE") && keyword(index + 1, "BODY"))
     return true;
-  if (dialect == Dialect::Oracle) {
+  if (dialect == Dialect::Oracle || profile.extension == SqlExtension::HighGo) {
     const auto package = index + (keyword(index, "EDITIONABLE") || keyword(index, "NONEDITIONABLE") ? 1 : 0);
     if (keyword(package, "PACKAGE") && keyword(package + 1, "BODY")) return true;
   }

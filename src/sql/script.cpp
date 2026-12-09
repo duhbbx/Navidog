@@ -1,4 +1,5 @@
 #include "quesail/sql.hpp"
+#include "quesail/sql/compiler/conversion.hpp"
 #include "quesail/sql/firebird_terminator.hpp"
 #include "quesail/sql/sqlserver_control.hpp"
 #include <algorithm>
@@ -201,6 +202,7 @@ std::vector<StatementSpan> splitStatements(std::string_view source,Dialect diale
         return upper(source.substr(token.begin,token.end-token.begin));
     };
     bool plsqlUseSlash = false;
+    bool postgresPackageEnded = false, postgresPackageNeedsSlash = false;
     bool firebirdAtStatementStart = dialect == Dialect::Firebird;
     bool firebirdModule = false, firebirdModuleBody = false, firebirdModuleEnded = false, firebirdLocalRoutine = false;
     std::size_t firebirdBlocks = 0;
@@ -275,10 +277,15 @@ std::vector<StatementSpan> splitStatements(std::string_view source,Dialect diale
                 }
             }
             if(dialect==Dialect::MySQL && word.rfind("DELIMITER",0)==0 && line.size()>9 && std::isspace(static_cast<unsigned char>(line[9]))){if(content(start,i))throw std::runtime_error("DELIMITER 前的 SQL 缺少结束符");auto value=line.substr(10);while(!value.empty() && std::isspace(static_cast<unsigned char>(value.front())))value.remove_prefix(1);while(!value.empty() && std::isspace(static_cast<unsigned char>(value.back())))value.remove_suffix(1);if(value.empty() || value.size()>16 || value.find_first_of(" \t\r\n'\"`")!=std::string_view::npos)throw std::runtime_error("DELIMITER 结束符无效");delimiter=std::string(value);start=lineEnd;i=lineEnd;continue;}
-            bool slash=(plsqlUseSlash || dialect==Dialect::Oracle || (exasol && (exasolFunction || (exasolEnded && !content(start,i)))) || (dialect==Dialect::PostgreSQL && isPackageDefinition(source.substr(start,i-start),Dialect::Oracle))) && !line.empty() && line[0]=='/' && white(line.substr(1));bool go=dialect==Dialect::SQLServer && word.size()>=2 && word.substr(0,2)=="GO" && white(line.substr(2));if(slash || go){
+            const bool packageSlash = dialect == Dialect::PostgreSQL && !line.empty() && line[0] == '/' &&
+                ((postgresPackageEnded && !content(start, i)) ||
+                 isPackageDefinition(source.substr(start, i - start), Dialect::Oracle));
+            bool slash=(plsqlUseSlash || dialect==Dialect::Oracle || (exasol && (exasolFunction || (exasolEnded && !content(start,i)))) || packageSlash) && !line.empty() && line[0]=='/' && white(line.substr(1));bool go=dialect==Dialect::SQLServer && word.size()>=2 && word.substr(0,2)=="GO" && white(line.substr(2));if(slash || go){
                 append(i);
                 start=lineEnd;
                 i=lineEnd;
+                postgresPackageEnded = false;
+                postgresPackageNeedsSlash = false;
                 if (exasol) {
                     exasolFunction=exasolBodyStarted=exasolEnded=false;
                     sparkDepth=0;
@@ -404,11 +411,24 @@ std::vector<StatementSpan> splitStatements(std::string_view source,Dialect diale
                 ++i;
                 continue;
             }
+            if (postgresPackageNeedsSlash) { i += delimiter.size(); continue; }
             bool compound=isCompoundDefinition(part,dialect) || (plsqlUseSlash && isCompoundDefinition(part,Dialect::Oracle));
-            if((plsqlUseSlash || dialect==Dialect::Oracle || dialect==Dialect::SQLServer || (dialect==Dialect::PostgreSQL && isPackageDefinition(part,Dialect::Oracle))) && compound){i+=delimiter.size();continue;}
+            if (dialect == Dialect::PostgreSQL && compound && isPackageDefinition(part, Dialect::Oracle)) {
+                if (const auto end = compiler::highGoPackageDefinitionEnd(source.substr(start)); end && *end > i - start) {
+                    append(start + *end);
+                    i = start = start + *end;
+                    postgresPackageEnded = true;
+                    continue;
+                }
+                postgresPackageNeedsSlash = true;
+                i += delimiter.size();
+                continue;
+            }
+            if((plsqlUseSlash || dialect==Dialect::Oracle || dialect==Dialect::SQLServer) && compound){i+=delimiter.size();continue;}
             if(sqliteTrigger && triggerDepth>0){i+=delimiter.size();continue;}
             if(dialect==Dialect::MySQL && delimiter==";" && compound){auto prefixWords=lex(part,dialect).tokens;bool begin=false;for(auto token:prefixWords)if(token.kind==TokenKind::Word && upper(part.substr(token.begin,token.end-token.begin))=="BEGIN")begin=true;if(begin)throw std::runtime_error("MySQL 复合定义请使用 DELIMITER，例如 DELIMITER $$ … END$$ 再恢复 DELIMITER ;");}
             append(i);i+=delimiter.size();start=i;firebirdAtStatementStart=dialect==Dialect::Firebird;
+            postgresPackageEnded = false;
             firebirdModule=firebirdModuleBody=firebirdModuleEnded=firebirdLocalRoutine=false;
             firebirdBlocks=0;
             sparkPrevious.clear();

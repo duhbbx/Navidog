@@ -8,6 +8,14 @@
 #include <charconv>
 #include <set>
 namespace quesail::sql::compiler {
+std::optional<Statement> PostgreSQLParser::dialectStatement() {
+  if (context_.options.extension != SqlExtension::HighGo || (!at("CREATE") && !at("DROP")))
+    return std::nullopt;
+  std::size_t object = at("CREATE") && at("OR", 1) && at("REPLACE", 2) ? 3 : 1;
+  if (at("CREATE") && (at("EDITIONABLE", object) || at("NONEDITIONABLE", object))) ++object;
+  if (at("PACKAGE", object)) return compatiblePackageStatement();
+  return std::nullopt;
+}
 namespace {
 
 std::optional<bool> partitionValidationSwitch(const PgSettingValue &value) {

@@ -1,0 +1,59 @@
+case oracle-compatible-package-and-body script-valid version=9.0 <<SQL
+CREATE OR REPLACE PACKAGE quesail.pkg_pkgdemo AS
+  PROCEDURE log_event(p_batch_id IN number, p_line_no IN number, p_event_type IN varchar2, p_message IN varchar2);
+  FUNCTION batch_item_count(p_batch_id IN number) RETURN number;
+  FUNCTION batch_amount_total(p_batch_id IN number) RETURN number;
+  PROCEDURE close_batch(p_batch_id IN number);
+END pkg_pkgdemo;
+CREATE OR REPLACE PACKAGE BODY quesail.pkg_pkgdemo AS
+  PROCEDURE log_event(p_batch_id IN number, p_line_no IN number, p_event_type IN varchar2, p_message IN varchar2) AS
+  BEGIN
+    INSERT INTO quesail.pkgdemo_audit_log
+      (audit_id, batch_id, line_no, event_type, event_message, logged_at)
+    VALUES (NVL((SELECT MAX(audit_id) FROM quesail.pkgdemo_audit_log), 0) + 1,
+      p_batch_id, p_line_no, p_event_type, p_message, current_timestamp);
+  END log_event;
+  FUNCTION batch_item_count(p_batch_id IN number) RETURN number AS
+    v_cnt number;
+  BEGIN
+    SELECT COUNT(*) INTO v_cnt FROM quesail.pkgdemo_item WHERE batch_id = p_batch_id;
+    RETURN v_cnt;
+  END batch_item_count;
+  FUNCTION batch_amount_total(p_batch_id IN number) RETURN number AS
+    v_total number;
+  BEGIN
+    SELECT NVL(SUM(amount), 0) INTO v_total FROM quesail.pkgdemo_item WHERE batch_id = p_batch_id;
+    RETURN v_total;
+  END batch_amount_total;
+  PROCEDURE close_batch(p_batch_id IN number) AS
+  BEGIN
+    UPDATE quesail.pkgdemo_batch SET batch_status = 'DONE', finished_at = current_timestamp
+    WHERE batch_id = p_batch_id;
+    log_event(p_batch_id, NULL, 'CLOSE', 'batch closed by pkg_pkgdemo');
+  END close_batch;
+END pkg_pkgdemo;
+SELECT 1;
+SQL
+case package-with-client-slashes script-valid version=9.0 <<SQL
+CREATE PACKAGE app.plain_pkg IS
+  FUNCTION f RETURN integer;
+END;
+/
+CREATE PACKAGE BODY app.plain_pkg IS
+  FUNCTION f RETURN integer IS
+  BEGIN
+    RETURN 1;
+  END;
+END;
+/
+DROP PACKAGE BODY app.plain_pkg;
+DROP PACKAGE app.plain_pkg;
+SQL
+case package-body-rejects-a-different-end-name routine-error InvalidQueryShape version=9.0 <<SQL
+CREATE PACKAGE BODY app.plain_pkg IS
+  FUNCTION f RETURN integer IS
+  BEGIN
+    RETURN 1;
+  END;
+END wrong_pkg;
+SQL

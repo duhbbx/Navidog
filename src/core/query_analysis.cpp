@@ -119,7 +119,7 @@ analyzeQueryScript(const ConnectionProfile &profile, const QString &schema,
           options.extension == sql::compiler::SqlExtension::None;
       const bool postgresTrigger = span.compound && dialect == sql::compiler::Dialect::PostgreSQL &&
           sql::isCreateTrigger(original, sql::Dialect::PostgreSQL);
-      const bool oraclePackage=span.compound && usesOracleSql(profile.driver) &&
+      const bool oraclePackage=span.compound && (usesOracleSql(profile.driver) || profile.driver == DatabaseKind::HighGo) &&
           sql::isPackageSpecification(original,sql::Dialect::Oracle);
       if (span.compound && profile.driver != DatabaseKind::SQLite &&
           (!mysqlTrigger || nativeMySqlTrigger) && !postgresTrigger && !oraclePackage) {
