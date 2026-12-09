@@ -1457,7 +1457,7 @@ private slots:
             const auto before = created.definition;
             auto changed = before;
             changed.columns[3].defaultExpression = "5";
-            changed.columns.append({.name="note", .type="VARCHAR"});
+            changed.columns.append(quesail::TableColumn{.name="note", .type="VARCHAR"});
             changed.comment = "修改后的表";
             for (auto& object : changed.objects)
                 if (object.name == "ix_label") object.expression = "upper(label)";
@@ -5478,7 +5478,7 @@ private slots:
             draft.comment = "modified table";
             draft.columns[3].defaultExpression = "12";
             draft.columns[3].comment = "modified quantity";
-            draft.columns.append({.name="ADDED", .type="INTEGER"});
+            draft.columns.append(quesail::TableColumn{.name="ADDED", .type="INTEGER"});
             const auto modified = applyTableChanges(profile, created.definition, draft, cancel);
             QVERIFY2(modified.error.isEmpty(), qPrintable(modified.error));
             QVERIFY2(modified.refreshError.isEmpty(), qPrintable(modified.refreshError));
@@ -5489,9 +5489,9 @@ private slots:
             if (profile.driver == DatabaseKind::OpenGauss || profile.driver==DatabaseKind::Firebird ||
                 profile.driver==DatabaseKind::Db2 || usesPostgresTableDesignJdbc(profile.driver)) {
                 auto invalid = modified.definition;
-                invalid.columns.append({.name="UNCOMMITTED", .type="INTEGER"});
-                invalid.objects.append({.kind=O::Check, .name="ND_FAIL_" + suffix,
-                                        .expression="MISSING_COLUMN >= 0"});
+                invalid.columns.append(quesail::TableColumn{.name="UNCOMMITTED", .type="INTEGER"});
+                invalid.objects.append(quesail::TableObject{.kind=O::Check, .name="ND_FAIL_" + suffix,
+                                                          .expression="MISSING_COLUMN >= 0"});
                 const auto failed = applyTableChanges(profile, modified.definition, invalid, cancel);
                 QVERIFY(!failed.error.isEmpty());
                 QVERIFY(failed.rolledBack);

@@ -481,7 +481,7 @@ private slots:
             draft.columns[3].defaultExpression.clear();
             draft.columns[3].nullable = true;
             draft.columns[3].comment = "修改后的数量";
-            draft.columns.append({.name="EXTRA_NOTE", .type="VARCHAR(48)"});
+            draft.columns.append(TableColumn{.name="EXTRA_NOTE", .type="VARCHAR(48)"});
             for (auto& object : draft.objects) {
                 if (object.name == "FK_PARENT") {
                     QCOMPARE(object.referenceSchema, schema);
