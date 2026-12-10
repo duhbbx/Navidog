@@ -1,3 +1,4 @@
+#include "sqlite_fixture.hpp"
 #include "../src/core/ai_protocol.hpp"
 #include "quesail/agent_access.hpp"
 #include "quesail/agent_desktop.hpp"
@@ -46,7 +47,7 @@ public:
         profile.id = "fixture-id";
         profile.name = "Fixture connection";
         profile.driver = DatabaseKind::SQLite;
-        profile.database = ensureDemoDatabase(root.path());
+        profile.database = quesail::test::sqliteFixture(root.path());
         auto db = connectDatabase(profile);
         const auto cancel = std::make_shared<std::atomic_bool>(false);
         db->execute("CREATE TABLE agent_values (id INTEGER PRIMARY KEY, note TEXT, private BLOB)", {}, cancel);

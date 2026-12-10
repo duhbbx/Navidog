@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verify a deployed Windows build can open its window and render the demo."""
+"""Verify a deployed Windows build can render its workspace."""
 import os
 from pathlib import Path
 import subprocess
@@ -12,10 +12,10 @@ for variable in ("QT_PLUGIN_PATH", "QT_QPA_PLATFORM_PLUGIN_PATH"):
     env.pop(variable, None)
 with tempfile.TemporaryDirectory(prefix="quesail-smoke-") as temporary:
     workspace = Path(temporary)
-    screenshot = workspace / "demo.png"
+    screenshot = workspace / "startup.png"
     try:
         subprocess.run(
-            [binary, "--data-dir", workspace / "profile", "--screenshot", screenshot],
+            [binary, "--data-dir", workspace / "profile", "--no-auto-connect", "--screenshot", screenshot],
             cwd=binary.parent,
             env=env,
             check=True,
@@ -24,5 +24,5 @@ with tempfile.TemporaryDirectory(prefix="quesail-smoke-") as temporary:
     except subprocess.TimeoutExpired:
         raise SystemExit(f"Quesail startup timed out: {binary}") from None
     if not screenshot.is_file() or not screenshot.read_bytes().startswith(b"\x89PNG\r\n\x1a\n"):
-        raise SystemExit(f"Quesail did not render the demo: {binary}")
-print(f"Quesail opened and rendered the demo: {binary}")
+        raise SystemExit(f"Quesail did not render its workspace: {binary}")
+print(f"Quesail opened and rendered its workspace: {binary}")

@@ -1,3 +1,4 @@
+#include "sqlite_fixture.hpp"
 #include "quesail/informix.hpp"
 #include "quesail/analytical_jdbc.hpp"
 #include "../src/core/jdbc_catalog.hpp"
@@ -3189,7 +3190,7 @@ private slots:
         QCOMPARE(indexes.last().toString(),QString("ALTER INDEX [ix_other] ON [dbo].[indexed] DISABLE;"));
     }
     void sqliteCrudConflictAndTargetValidation() {
-        QTemporaryDir own;ConnectionProfile p;p.database=ensureDemoDatabase(own.path());
+        QTemporaryDir own;ConnectionProfile p;p.database=quesail::test::sqliteFixture(own.path());
         const auto cancel=cancellation();auto n=viewNode();auto db=connectDatabase(p);
         auto result=applySourceChanges(p,{},n,"CREATE VIEW view_owned(alias) AS SELECT 1",false,cancel);
         QVERIFY2(result.applied,qPrintable(result.error));QVERIFY(result.refreshError.isEmpty());

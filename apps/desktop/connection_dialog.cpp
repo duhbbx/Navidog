@@ -1095,9 +1095,7 @@ void ConnectionDialog::updateDriver() {
         driverReady_ = driver.ready;
         break;
     }
-    database_->setReadOnly(original_.id == "harbor-demo");
-    browse_->setEnabled(original_.id != "harbor-demo");
-    back_->setEnabled(!testing_ && original_.id != "harbor-demo");
+    back_->setEnabled(!testing_);
     test_->setEnabled(!testing_ && driverReady_);
     if (!testing_) setResult({});
 }
@@ -1282,7 +1280,7 @@ void ConnectionDialog::loadInitialDatabases() {
 
 void ConnectionDialog::setTesting(bool value) {
     testing_ = value;
-    back_->setEnabled(!value && original_.id != "harbor-demo");
+    back_->setEnabled(!value);
     drivers_->setEnabled(!value);
     save_->setEnabled(!value);
     test_->setEnabled(!value && driverReady_);

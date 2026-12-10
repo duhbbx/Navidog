@@ -6,6 +6,7 @@
 #include "quesail/agent_desktop.hpp"
 #include "quesail/brand_compatibility.hpp"
 #include "quesail/local_store.hpp"
+#include "quesail/profile_store.hpp"
 #include "startup_timing.hpp"
 #include <QApplication>
 #include <QCommandLineParser>
@@ -89,7 +90,7 @@ int main(int argc, char **argv) {
                       "Restore the workspace without opening database "
                       "connections at startup"});
     parser.addOption(
-        {"screenshot", "Run demo, save a screenshot and exit", "path"});
+        {"screenshot", "Save a screenshot of the workspace and exit", "path"});
     parser.process(app);
     if (parser.isSet("verify-app-icon"))
         return applicationIcon.isNull() ||
@@ -111,6 +112,7 @@ int main(int argc, char **argv) {
     }
     try {
         quesail::migrateLocalWorkspace(data);
+        quesail::removeRetiredDemo(data);
     } catch (const std::exception &error) {
         quesail::ui::MessageDialog::warning(nullptr, "工作区迁移失败",
                                             QString::fromUtf8(error.what()));
@@ -202,30 +204,11 @@ int main(int argc, char **argv) {
         window.scheduleUpdateCheck();
         QTimer::singleShot(1000, &operations, &OperationMonitor::start);
     }
-    // 无头截图工具模式
     if (parser.isSet("screenshot")) {
-        // 读取 --screenshot 的参数值作为保存路径
         const auto path = parser.value("screenshot");
-
-        // 监听 MainWindow::queryFinished 信号（应该是"窗口内容查询/加载完成"的信号，说明界面已经处于可截图状态）；
-        QObject::connect(
-            &window, &MainWindow::queryFinished, &app, [&window, &app, path] {
-
-                // 收到信号后再等 250ms（留给布局、动画、异步绘制收尾）
-                QTimer::singleShot(250, &app, [&window, &app, path] {
-                    const bool ok = window.grab().save(path);
-                    app.exit(ok ? 0 : 2);
-                });
-            });
-        // 30 秒兜底超时：如果 queryFinished 迟迟不来（界面卡住/加载失败），30 秒后 app.exit(3) 强制退出，退出码 3 表示超时
-        QTimer::singleShot(30000, &app, [&app] { app.exit(3); });
-    }
-
-    // 如果命令行/配置开启了 autoConnectOnStartup，并且本次启动没有恢复上次会话（即不是从"恢复会话"路径进来的），
-    // 就 100ms 后调用 runCurrent()——大概率是"自动连接当前选中的条目/执行当前操作"。
-    // restoredSession() 这个判断很重要：如果用户上次退出时还有会话要恢复，就不该再自动连接新的，避免冲突。
-    if (autoConnectOnStartup && !window.restoredSession()) {
-        QTimer::singleShot(100, &window, &MainWindow::runCurrent);
+        QTimer::singleShot(250, &app, [&window, &app, path] {
+            app.exit(window.grab().save(path) ? 0 : 2);
+        });
     }
 
     return app.exec();

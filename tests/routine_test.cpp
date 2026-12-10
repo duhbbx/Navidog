@@ -1,3 +1,4 @@
+#include "sqlite_fixture.hpp"
 #include "quesail/database_sql.hpp"
 #include "quesail/standard_routines.hpp"
 #include "quesail/databend_routines.hpp"
@@ -372,7 +373,7 @@ private slots:
         QVERIFY(catalogObjectChangeSql(dm,n,CatalogObjectChange::Compile).endsWith(" COMPILE"));
     }
     void sqliteRegisteredFunctionsExposeExactReadOnlyProperties() {
-        QTemporaryDir temp;QVERIFY(temp.isValid());auto p=profile(DatabaseKind::SQLite);p.database=ensureDemoDatabase(temp.path());
+        QTemporaryDir temp;QVERIFY(temp.isValid());auto p=profile(DatabaseKind::SQLite);p.database=quesail::test::sqliteFixture(temp.path());
         auto db=connectDatabase(p);CatalogNode folder;folder.kind="functions";folder.database=p.database;const auto c=cancellation();
         const auto list=loadCatalog(*db,p,folder,c);QVERIFY2(list.error.isEmpty(),qPrintable(list.error));
         const auto found=std::find_if(list.nodes.cbegin(),list.nodes.cend(),[](const auto& n){return n.object=="abs" && n.tableProperties.value("argumentCount").toInt()==1;});

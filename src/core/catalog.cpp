@@ -1788,7 +1788,7 @@ static CatalogResult loadBaseCatalog(Database &db, const ConnectionProfile &p,
   } else if (p.driver == quesail::DatabaseKind::SQLite) {
     if (n.kind == "tables")
       query("SELECT name FROM main.sqlite_schema WHERE type='table' "
-            "AND name NOT LIKE 'sqlite_%' AND name <> 'harbor_meta' ORDER BY name", "table");
+            "AND name NOT LIKE 'sqlite_%' ORDER BY name", "table");
     else if (n.kind == "views") {
       const auto definitions = db.execute(
           "SELECT name,sql,rowid FROM main.sqlite_schema WHERE type='view' "

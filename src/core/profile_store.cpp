@@ -9,9 +9,123 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QSaveFile>
+#include <memory>
+#include <sqlite3.h>
 #include <stdexcept>
 
 namespace quesail {
+namespace {
+constexpr auto retiredDemoId = "harbor-demo";
+}
+
+bool isRetiredDemoConnection(const QString& id) {
+    // The old release used this fixed ID for its built-in SQLite profile.
+    return id == QLatin1String(retiredDemoId);
+}
+
+namespace {
+bool isOwnedDemoFile(const QFileInfo& file) {
+    if (!file.isFile() || file.isSymLink())
+        return false;
+    // Leave files with active or uncheckpointed SQLite sidecars alone.
+    for (const auto* suffix : {"-journal", "-wal", "-shm"}) {
+        const QFileInfo sidecar(file.filePath() + QString::fromLatin1(suffix));
+        if (sidecar.exists() || sidecar.isSymLink())
+            return false;
+    }
+    sqlite3* handle = nullptr;
+    const auto path = file.absoluteFilePath().toUtf8();
+    const int opened = sqlite3_open_v2(path.constData(), &handle, SQLITE_OPEN_READONLY, nullptr);
+    const std::unique_ptr<sqlite3, decltype(&sqlite3_close)> db(handle, sqlite3_close);
+    if (opened != SQLITE_OK)
+        return false;
+    sqlite3_stmt* statement = nullptr;
+    const int prepared = sqlite3_prepare_v2(db.get(),
+        "SELECT value FROM main.harbor_meta WHERE key='owner'", -1, &statement, nullptr);
+    const std::unique_ptr<sqlite3_stmt, decltype(&sqlite3_finalize)> query(statement, sqlite3_finalize);
+    return prepared == SQLITE_OK && sqlite3_step(query.get()) == SQLITE_ROW &&
+        QByteArray(reinterpret_cast<const char*>(sqlite3_column_text(query.get(), 0))) == "harbor-demo-v1";
+}
+
+QJsonDocument withoutRetiredProfile(const QByteArray& bytes, const QString& canonicalFile,
+                                    bool& referenced) {
+    const auto document = QJsonDocument::fromJson(bytes);
+    if (!document.isArray() && !document.isObject()) {
+        referenced = true;
+        return {};
+    }
+    auto root = document.object();
+    const auto connections = document.isArray() ? document.array() : root["connections"].toArray();
+    QJsonArray retained;
+    for (const auto& entry : connections) {
+        const auto profile = entry.toObject();
+        if (isRetiredDemoConnection(profile["id"].toString()))
+            continue;
+        const auto database = profile["database"].toString();
+        if (!canonicalFile.isEmpty() && !database.isEmpty() &&
+            QFileInfo(database).canonicalFilePath() == canonicalFile)
+            referenced = true;
+        retained.append(entry);
+    }
+    if (retained.size() == connections.size())
+        return {};
+    if (document.isArray())
+        return QJsonDocument(retained);
+    root["connections"] = retained;
+    return QJsonDocument(root);
+}
+
+void cleanLegacyProfiles(const QFileInfo& legacy, const QString& canonicalFile, bool& referenced) {
+    if (legacy.isSymLink()) {
+        referenced = true;
+        return;
+    }
+    if (!legacy.exists())
+        return;
+    QFile source(legacy.filePath());
+    constexpr auto maxBytes = 8 * 1024 * 1024;
+    if (!source.open(QIODevice::ReadOnly) || source.size() > maxBytes) {
+        referenced = true;
+        return;
+    }
+    const auto updated = withoutRetiredProfile(source.read(maxBytes), canonicalFile, referenced);
+    source.close();
+    if (updated.isNull())
+        return;
+    QSaveFile output(legacy.filePath());
+    const auto bytes = updated.toJson();
+    if (!output.open(QIODevice::WriteOnly) || output.write(bytes) != bytes.size() || !output.commit())
+        referenced = true;
+}
+} // namespace
+
+void removeRetiredDemo(const QString& directory) {
+    const QDir workspace(directory);
+    const auto path = localStorePath(directory);
+    const QFileInfo file(workspace.filePath("harbor-demo.db"));
+    const auto canonicalFile = file.canonicalFilePath();
+    const auto legacy = workspace.filePath("connections.json");
+    if (!QFileInfo::exists(path) && !QFileInfo::exists(legacy) && canonicalFile.isEmpty())
+        return;
+
+    localDocument(path, "connections", legacy);
+    LocalStore db(path);
+    bool referenced = false;
+    db.transaction([&] {
+        const auto bytes = db.document("connections");
+        if (!bytes)
+            return;
+        const auto updated = withoutRetiredProfile(*bytes, canonicalFile, referenced);
+        if (updated.isNull())
+            return;
+        db.putDocument("connections", updated.toJson(QJsonDocument::Compact));
+        db.removeSecret(QLatin1String(retiredDemoId));
+    });
+    cleanLegacyProfiles(QFileInfo(legacy), canonicalFile, referenced);
+    if (!referenced && isOwnedDemoFile(file))
+        QFile::remove(file.absoluteFilePath());
+}
+
 ConnectionProfile connectionProfileFromJson(const QJsonObject& o) {
     ConnectionProfile p;
     p.groupId = o["groupId"].toString();
@@ -114,7 +228,7 @@ WorkspaceProfiles ProfileStore::loadWorkspace() const {
         auto o = entry.toObject();
         auto p = connectionProfileFromJson(o);
         p.credentialStorePath = sqlite ? path_ : QString{};
-        if (!p.id.isEmpty() && !p.name.isEmpty() &&
+        if (!p.id.isEmpty() && !p.name.isEmpty() && !isRetiredDemoConnection(p.id) &&
             (p.driver != DatabaseKind::SQLite || !p.database.isEmpty()))
             workspace.connections.push_back(p);
     }

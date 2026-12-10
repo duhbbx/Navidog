@@ -1,3 +1,4 @@
+#include "sqlite_fixture.hpp"
 #include "task_center.hpp"
 #include "ssh_terminal.hpp"
 #include "ssh_pane.hpp"
@@ -129,6 +130,24 @@
 #include <QTextBrowser>
 #include <QTextEdit>
 
+namespace {
+QString withSqliteFixture(const QString& directory) {
+    quesail::ProfileStore store(quesail::localStorePath(directory));
+    auto workspace = store.loadWorkspace();
+    const auto existing = std::find_if(workspace.connections.cbegin(), workspace.connections.cend(),
+        [](const auto& profile) { return profile.id == "sqlite-fixture"; });
+    if (existing == workspace.connections.cend()) {
+        quesail::ConnectionProfile profile;
+        profile.id = "sqlite-fixture";
+        profile.name = "SQLite test fixture";
+        profile.database = quesail::test::sqliteFixture(directory);
+        workspace.connections.prepend(profile);
+        store.saveWorkspace(workspace);
+    }
+    return directory;
+}
+} // namespace
+
 class UiTest : public QObject {
     Q_OBJECT
     static void checkDialogAfterMouseRelease(QWidget* target,const QPoint& point,const QString& identity) {
@@ -155,13 +174,83 @@ class UiTest : public QObject {
     }
 
 private slots:
+    void startupDoesNotCreateExampleConnection() {
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        quesail::removeRetiredDemo(directory.path());
+        MainWindow window(directory.path());
+        const auto *tree = window.findChild<QTreeWidget*>("connectionTree");
+        const auto *pane = window.findChild<QueryPane*>();
+        QVERIFY(tree && pane);
+        QCOMPARE(tree->topLevelItemCount(), 0);
+        QVERIFY(pane->profileId.isEmpty());
+        QCOMPARE(window.findChild<quesail::QueryService*>()->sessionCount(), 0);
+        QVERIFY(!QFileInfo::exists(directory.filePath("harbor-demo.db")));
+        QVERIFY(quesail::ProfileStore(quesail::localStorePath(directory.path())).load().isEmpty());
+    }
+
+    void retiredConnectionKeepsSqlDraftAndUnrecognizedDatabaseFile() {
+        using namespace quesail;
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        const auto storePath = localStorePath(directory.path());
+        ConnectionProfile retired;
+        retired.id = "harbor-demo";
+        retired.name = "Legacy sample";
+        retired.database = directory.filePath("harbor-demo.db");
+        QFile legacyFile(retired.database);
+        QVERIFY(legacyFile.open(QIODevice::WriteOnly));
+        const QByteArray contents("preserved legacy database file");
+        QCOMPARE(legacyFile.write(contents), contents.size());
+        legacyFile.close();
+        auto retained = retired;
+        retained.id = "user-sqlite";
+        retained.name = "User connection";
+        ProfileStore(storePath).save({retired, retained});
+        const QString sql = "SELECT 'saved query draft';";
+        const QJsonArray tabs{
+            QJsonObject{{"kind", "data"}, {"profileId", retired.id}, {"object", "orders"}},
+            QJsonObject{{"kind", "query"}, {"profileId", retired.id}, {"sql", sql},
+                        {"schema", "main"}, {"file", QJsonObject{{"modified", true}}}}};
+        LocalStore(storePath).putDocument("workspace-session", QJsonDocument(QJsonObject{
+            {"queries", tabs}, {"active", 1}}).toJson(QJsonDocument::Compact));
+        removeRetiredDemo(directory.path());
+        const auto savedProfiles = QJsonDocument::fromJson(*LocalStore(storePath).document("connections"))
+                                      .object()["connections"].toArray();
+        QCOMPARE(savedProfiles.size(), 1);
+        QCOMPARE(savedProfiles.first().toObject()["id"].toString(), retained.id);
+        {
+            MainWindow window(directory.path());
+            const auto *tree = window.findChild<QTreeWidget*>("connectionTree");
+            auto *workspace = window.findChild<QTabWidget*>("queryTabs");
+            QVERIFY(tree && workspace);
+            QCOMPARE(tree->topLevelItemCount(), 1);
+            QCOMPARE(tree->topLevelItem(0)->data(0, Qt::UserRole).toString(), retained.id);
+            QCOMPARE(workspace->count(), 1);
+            const auto *pane = qobject_cast<QueryPane*>(workspace->currentWidget());
+            QVERIFY(pane && pane->profileId.isEmpty() && pane->schema.isEmpty());
+            QCOMPARE(pane->editor->toPlainText(), sql);
+            QVERIFY(pane->dirty());
+            QVERIFY(window.close());
+        }
+        MainWindow restored(directory.path());
+        QVERIFY(restored.restoredSession());
+        const auto *pane = restored.findChild<QueryPane*>();
+        QVERIFY(pane && pane->profileId.isEmpty());
+        QCOMPARE(pane->editor->toPlainText(), sql);
+        ProfileStore(storePath).save({});
+        removeRetiredDemo(directory.path());
+        QVERIFY(legacyFile.open(QIODevice::ReadOnly));
+        QCOMPARE(legacyFile.readAll(), contents);
+    }
+
     void aiDraftKeepsTheRequestConnection() {
         QTemporaryDir directory;
         QVERIFY(directory.isValid());
         quesail::ConnectionProfile first;
         first.id = "ai-fixture-first";
         first.name = "First fixture";
-        first.database = quesail::ensureDemoDatabase(directory.path());
+        first.database = quesail::test::sqliteFixture(directory.path());
         auto second = first;
         second.id = "ai-fixture-second";
         second.name = "Second fixture";
@@ -192,7 +281,6 @@ private slots:
         window.resize(1250, 810);
         window.show();
         auto *tabs = window.findChild<QTabWidget *>("queryTabs");
-        window.findChild<QToolButton *>("newQuery")->click();
         auto *original = qobject_cast<QueryPane *>(tabs->currentWidget());
         QVERIFY(original);
         original->profileId = first.id;
@@ -931,7 +1019,7 @@ printf '%s\n' '{"type":"item.completed","item":{"type":"agent_message","text":"C
         profile.id = "api-harness-sqlite";
         profile.name = "Harness fixture";
         profile.driver = DatabaseKind::SQLite;
-        profile.database = ensureDemoDatabase(directory.path());
+        profile.database = quesail::test::sqliteFixture(directory.path());
         ProfileStore(workspace).save({profile});
         QJsonObject policy;
         setAgentPermission(policy, profile, AgentPermission::FullAccess);
@@ -1163,11 +1251,11 @@ printf '%s\n' '{"type":"item.completed","item":{"type":"agent_message","text":"C
         first.id = "ai-chat-sql-first";
         first.name = "审批测试 · SQLite";
         first.driver = DatabaseKind::SQLite;
-        first.database = ensureDemoDatabase(directory.path());
+        first.database = quesail::test::sqliteFixture(directory.path());
         second = first;
         second.id = "ai-chat-sql-second";
         second.name = "另一个连接";
-        second.database = ensureDemoDatabase(otherDirectory.path());
+        second.database = quesail::test::sqliteFixture(otherDirectory.path());
         ProfileStore(workspace).save({first, second});
         QJsonObject policy;
         setAgentPermission(policy, first, AgentPermission::FullAccess);
@@ -2132,7 +2220,7 @@ printf '%s\n' '{"type":"item.completed","item":{"type":"agent_message","text":"C
         QTemporaryDir directory;
         QVERIFY(directory.isValid());
         const auto store = localStorePath(directory.path());
-        const auto file = ensureDemoDatabase(directory.path());
+        const auto file = quesail::test::sqliteFixture(directory.path());
         ConnectionProfile original;
         original.id = "private-source";
         original.name = "Private source";
@@ -2202,7 +2290,7 @@ printf '%s\n' '{"type":"item.completed","item":{"type":"agent_message","text":"C
         connection.id = "preferences-fixture";
         connection.name = "本地示例";
         connection.driver = DatabaseKind::SQLite;
-        connection.database = ensureDemoDatabase(dir.path());
+        connection.database = quesail::test::sqliteFixture(dir.path());
         auto ocean = connection;
         ocean.id = "oceanbase-fixture";
         ocean.name = "OceanBase fixture";
@@ -2937,7 +3025,7 @@ printf '%s\n' '{"type":"item.completed","item":{"type":"agent_message","text":"C
                 WorkspaceSessionStore(own.path()).save(holder,tabs,true);
             }
             {
-                MainWindow window(own.path());
+                MainWindow window(withSqliteFixture(own.path()));
                 auto* saved=window.findChild<SourcePane*>();QVERIFY(saved);QVERIFY(!saved->sqlToolsAvailable());
                 const auto original=saved->editor->toPlainText();bool found=false;
                 for(auto* action:window.findChildren<QAction*>())if(action->text()=="格式化 SQL"){found=true;action->trigger();}
@@ -3007,7 +3095,7 @@ printf '%s\n' '{"type":"item.completed","item":{"type":"agent_message","text":"C
             tabs.addTab(split, split->tabTitle());
             WorkspaceSessionStore(workspace.path()).save(holder, tabs, true);
         }
-        MainWindow window(workspace.path());
+        MainWindow window(withSqliteFixture(workspace.path()));
         window.resize(1250, 800);
         window.show();
         auto *tabs = window.findChild<QTabWidget *>("queryTabs");
@@ -3066,7 +3154,7 @@ printf '%s\n' '{"type":"item.completed","item":{"type":"agent_message","text":"C
             else if(auto* error=qobject_cast<quesail::ui::MessageDialog*>(QApplication::activeModalWidget())){++errors;error->accept();}
         });modal.start(15);
         {
-            MainWindow window(own.path());window.resize(1300,800);window.show();
+            MainWindow window(withSqliteFixture(own.path()));window.resize(1300,800);window.show();
             auto* tree=window.findChild<QTreeWidget*>("connectionTree");auto* nav=window.findChild<NavigationPane*>("navigationPane");
             auto* tabs=window.findChild<QTabWidget*>("queryTabs");auto* service=window.findChild<QueryService*>();QVERIFY(tree && nav && tabs && service);
             QTreeWidgetItem* root=nullptr;
@@ -3368,7 +3456,7 @@ printf '%s\n' '{"type":"item.completed","item":{"type":"agent_message","text":"C
         profile.tls = false;
         ProfileStore(localStorePath(directory.path())).save({profile});
         const auto secret = qEnvironmentVariable("QUESAIL_TEST_TRANSPORT_PASSWORD");
-        MainWindow window(directory.path());
+        MainWindow window(withSqliteFixture(directory.path()));
         window.show();
         auto* nav = window.findChild<NavigationPane*>("navigationPane");
         QVERIFY(nav);
@@ -3443,7 +3531,7 @@ printf '%s\n' '{"type":"item.completed","item":{"type":"agent_message","text":"C
         profile.credentialSource = quesail::CredentialSource::Passwordless;
         profile.readOnly = true;
         quesail::ProfileStore(quesail::localStorePath(directory.path())).save({profile});
-        MainWindow window(directory.path());
+        MainWindow window(withSqliteFixture(directory.path()));
         auto* nav = window.findChild<NavigationPane*>("navigationPane");
         QVERIFY(nav);
         for (const QString& database : {QString("quesail_owned"), QString("system")}) {
@@ -3481,7 +3569,7 @@ printf '%s\n' '{"type":"item.completed","item":{"type":"agent_message","text":"C
         p.tls = false;
         p.credentialSource = CredentialSource::Passwordless;
         ProfileStore(localStorePath(directory.path())).save({p});
-        MainWindow window(directory.path());
+        MainWindow window(withSqliteFixture(directory.path()));
         window.show();
         auto* nav = window.findChild<NavigationPane*>("navigationPane");
         QVERIFY(nav);
@@ -3577,7 +3665,7 @@ printf '%s\n' '{"type":"item.completed","item":{"type":"agent_message","text":"C
         cql.name = "Owned Cassandra";
         cql.driver = DatabaseKind::Cassandra;
         ProfileStore(localStorePath(directory.path())).save({mongo, cql});
-        MainWindow window(directory.path());
+        MainWindow window(withSqliteFixture(directory.path()));
         window.show();
         auto* nav = window.findChild<NavigationPane*>("navigationPane");
         QVERIFY(nav);
@@ -3687,7 +3775,7 @@ printf '%s\n' '{"type":"item.completed","item":{"type":"agent_message","text":"C
         CatalogNode n;n.kind="sequence";n.database=p.database;n.schema="PUBLIC";n.object=n.name="OWNED_SEQUENCE";
         auto seeded=applySequenceChanges(p,{},n,sequenceTemplate(p,n),false,cancellation());QVERIFY2(seeded.applied,qPrintable(seeded.error));
         ProfileStore(localStorePath(own.path())).save({p});
-        MainWindow window(own.path());window.resize(1300,800);window.show();
+        MainWindow window(withSqliteFixture(own.path()));window.resize(1300,800);window.show();
         auto* nav=window.findChild<NavigationPane*>("navigationPane");auto* tree=window.findChild<QTreeWidget*>("connectionTree");
         auto* tabs=window.findChild<QTabWidget*>("queryTabs");QVERIFY(nav && tree && tabs);
         QTreeWidgetItem* root=nullptr;
@@ -3797,7 +3885,7 @@ printf '%s\n' '{"type":"item.completed","item":{"type":"agent_message","text":"C
             QVERIFY(eight->execute("SET nav:third third", {}, cancellation()).error.isEmpty());
         }
         ProfileStore(localStorePath(directory.path())).saveWorkspace({{profile}, {}});
-        MainWindow window(directory.path());
+        MainWindow window(withSqliteFixture(directory.path()));
         window.show();
         auto *navigation = window.findChild<NavigationPane *>();
         auto *tree = window.findChild<QTreeWidget *>("connectionTree");
@@ -4523,7 +4611,7 @@ printf '%s\n' '{"type":"item.completed","item":{"type":"agent_message","text":"C
             QVERIFY(!serialized.contains("local-fixture-only"));
             QVERIFY(!serialized.contains("should-not-run"));
         }
-        MainWindow restored(workspace.path());
+        MainWindow restored(withSqliteFixture(workspace.path()));
         auto *tabs = restored.findChild<QTabWidget *>("queryTabs");
         auto *pane = dynamic_cast<SshPane *>(tabs->currentWidget());
         QVERIFY(pane);
@@ -4582,7 +4670,7 @@ printf '%s\n' '{"type":"item.completed","item":{"type":"agent_message","text":"C
         }
         ProfileStore(localStorePath(workspace.path())).save({profile});
 
-        MainWindow window(workspace.path());
+        MainWindow window(withSqliteFixture(workspace.path()));
         window.resize(1250, 780);
         window.show();
         auto* navigation = window.findChild<NavigationPane*>("navigationPane");
@@ -4724,7 +4812,7 @@ printf '%s\n' '{"type":"item.completed","item":{"type":"agent_message","text":"C
                      "Host command-only\n  ProxyCommand echo unused\n"
                      "Host *\n  User fallback\n");
         config.close();
-        MainWindow window(workspace.path());
+        MainWindow window(withSqliteFixture(workspace.path()));
         window.show();
         auto *action = window.findChild<QAction*>("importOpenSshConfig");
         QVERIFY(action);
@@ -4787,7 +4875,7 @@ printf '%s\n' '{"type":"item.completed","item":{"type":"agent_message","text":"C
         target.ssh.hostKey = targetKey;
         target.ssh.jumpIds = QStringList{first.id, second.id};
         ProfileStore(localStorePath(workspace.path())).saveWorkspace({{first, second, target}, {{"prod-env", "生产环境"}}});
-        MainWindow window(workspace.path());
+        MainWindow window(withSqliteFixture(workspace.path()));
         window.resize(1420, 880);
         window.show();
         auto *pickerAction = window.findChild<QAction*>("quickSshConnection");
@@ -4964,7 +5052,7 @@ printf '%s\n' '{"type":"item.completed","item":{"type":"agent_message","text":"C
         });
         QJsonObject tab{{"kind","query"},{"profileId",profile.id},{"database","demo"},{"sql","SELECT * FROM users;"},{"title","片段查询"}};
         LocalStore(path).putDocument("workspace-session",QJsonDocument(QJsonObject{{"version",3},{"queries",QJsonArray{tab}},{"active",0}}).toJson());
-        MainWindow window(directory.path());window.show();window.activateWindow();
+        MainWindow window(withSqliteFixture(directory.path()));window.show();window.activateWindow();
         auto *controller=window.findChild<QuerySnippetController*>();
         auto *navigation=window.findChild<NavigationPane*>("navigationPane");
         auto *service=window.findChild<QueryService*>();
@@ -5202,7 +5290,7 @@ printf '%s\n' '{"type":"item.completed","item":{"type":"agent_message","text":"C
         QVERIFY(!outlineTree->isVisible());
         draftEditor->setPlainText("WHERE active = 1");
         QVERIFY(window.close());
-        MainWindow restored(directory.path());
+        MainWindow restored(withSqliteFixture(directory.path()));
         auto *restoredTabs = restored.findChild<QTabWidget *>("queryTabs");
         auto *restoredDraft = qobject_cast<QuerySnippetPane *>(restoredTabs->currentWidget());
         QVERIFY(restoredDraft && restoredDraft->dirty());
@@ -5325,7 +5413,7 @@ printf '%s\n' '{"type":"item.completed","item":{"type":"agent_message","text":"C
         QCoreApplication::setOrganizationName("Quesail-JavaLaunch-UI-Test");
         QSettings::setDefaultFormat(QSettings::IniFormat);
         QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, directory.path());
-        MainWindow window(directory.path());
+        MainWindow window(withSqliteFixture(directory.path()));
         window.show();
         window.findChild<QAction*>("menuDriverStatus")->trigger();
         auto* tabs = window.findChild<QTabWidget*>("queryTabs");
@@ -5407,7 +5495,7 @@ printf '%s\n' '{"type":"item.completed","item":{"type":"agent_message","text":"C
         using namespace quesail;
         QTemporaryDir directory;
         QVERIFY(directory.isValid());
-        MainWindow window(directory.path());
+        MainWindow window(withSqliteFixture(directory.path()));
         window.show();
         auto* tabs = window.findChild<QTabWidget*>("queryTabs");
         auto* tree = window.findChild<QTreeWidget*>("connectionTree");
@@ -5549,7 +5637,7 @@ printf '%s\n' '{"type":"item.completed","item":{"type":"agent_message","text":"C
         QCOMPARE(window.findChild<QueryService*>()->sessionCount(), 0);
         QVERIFY(window.close());
 
-        MainWindow restored(directory.path());
+        MainWindow restored(withSqliteFixture(directory.path()));
         auto* restoredTabs = restored.findChild<QTabWidget*>("queryTabs");
         QCOMPARE(restoredTabs->currentWidget()->objectName(), QString("driverManagerPane"));
         QCOMPARE(restoredTabs->currentWidget()->findChild<QListWidget*>("driverSections")->currentRow(), 2);
@@ -6373,7 +6461,7 @@ printf '%s\n' '{"type":"item.completed","item":{"type":"agent_message","text":"C
     void erComparisonUsesOwnedDatabaseWithoutOverwritingModel() {
         using namespace quesail;
         QTemporaryDir dir;
-        ConnectionProfile profile;profile.driver=DatabaseKind::SQLite;profile.database=ensureDemoDatabase(dir.path());
+        ConnectionProfile profile;profile.driver=DatabaseKind::SQLite;profile.database=quesail::test::sqliteFixture(dir.path());
         auto db=connectDatabase(profile);const auto token=cancellation();
         QVERIFY(db->execute("CREATE TABLE audit_er_compare(id INTEGER PRIMARY KEY)",{},token).error.isEmpty());
         CatalogNode node;node.kind="table";node.object="audit_er_compare";node.schema="main";node.database=profile.database;
@@ -6426,7 +6514,7 @@ printf '%s\n' '{"type":"item.completed","item":{"type":"agent_message","text":"C
         QTemporaryDir dir;
         QVERIFY(dir.isValid());
         {
-            MainWindow window(dir.path());
+            MainWindow window(withSqliteFixture(dir.path()));
             window.show();
             const auto p = quesail::ProfileStore(quesail::localStorePath(dir.path())).load().front();
             auto db = quesail::connectDatabase(p);
@@ -6580,7 +6668,7 @@ printf '%s\n' '{"type":"item.completed","item":{"type":"agent_message","text":"C
             }
             QVERIFY(window.close());
         }
-        MainWindow restored(dir.path());
+        MainWindow restored(withSqliteFixture(dir.path()));
         auto* pane = restored.findChild<ErPane*>();
         QVERIFY(pane);
         QTRY_COMPARE(pane->project().entities.size(),3);
@@ -6588,7 +6676,7 @@ printf '%s\n' '{"type":"item.completed","item":{"type":"agent_message","text":"C
     }
     void tableDoubleClickKeepsWorkspaceTabsAndBranchesInteractive() {
         QTemporaryDir dir;
-        MainWindow window(dir.path());
+        MainWindow window(withSqliteFixture(dir.path()));
         window.show();
         window.activateWindow();
         auto* tabs=window.findChild<QTabWidget*>("queryTabs");
@@ -6635,7 +6723,7 @@ printf '%s\n' '{"type":"item.completed","item":{"type":"agent_message","text":"C
     }
     void navigationRowsFillTheViewportAndKeepLongNamesScrollable() {
         QTemporaryDir directory;
-        MainWindow window(directory.path());
+        MainWindow window(withSqliteFixture(directory.path()));
         window.resize(1200, 780);
         window.show();
         auto *splitter = window.findChild<QSplitter *>("workspaceSplitter");
@@ -6678,12 +6766,12 @@ printf '%s\n' '{"type":"item.completed","item":{"type":"agent_message","text":"C
     void navigationDoubleClickTogglesWithoutClosingItsSession() {
         QFETCH(bool, connectionNode);
         QTemporaryDir directory;
-        MainWindow window(directory.path());
+        MainWindow window(withSqliteFixture(directory.path()));
         window.show();
         auto *navigation = window.findChild<NavigationPane *>("navigationPane");
         auto *tree = navigation->findChild<QTreeWidget *>("connectionTree");
         auto *service = window.findChild<quesail::QueryService *>();
-        auto *connection = navigation->connectionItem("harbor-demo");
+        auto *connection = navigation->connectionItem("sqlite-fixture");
         auto *node = connection;
         if (!connectionNode) {
             connection->setExpanded(true);
@@ -6691,7 +6779,7 @@ printf '%s\n' '{"type":"item.completed","item":{"type":"agent_message","text":"C
             node = connection->child(0);
         }
         const auto isOpen = [&] {
-            return connectionNode ? service->isConnected("harbor-demo")
+            return connectionNode ? service->isConnected("sqlite-fixture")
                                   : navigation->namespaceOpen(node);
         };
         const auto doubleClickNode = [&] {
@@ -6726,7 +6814,7 @@ printf '%s\n' '{"type":"item.completed","item":{"type":"agent_message","text":"C
 
     void navigationIconsKeepTheirArtworkAndDimWhenClosed() {
         QTemporaryDir directory;
-        MainWindow window(directory.path());
+        MainWindow window(withSqliteFixture(directory.path()));
         window.show();
         auto *navigation = window.findChild<NavigationPane *>("navigationPane");
         auto settings = ObjectNavigationSettings{};
@@ -6734,7 +6822,7 @@ printf '%s\n' '{"type":"item.completed","item":{"type":"agent_message","text":"C
         navigation->setObjectNavigationSettings(settings);
         auto *tree = navigation->findChild<QTreeWidget *>("connectionTree");
         auto *service = window.findChild<quesail::QueryService *>();
-        auto *connection = navigation->connectionItem("harbor-demo");
+        auto *connection = navigation->connectionItem("sqlite-fixture");
         QVERIFY(connection);
 
         const auto paintRow = [&](QTreeWidgetItem *item, QAbstractItemDelegate* delegate) {
@@ -6769,7 +6857,7 @@ printf '%s\n' '{"type":"item.completed","item":{"type":"agent_message","text":"C
         const auto closedConnection = paintIcon(connection);
         navigation->openConnection(connection);
         QTRY_COMPARE(connection->childCount(), 1);
-        QVERIFY(service->isConnected("harbor-demo"));
+        QVERIFY(service->isConnected("sqlite-fixture"));
         QCOMPARE(connection->icon(0).cacheKey(), connectionIcon);
         const auto openConnection = paintIcon(connection);
         QVERIFY(contrast(closedConnection) > 0);
@@ -6809,28 +6897,28 @@ printf '%s\n' '{"type":"item.completed","item":{"type":"agent_message","text":"C
         navigation->clearNamespace(database);
         QCOMPARE(database->icon(0).cacheKey(), databaseIcon);
         QCOMPARE(paintIcon(database), closedDatabase);
-        service->disconnectProfile("harbor-demo");
-        QTRY_VERIFY(!service->isConnected("harbor-demo"));
+        service->disconnectProfile("sqlite-fixture");
+        QTRY_VERIFY(!service->isConnected("sqlite-fixture"));
         QCOMPARE(connection->icon(0).cacheKey(), connectionIcon);
         QCOMPARE(paintIcon(connection), closedConnection);
     }
 
     void navigationObjectFolderOpensListOnDoubleClick() {
         QTemporaryDir directory;
-        MainWindow window(directory.path());
+        MainWindow window(withSqliteFixture(directory.path()));
         window.show();
         auto *navigation = window.findChild<NavigationPane *>("navigationPane");
         auto *tree = navigation->findChild<QTreeWidget *>("connectionTree");
         auto *tabs = window.findChild<QTabWidget *>("queryTabs");
         auto *initialTab = tabs->currentWidget();
 
-        auto *connection = navigation->connectionItem("harbor-demo");
+        auto *connection = navigation->connectionItem("sqlite-fixture");
         connection->setExpanded(true);
         QTRY_COMPARE(connection->childCount(), 1);
         auto *database = connection->child(0);
         database->setExpanded(true);
         QTRY_COMPARE(database->childCount(), 5);
-        auto *folder = navigation->findCatalogItem("harbor-demo", [](const auto &node) {
+        auto *folder = navigation->findCatalogItem("sqlite-fixture", [](const auto &node) {
             return node.kind == "tables";
         });
         QVERIFY(folder);
@@ -6948,7 +7036,7 @@ printf '%s\n' '{"type":"item.completed","item":{"type":"agent_message","text":"C
         first.id = "first";
         first.name = "First loaded";
         first.groupId = "group-a";
-        first.database = ensureDemoDatabase(directory.path());
+        first.database = quesail::test::sqliteFixture(directory.path());
         auto second = first;
         second.id = "second";
         second.name = "Second loaded";
@@ -6962,7 +7050,7 @@ printf '%s\n' '{"type":"item.completed","item":{"type":"agent_message","text":"C
         ProfileStore(localStorePath(directory.path())).saveWorkspace(
             {{first, second, closed, other}, {{"group-a", "Fixtures"}, {"group-b", "Other"}}});
 
-        MainWindow window(directory.path());
+        MainWindow window(withSqliteFixture(directory.path()));
         window.show();
         auto *navigation = window.findChild<NavigationPane *>();
         auto *tree = window.findChild<QTreeWidget *>("connectionTree");
@@ -7022,7 +7110,7 @@ printf '%s\n' '{"type":"item.completed","item":{"type":"agent_message","text":"C
         ConnectionProfile opened, closed;
         opened.id = "owned-open";
         opened.name = "Open fixture";
-        opened.database = ensureDemoDatabase(directory.path());
+        opened.database = quesail::test::sqliteFixture(directory.path());
         opened.groupId = "navigation-group";
         closed = opened;
         closed.id = "owned-closed";
@@ -7055,7 +7143,7 @@ printf '%s\n' '{"type":"item.completed","item":{"type":"agent_message","text":"C
             LocalStore(path).putDocument("table-views", QJsonDocument(settings).toJson());
         }
 
-        MainWindow window(directory.path());
+        MainWindow window(withSqliteFixture(directory.path()));
         window.show();
         auto *navigation = window.findChild<NavigationPane *>();
         auto *service = window.findChild<QueryService *>();
@@ -7179,7 +7267,7 @@ printf '%s\n' '{"type":"item.completed","item":{"type":"agent_message","text":"C
         snapshot.objects.push_back(table);
         { MetadataStore cache(path); cache.replace(snapshot); }
 
-        MainWindow window(directory.path());
+        MainWindow window(withSqliteFixture(directory.path()));
         window.show();
         auto *service = window.findChild<QueryService *>();
         auto *search = window.findChild<QLineEdit *>("connectionSearch");
@@ -7235,7 +7323,7 @@ printf '%s\n' '{"type":"item.completed","item":{"type":"agent_message","text":"C
     void closingConnectionKeepsOtherNavigationInteractive() {
         QTemporaryDir dir;
         QVERIFY(dir.isValid());
-        const auto database = quesail::ensureDemoDatabase(dir.path());
+        const auto database = quesail::test::sqliteFixture(dir.path());
         quesail::ProfileStore store(quesail::localStorePath(dir.path()));
         QVector<quesail::ConnectionProfile> profiles;
         for (auto name : {"owned-first", "owned-second", "owned-third"}) {
@@ -7246,7 +7334,7 @@ printf '%s\n' '{"type":"item.completed","item":{"type":"agent_message","text":"C
         }
         store.save(profiles);
 
-        MainWindow window(dir.path());
+        MainWindow window(withSqliteFixture(dir.path()));
         window.show();
         window.activateWindow();
         auto* tree = window.findChild<QTreeWidget*>("connectionTree");
@@ -7329,7 +7417,7 @@ printf '%s\n' '{"type":"item.completed","item":{"type":"agent_message","text":"C
     }
     void committedEditorDdlReconcilesLoadedTreeWithoutReopeningBranches() {
         QTemporaryDir dir;
-        MainWindow window(dir.path());
+        MainWindow window(withSqliteFixture(dir.path()));
         window.show();
         auto* tabs=window.findChild<QTabWidget*>("queryTabs");
         auto* query=dynamic_cast<QueryPane*>(tabs->currentWidget());
@@ -7391,7 +7479,7 @@ printf '%s\n' '{"type":"item.completed","item":{"type":"agent_message","text":"C
         ConnectionProfile profile;
         profile.id = "owned-write-review";
         profile.name = "Write review fixture";
-        profile.database = ensureDemoDatabase(directory.path());
+        profile.database = quesail::test::sqliteFixture(directory.path());
         ProfileStore(localStorePath(directory.path())).save({profile});
         auto db = connectDatabase(profile);
         const auto token = cancellation();
@@ -7403,7 +7491,7 @@ printf '%s\n' '{"type":"item.completed","item":{"type":"agent_message","text":"C
         settings.querySafety.timeoutMs = 1500;
         saveApplicationSettings(localStorePath(directory.path()), settings);
         QCOMPARE(loadApplicationSettings(localStorePath(directory.path())).querySafety.timeoutMs, 1500);
-        MainWindow window(directory.path());
+        MainWindow window(withSqliteFixture(directory.path()));
         window.show();
         auto* pane = qobject_cast<QueryPane*>(window.findChild<QTabWidget*>("queryTabs")->currentWidget());
         QVERIFY(pane);
@@ -7459,7 +7547,7 @@ printf '%s\n' '{"type":"item.completed","item":{"type":"agent_message","text":"C
     void sqlMessagesShowSubmittedTextAndLocateSelection() {
         using namespace quesail;
         QTemporaryDir directory;
-        MainWindow window(directory.path());
+        MainWindow window(withSqliteFixture(directory.path()));
         window.show();
         auto* pane = qobject_cast<QueryPane*>(window.findChild<QTabWidget*>("queryTabs")->currentWidget());
         QVERIFY(pane);
@@ -7809,7 +7897,7 @@ printf '%s\n' '{"type":"item.completed","item":{"type":"agent_message","text":"C
         profile.serverVersion = "8.4.9";
         quesail::ProfileStore(directory.filePath("quesail.sqlite")).save({profile});
 
-        MainWindow window(directory.path());
+        MainWindow window(withSqliteFixture(directory.path()));
         window.show();
         QCoreApplication::processEvents();
         auto* navigation = window.findChild<NavigationPane*>("navigationPane");
@@ -7993,7 +8081,7 @@ printf '%s\n' '{"type":"item.completed","item":{"type":"agent_message","text":"C
         root["completionMinPrefix"]=3;QVERIFY(file.open(QIODevice::WriteOnly|QIODevice::Truncate));file.write(QJsonDocument(root).toJson());file.close();QCOMPARE(loadApplicationSettings(path).completionMinPrefix,3);
     }
     void sqlEditorContextCommandsPreserveSelectionAndRouteToOwner() {
-        QTemporaryDir owned;MainWindow window(owned.path());window.show();
+        QTemporaryDir owned;MainWindow window(withSqliteFixture(owned.path()));window.show();
         auto* tabs=window.findChild<QTabWidget*>("queryTabs");auto* pane=dynamic_cast<QueryPane*>(tabs->currentWidget());QVERIFY(pane);
         pane->editor->setPlainText("SELECT 1;\nSELECT 2;");auto cursor=pane->editor->textCursor();cursor.setPosition(10);cursor.movePosition(QTextCursor::End,QTextCursor::KeepAnchor);pane->editor->setTextCursor(cursor);
         const auto selection=pane->editor->textCursor().selectedText();
@@ -8030,15 +8118,15 @@ printf '%s\n' '{"type":"item.completed","item":{"type":"agent_message","text":"C
     }
     void sourceSqlToolsUseTheirOwnSelectionWhileAnotherTabIsActive() {
         QTemporaryDir directory;
-        quesail::ensureDemoDatabase(directory.path());
+        quesail::test::sqliteFixture(directory.path());
         QJsonObject node{{"kind", "view"}, {"object", "owned_view"}, {"schema", "main"}};
-        QJsonObject source{{"kind", "source"}, {"profileId", "harbor-demo"}, {"node", node},
+        QJsonObject source{{"kind", "source"}, {"profileId", "sqlite-fixture"}, {"node", node},
                            {"sql", "CREATE VIEW owned_view AS\nSELECT 271 AS value\nFROM customers;"}};
-        QJsonObject query{{"kind", "query"}, {"profileId", "harbor-demo"}, {"sql", "SELECT 42;"}};
+        QJsonObject query{{"kind", "query"}, {"profileId", "sqlite-fixture"}, {"sql", "SELECT 42;"}};
         quesail::LocalStore(quesail::localStorePath(directory.path())).putDocument(
             "workspace-session", QJsonDocument(QJsonObject{{"queries", QJsonArray{query, source}},
                                                             {"active", 0}}).toJson());
-        MainWindow window(directory.path());
+        MainWindow window(withSqliteFixture(directory.path()));
         window.show();
         auto *pane = window.findChild<SourcePane *>();
         auto *tabs = window.findChild<QTabWidget *>("queryTabs");
@@ -8347,7 +8435,7 @@ printf '%s\n' '{"type":"item.completed","item":{"type":"agent_message","text":"C
         QCOMPARE(stage, 2);
     }
     void queryToolbarHitTargetsFollowTheVisibleTab() {
-        QTemporaryDir owned;MainWindow window(owned.path());window.resize(1728,970);window.show();
+        QTemporaryDir owned;MainWindow window(withSqliteFixture(owned.path()));window.resize(1728,970);window.show();
         auto* tabs=window.findChild<QTabWidget*>("queryTabs");
         window.findChild<QToolButton*>("newQuery")->click();
         QTest::qWait(50);
@@ -8366,7 +8454,7 @@ printf '%s\n' '{"type":"item.completed","item":{"type":"agent_message","text":"C
             ConnectionProfile profile;profile.id="owned-trigger-menu";profile.name="Owned trigger menu";
             profile.driver=driver;profile.database="owned";profile.host="127.0.0.1";
             ProfileStore store(localStorePath(own.path()));store.save({profile});
-            MainWindow window(own.path());window.resize(1200,800);window.show();
+            MainWindow window(withSqliteFixture(own.path()));window.resize(1200,800);window.show();
             auto* tree=window.findChild<QTreeWidget*>("connectionTree");QVERIFY(tree);
             auto* root=tree->topLevelItem(0);QVERIFY(root);
             // Synthetic catalog nodes exercise menu routing without a live server.
@@ -8687,7 +8775,7 @@ printf '%s\n' '{"type":"item.completed","item":{"type":"agent_message","text":"C
             QJsonDocument(QJsonObject{{"version", 3}, {"queries", QJsonArray{tab}},
                                       {"active", 0}}).toJson());
 
-        MainWindow window(directory.path());
+        MainWindow window(withSqliteFixture(directory.path()));
         auto* service = window.findChild<QueryService*>();
         QSignalSpy metadataReady(service, &QueryService::metadataCompleted);
         window.show();
@@ -8936,12 +9024,12 @@ printf '%s\n' '{"type":"item.completed","item":{"type":"agent_message","text":"C
         QFile file(path);QVERIFY(file.open(QIODevice::ReadOnly));const auto bytes=file.readAll();file.close();
         QTimer::singleShot(0,[&]{auto* dialog=qobject_cast<QDialog*>(QApplication::activeModalWidget());if(!dialog)return;dialog->findChild<QSpinBox*>("formatIndentWidth")->setValue(7);dialog->reject();});
         QVERIFY(!editApplicationSettings(nullptr,path,quesail::sql::compiler::Dialect::PostgreSQL,"select 1;"));QVERIFY(file.open(QIODevice::ReadOnly));QCOMPARE(file.readAll(),bytes);file.close();
-        MainWindow window(dir.path());auto* pane=dynamic_cast<QueryPane*>(window.findChild<QTabWidget*>("queryTabs")->currentWidget());QVERIFY(pane);QCOMPARE(pane->editor->font().pointSize(),16);QCOMPARE(pane->editor->lineWrapMode(),QPlainTextEdit::WidgetWidth);pane->editor->setPlainText("select 1");pane->editor->indentLines();QVERIFY(pane->editor->toPlainText().startsWith("  select"));
+        MainWindow window(withSqliteFixture(dir.path()));auto* pane=dynamic_cast<QueryPane*>(window.findChild<QTabWidget*>("queryTabs")->currentWidget());QVERIFY(pane);QCOMPARE(pane->editor->font().pointSize(),16);QCOMPARE(pane->editor->lineWrapMode(),QPlainTextEdit::WidgetWidth);pane->editor->setPlainText("select 1");pane->editor->indentLines();QVERIFY(pane->editor->toPlainText().startsWith("  select"));
         QVERIFY(window.findChild<QAction*>("applicationSettingsAction"));QVERIFY(!window.findChild<QAction*>("sqlFormatSettingsAction"));
     }
     void sqlFontSettingUpdatesOpenAndNewSqlViews() {
         QTemporaryDir dir;
-        MainWindow window(dir.path());
+        MainWindow window(withSqliteFixture(dir.path()));
         window.show();
         auto *tabs = window.findChild<QTabWidget *>("queryTabs");
         auto *pane = qobject_cast<QueryPane *>(tabs->currentWidget());
@@ -9023,7 +9111,7 @@ printf '%s\n' '{"type":"item.completed","item":{"type":"agent_message","text":"C
         const auto name = "quesail_ui_" + QUuid::createUuid().toString(QUuid::Id128).left(8);
         const QString sql = "SELECT 'owned fixture';";
         {
-            MainWindow window(directory.path());
+            MainWindow window(withSqliteFixture(directory.path()));
             window.resize(1300, 720);
             window.show();
             auto *workbench = window.findChild<QTabWidget *>("queryTabs");
@@ -9064,7 +9152,7 @@ printf '%s\n' '{"type":"item.completed","item":{"type":"agent_message","text":"C
             QVERIFY(window.close());
         }
         {
-            MainWindow window(directory.path());
+            MainWindow window(withSqliteFixture(directory.path()));
             window.show();
             auto *workbench = window.findChild<QTabWidget *>("queryTabs");
             auto *draft = dynamic_cast<ScheduledJobEditor *>(window.findChild<QWidget *>("scheduledJobPane"));
@@ -9116,7 +9204,7 @@ printf '%s\n' '{"type":"item.completed","item":{"type":"agent_message","text":"C
         LocalStore(path).putDocument("workspace-session",
             QJsonDocument(QJsonObject{{"queries", QJsonArray{tab}}, {"active", 0}}).toJson());
 
-        MainWindow window(directory.path());
+        MainWindow window(withSqliteFixture(directory.path()));
         const auto* tabs = window.findChild<QTabWidget*>("queryTabs");
         auto* pane = qobject_cast<QueryPane*>(tabs->currentWidget());
         QVERIFY(pane && pane->property("mysqlEventList").toBool());
@@ -9388,10 +9476,10 @@ printf '%s\n' '{"type":"item.completed","item":{"type":"agent_message","text":"C
         profile.id = "navigation-fixture";
         profile.name = "Fixture";
         profile.groupId = "navigation-group";
-        profile.database = ensureDemoDatabase(directory.path());
+        profile.database = quesail::test::sqliteFixture(directory.path());
         ProfileStore(storePath).saveWorkspace({{profile}, {{profile.groupId, "Owned connections"}}});
 
-        MainWindow window(directory.path());
+        MainWindow window(withSqliteFixture(directory.path()));
         window.show();
         auto *navigation = window.findChild<NavigationPane *>();
         QVERIFY(navigation);
@@ -9546,12 +9634,12 @@ printf '%s\n' '{"type":"item.completed","item":{"type":"agent_message","text":"C
         using namespace quesail;
         QTemporaryDir directory;
         QVERIFY(directory.isValid());
-        MainWindow window(directory.path());
+        MainWindow window(withSqliteFixture(directory.path()));
         window.show();
         auto *navigation = window.findChild<NavigationPane *>();
         auto *service = window.findChild<QueryService *>();
         QVERIFY(navigation && service);
-        auto *connection = navigation->connectionItem("harbor-demo");
+        auto *connection = navigation->connectionItem("sqlite-fixture");
         QVERIFY(connection);
         const auto countText = [](const QTreeWidgetItem *item) {
             return item->data(0, Qt::AccessibleDescriptionRole).toString();
@@ -9580,7 +9668,7 @@ printf '%s\n' '{"type":"item.completed","item":{"type":"agent_message","text":"C
 
         tables->setExpanded(true);
         QTRY_COMPARE(tables->childCount(), 2);
-        auto *customers = navigation->findCatalogItem("harbor-demo", [](const auto &node) {
+        auto *customers = navigation->findCatalogItem("sqlite-fixture", [](const auto &node) {
             return node.kind == "table" && node.name == "customers";
         });
         QVERIFY(customers);
@@ -9617,11 +9705,11 @@ printf '%s\n' '{"type":"item.completed","item":{"type":"agent_message","text":"C
         using namespace quesail;
         QTemporaryDir directory;
         QVERIFY(directory.isValid());
-        MainWindow window(directory.path());
+        MainWindow window(withSqliteFixture(directory.path()));
         auto *navigation = window.findChild<NavigationPane *>();
         auto *tree = window.findChild<QTreeWidget *>("connectionTree");
         QVERIFY(navigation && tree);
-        auto *connection = navigation->connectionItem("harbor-demo");
+        auto *connection = navigation->connectionItem("sqlite-fixture");
         QVERIFY(connection);
         const auto child = [](QTreeWidgetItem *parent, const QString &kind, const QString &name) {
             CatalogNode node;
@@ -9673,7 +9761,7 @@ printf '%s\n' '{"type":"item.completed","item":{"type":"agent_message","text":"C
         QVERIFY(directory.isValid());
         QVERIFY(QDir(directory.path()).mkdir("exports"));
         const auto folder = directory.filePath("exports");
-        MainWindow window(directory.path());
+        MainWindow window(withSqliteFixture(directory.path()));
         window.show();
         auto *tabs = window.findChild<QTabWidget *>("queryTabs");
         QVERIFY(tabs);
@@ -9718,7 +9806,7 @@ printf '%s\n' '{"type":"item.completed","item":{"type":"agent_message","text":"C
         });
         pane->exportButton->click();
         QCOMPARE(initialDirectory, folder);
-        QVERIFY(QRegularExpression(R"(^Quesail 示例库-harbor-demo-查询结果-\d{8}-\d{6}\.csv$)").match(suggested).hasMatch());
+        QVERIFY(QRegularExpression(R"(^SQLite test fixture-sqlite-fixture-查询结果-\d{8}-\d{6}\.csv$)").match(suggested).hasMatch());
         auto expected = suggested;
         expected.chop(4);
         expected += ".json";
@@ -9755,21 +9843,21 @@ printf '%s\n' '{"type":"item.completed","item":{"type":"agent_message","text":"C
         quesail::QueryService service;ConnectionDialog dialog(saved,true,{},service);auto result=dialog.profile();QVERIFY(result.savePassword);QVERIFY(result.password.isEmpty());QVERIFY(!result.secretsLoaded);
     }
     void sqliteMigrationKeepsLegacyFilesAndWorkspaceDrafts(){
-        using namespace quesail;QTemporaryDir owned;ConnectionProfile p;p.id="owned-migration";p.name="Legacy connection";p.database=ensureDemoDatabase(owned.path());p.groupId="legacy-group";ProfileStore legacy(owned.filePath("connections.json"));legacy.saveWorkspace({{p},{{"legacy-group","Legacy group"}}});ApplicationSettings preferences;preferences.editorFontSize=15;saveApplicationSettings(owned.filePath("settings.json"),preferences);
+        using namespace quesail;QTemporaryDir owned;ConnectionProfile p;p.id="owned-migration";p.name="Legacy connection";p.database=quesail::test::sqliteFixture(owned.path());p.groupId="legacy-group";ProfileStore legacy(owned.filePath("connections.json"));legacy.saveWorkspace({{p},{{"legacy-group","Legacy group"}}});ApplicationSettings preferences;preferences.editorFontSize=15;saveApplicationSettings(owned.filePath("settings.json"),preferences);
         QJsonObject draft{{"version",3},{"active",0},{"queries",QJsonArray{QJsonObject{{"kind","query"},{"title","Original draft"},{"profileId",p.id},{"sql","SELECT migration_owned_draft"}}}}};QFile session(owned.filePath("session.json"));QVERIFY(session.open(QIODevice::WriteOnly));const auto sessionBytes=QJsonDocument(draft).toJson();session.write(sessionBytes);session.close();QFile oldProfiles(owned.filePath("connections.json"));QVERIFY(oldProfiles.open(QIODevice::ReadOnly));const auto profileBytes=oldProfiles.readAll();oldProfiles.close();
         {MainWindow window(owned.path());auto* pane=dynamic_cast<QueryPane*>(window.findChild<QTabWidget*>("queryTabs")->currentWidget());QVERIFY(pane);QCOMPARE(pane->editor->toPlainText(),QString("SELECT migration_owned_draft"));QCOMPARE(pane->editor->font().pointSize(),15);QVERIFY(window.close());}
         LocalStore central(localStorePath(owned.path()));QVERIFY(central.document("connections"));QVERIFY(central.document("application-settings"));QVERIFY(central.document("workspace-session"));QVERIFY(session.open(QIODevice::ReadOnly));QCOMPARE(session.readAll(),sessionBytes);QVERIFY(oldProfiles.open(QIODevice::ReadOnly));QCOMPARE(oldProfiles.readAll(),profileBytes);
         auto loaded=ProfileStore(localStorePath(owned.path())).loadWorkspace();QVERIFY(!loaded.groups.isEmpty());QCOMPARE(loaded.groups.front().name,QString("Legacy group"));
     }
     void queryContextHidesRedundantMySqlSchemaAndDropdownStillOpens(){
-        using namespace quesail;QTemporaryDir owned;ConnectionProfile mysql;mysql.id="owned-dropdown";mysql.name="Owned MySQL";mysql.driver=DatabaseKind::MySQL;mysql.database="owned";ProfileStore(localStorePath(owned.path())).save({mysql});MainWindow window(owned.path());window.show();auto* pane=dynamic_cast<QueryPane*>(window.findChild<QTabWidget*>("queryTabs")->currentWidget());pane->connection->setCurrentIndex(pane->connection->findData(mysql.id));QVERIFY(pane->schemaContext->isHidden());QVERIFY(!pane->databaseContext->isHidden());QVERIFY(!window.findChild<QToolButton*>("syncMetadata"));QCOMPARE(window.findChild<QueryService*>()->sessionCount(),0);
+        using namespace quesail;QTemporaryDir owned;ConnectionProfile mysql;mysql.id="owned-dropdown";mysql.name="Owned MySQL";mysql.driver=DatabaseKind::MySQL;mysql.database="owned";ProfileStore(localStorePath(owned.path())).save({mysql});MainWindow window(withSqliteFixture(owned.path()));window.show();auto* pane=dynamic_cast<QueryPane*>(window.findChild<QTabWidget*>("queryTabs")->currentWidget());pane->connection->setCurrentIndex(pane->connection->findData(mysql.id));QVERIFY(pane->schemaContext->isHidden());QVERIFY(!pane->databaseContext->isHidden());QVERIFY(!window.findChild<QToolButton*>("syncMetadata"));QCOMPARE(window.findChild<QueryService*>()->sessionCount(),0);
         for (const auto *database : {"owned_one", "owned_two"}) {
             pane->databaseContext->setEditText(database);
             QSignalSpy changes(pane, &QueryPane::contextChangeRequested);
             QVERIFY(QMetaObject::invokeMethod(pane->databaseContext->lineEdit(), "editingFinished"));
             QCOMPARE(changes.count(), 1);
             QCOMPARE(pane->database, QString(database));
-            pane->connection->setCurrentIndex(pane->connection->findData("harbor-demo"));
+            pane->connection->setCurrentIndex(pane->connection->findData("sqlite-fixture"));
             QVERIFY(!pane->databaseContext->isEditable());
             pane->connection->setCurrentIndex(pane->connection->findData(mysql.id));
             QVERIFY(pane->databaseContext->isEditable());
@@ -9923,7 +10011,7 @@ printf '%s\n' '{"type":"item.completed","item":{"type":"agent_message","text":"C
     }
     void fullwidthCommaIsVisibleAndDoesNotHideMissingTablesInTheSameStatement(){
         using namespace quesail;auto snapshot=std::make_shared<MetadataSnapshot>();snapshot->driver=DatabaseKind::MySQL;snapshot->database="hello";snapshot->searchPath={"hello"};snapshot->verified=true;snapshot->refreshedMs=QDateTime::currentMSecsSinceEpoch();snapshot->tablesComplete=snapshot->columnsComplete=snapshot->routinesComplete=true;
-        const QString text=QString::fromUtf8(R"SQL(-- Quesail 示例库 · 100,000 条订单
+        const QString text=QString::fromUtf8(R"SQL(-- SQLite test fixture · 100,000 条订单
 
 SELECT
   o.order_no,
@@ -9952,7 +10040,7 @@ a
     }
     void silentCatalogSyncChecksTablesEvenWithAFullwidthProjectionComma(){
         using namespace quesail;QTemporaryDir owned;ConnectionProfile p;p.id="owned-punctuation-catalog";p.name="Owned empty SQLite";p.database=owned.filePath("empty.sqlite");{QFile file(p.database);QVERIFY(file.open(QIODevice::WriteOnly));}ProfileStore(localStorePath(owned.path())).save({p});
-        MainWindow window(owned.path());window.show();auto* pane=dynamic_cast<QueryPane*>(window.findChild<QTabWidget*>("queryTabs")->currentWidget());QVERIFY(pane);pane->connection->setCurrentIndex(pane->connection->findData(p.id));const QString text="SELECT o.id AS customer， c.name FROM orders o JOIN customers c ON c.id=o.id; a";pane->editor->setPlainText(text);QSignalSpy executed(&window,&MainWindow::queryFinished);CatalogNode root;root.kind="connection";QVERIFY(window.findChild<QueryService*>()->catalog(p,root,"owned-punctuation-sync"));
+        MainWindow window(withSqliteFixture(owned.path()));window.show();auto* pane=dynamic_cast<QueryPane*>(window.findChild<QTabWidget*>("queryTabs")->currentWidget());QVERIFY(pane);pane->connection->setCurrentIndex(pane->connection->findData(p.id));const QString text="SELECT o.id AS customer， c.name FROM orders o JOIN customers c ON c.id=o.id; a";pane->editor->setPlainText(text);QSignalSpy executed(&window,&MainWindow::queryFinished);CatalogNode root;root.kind="connection";QVERIFY(window.findChild<QueryService*>()->catalog(p,root,"owned-punctuation-sync"));
         QTRY_VERIFY2_WITH_TIMEOUT(pane->editor->diagnosticAtPosition(text.indexOf("orders o")).contains("未找到该表"),qPrintable(pane->editor->diagnosticStatus()),5000);QVERIFY(pane->editor->diagnosticAtPosition(text.indexOf("customers c")).contains("未找到该表"));QVERIFY(pane->editor->diagnosticAtPosition(text.indexOf(QChar(0xff0c))).contains("疑似中文"));QCOMPARE(executed.count(),0);QCOMPARE(pane->editor->toPlainText(),text);
     }
     void punctuationInsideStringsCommentsAndQuotedNamesIsOpaque(){
@@ -9982,7 +10070,7 @@ a
         auto cancel=std::make_shared<std::atomic_bool>(false);auto ddl=checkEditorSql("CREATE TABLE fresh_owned(id int);SELECT id FROM fresh_owned",DatabaseKind::PostgreSQL,"owned","public",cancel,snapshot);for(const auto& mark:ddl.diagnostics)QVERIFY(!mark.metadata);
     }
     void metadataSyncInQueryWindowIsLocalAndDdlInvalidates(){
-        using namespace quesail;QTemporaryDir dir;MainWindow window(dir.path());window.show();auto* tabs=window.findChild<QTabWidget*>("queryTabs");auto* pane=dynamic_cast<QueryPane*>(tabs->currentWidget());QVERIFY(pane);pane->editor->setPlainText("SELECT absent FROM orders");
+        using namespace quesail;QTemporaryDir dir;MainWindow window(withSqliteFixture(dir.path()));window.show();auto* tabs=window.findChild<QTabWidget*>("queryTabs");auto* pane=dynamic_cast<QueryPane*>(tabs->currentWidget());QVERIFY(pane);pane->editor->setPlainText("SELECT absent FROM orders");
         QSignalSpy done(&window,&MainWindow::queryFinished);auto profile=quesail::ProfileStore(quesail::localStorePath(dir.path())).load().front();quesail::CatalogNode root;root.kind="connection";QVERIFY(!window.findChild<QToolButton*>("syncMetadata"));QVERIFY(window.findChild<quesail::QueryService*>()->catalog(profile,root,"owned-background-sync"));QTRY_VERIFY2_WITH_TIMEOUT(pane->editor->diagnosticStatus().contains("元数据有效"),qPrintable(pane->editor->diagnosticStatus()),5000);QCOMPARE(done.count(),0);QVERIFY(!pane->editor->diagnostics().isEmpty());QVERIFY(pane->editor->diagnostics()[0].metadata);QVERIFY(QFile::exists(quesail::localStorePath(dir.path())));
         pane->editor->setPlainText("SELECT id FROM orders");QTRY_VERIFY_WITH_TIMEOUT(pane->editor->diagnosticStatus().contains("未发现问题"),4000);QVERIFY(pane->editor->diagnostics().isEmpty());
         pane->beginTransaction->click();QTRY_COMPARE_WITH_TIMEOUT(done.count(),1,3000);QCOMPARE(pane->transactionState,TransactionState::Active);
@@ -10097,13 +10185,13 @@ a
         editor->setPlainText("SELECT FROM");QTest::qWait(355);delete editor;QTest::qWait(100);
     }
     void queryEditorChecksDoNotExecuteOrOpenConnections(){
-        QTemporaryDir dir;MainWindow window(dir.path());auto* tabs=window.findChild<QTabWidget*>("queryTabs");auto* pane=dynamic_cast<QueryPane*>(tabs->currentWidget());QVERIFY(pane);
+        QTemporaryDir dir;MainWindow window(withSqliteFixture(dir.path()));auto* tabs=window.findChild<QTabWidget*>("queryTabs");auto* pane=dynamic_cast<QueryPane*>(tabs->currentWidget());QVERIFY(pane);
         QSignalSpy done(&window,&MainWindow::queryFinished);pane->editor->setPlainText("DELETE FROM never_created WHERE id=; SELECT FROM");
         QTRY_COMPARE_WITH_TIMEOUT(pane->editor->diagnostics().size(),2,4000);QCOMPARE(done.count(),0);QCOMPARE(pane->transactionState,quesail::TransactionState::Idle);QVERIFY(!pane->executing);
         QVERIFY(pane->findChild<QLabel*>("sqlCheckStatus")->text().contains("2 处"));
     }
     void unifiedAstCanBeViewedWithoutExecutingAndKeepsPreviousResults(){
-        using namespace quesail;QTemporaryDir dir;MainWindow window(dir.path());window.show();auto* tabs=window.findChild<QTabWidget*>("queryTabs");auto* pane=dynamic_cast<QueryPane*>(tabs->currentWidget());QVERIFY(pane);
+        using namespace quesail;QTemporaryDir dir;MainWindow window(withSqliteFixture(dir.path()));window.show();auto* tabs=window.findChild<QTabWidget*>("queryTabs");auto* pane=dynamic_cast<QueryPane*>(tabs->currentWidget());QVERIFY(pane);
         QSignalSpy done(&window,&MainWindow::queryFinished);pane->editor->setPlainText("SELECT 17 AS saved_result");pane->run->click();QTRY_COMPARE_WITH_TIMEOUT(done.count(),1,3000);QCOMPARE(pane->model->index(0,0).data().toInt(),17);
         pane->editor->setPlainText("INSERT INTO ast_never_created(id) SELECT id FROM source_items WHERE EXISTS(SELECT 1 FROM other_items);UPDATE ast_never_created SET id=3;DELETE FROM ast_never_created");
         pane->parseAst->click();QVERIFY(pane->executing);QTRY_COMPARE_WITH_TIMEOUT(done.count(),2,3000);QCOMPARE(pane->model->index(0,0).data().toInt(),17);QCOMPARE(pane->resultTabs->currentWidget(),pane->astView);QVERIFY(pane->generatedSql->isReadOnly());pane->resultTabs->setCurrentWidget(pane->generatedSql->parentWidget());QVERIFY(pane->generatedSql->toPlainText().contains("INSERT INTO"));
@@ -10116,7 +10204,7 @@ a
         pane->editor->setPlainText("SELECT FROM");pane->parseAst->click();QTRY_COMPARE_WITH_TIMEOUT(done.count(),3,3000);QCOMPARE(tree->model()->rowCount(),1);QCOMPARE(pane->model->index(0,0).data().toInt(),17);pane->resultTabs->setCurrentWidget(pane->analysis);QVERIFY(pane->analysis->toPlainText().contains("本地未能解析"));
     }
     void astSelectionCanResetAndCloseWithAccessibilityActive(){
-        using namespace quesail;QAccessible::setActive(true);QTemporaryDir dir;MainWindow window(dir.path());window.show();auto* tabs=window.findChild<QTabWidget*>("queryTabs");auto* pane=dynamic_cast<QueryPane*>(tabs->currentWidget());
+        using namespace quesail;QAccessible::setActive(true);QTemporaryDir dir;MainWindow window(withSqliteFixture(dir.path()));window.show();auto* tabs=window.findChild<QTabWidget*>("queryTabs");auto* pane=dynamic_cast<QueryPane*>(tabs->currentWidget());
         pane->editor->setPlainText("SELECT 1,(SELECT 2)");pane->editor->document()->setModified(false);QSignalSpy done(&window,&MainWindow::queryFinished);pane->parseAst->click();QTRY_COMPARE_WITH_TIMEOUT(done.count(),1,3000);
         auto* tree=pane->findChild<QTreeView*>("queryAstTree");auto* interface=QAccessible::queryAccessibleInterface(tree);QVERIFY(interface);QVERIFY(interface->tableInterface());
         tree->expandAll();auto index=tree->model()->index(0,0);tree->setCurrentIndex(index);tree->selectionModel()->select(index,QItemSelectionModel::Select|QItemSelectionModel::Rows);QVERIFY(!tree->selectionModel()->selectedIndexes().isEmpty());
@@ -10127,7 +10215,7 @@ a
     }
     void standardCloseButtonsFollowMovedTabsAndLastTabCanClose(){
         QTemporaryDir dir;
-        {MainWindow window(dir.path());window.show();auto* tabs=window.findChild<QTabWidget*>("queryTabs");
+        {MainWindow window(withSqliteFixture(dir.path()));window.show();auto* tabs=window.findChild<QTabWidget*>("queryTabs");
         QPointer<QWidget> first=tabs->widget(0);QTest::mouseClick(window.findChild<QToolButton*>("newQuery"),Qt::LeftButton);QPointer<QWidget> second=tabs->currentWidget();
         QTest::mouseClick(window.findChild<QToolButton*>("newQuery"),Qt::LeftButton);QPointer<QWidget> third=tabs->currentWidget();
         QVERIFY(tabs->tabsClosable());tabs->tabBar()->moveTab(2,0);
@@ -10135,12 +10223,12 @@ a
         QTest::mouseClick(button,Qt::LeftButton);QTRY_VERIFY(first.isNull());QCOMPARE(tabs->count(),2);QVERIFY(second);QVERIFY(third);
         tabs->setCurrentWidget(second);window.findChild<QAction*>("menuCloseTab")->trigger();QTRY_VERIFY(second.isNull());QCOMPARE(tabs->count(),1);
         button=qobject_cast<QAbstractButton*>(tabs->tabBar()->tabButton(0,QTabBar::RightSide));QVERIFY(button);QTest::mouseClick(button,Qt::LeftButton);QTRY_COMPARE(tabs->count(),0);QVERIFY(window.close());}
-        MainWindow restored(dir.path());QVERIFY(restored.restoredSession());QCOMPARE(restored.findChild<QTabWidget*>("queryTabs")->count(),0);
+        MainWindow restored(withSqliteFixture(dir.path()));QVERIFY(restored.restoredSession());QCOMPARE(restored.findChild<QTabWidget*>("queryTabs")->count(),0);
         QVERIFY(restored.findChildren<QueryPane*>().isEmpty());
         QCOMPARE(restored.findChild<quesail::QueryService*>()->sessionCount(),0);restored.findChild<QToolButton*>("newQuery")->click();QCOMPARE(restored.findChild<QTabWidget*>("queryTabs")->count(),1);
     }
     void dirtySqlAndActiveTransactionCanCancelCloseThenRollback(){
-        using namespace quesail;QTemporaryDir dir;MainWindow window(dir.path());window.show();auto* tabs=window.findChild<QTabWidget*>("queryTabs");auto* pane=dynamic_cast<QueryPane*>(tabs->currentWidget());QVERIFY(pane);
+        using namespace quesail;QTemporaryDir dir;MainWindow window(withSqliteFixture(dir.path()));window.show();auto* tabs=window.findChild<QTabWidget*>("queryTabs");auto* pane=dynamic_cast<QueryPane*>(tabs->currentWidget());QVERIFY(pane);
         auto* service=window.findChild<QueryService*>();auto profile=ProfileStore(dir.filePath("quesail.sqlite")).load().front();auto db=connectDatabase(profile);auto token=cancellation();db->execute("CREATE TABLE close_tx_owned(n INTEGER)",{},token);
         pane->editor->setPlainText("INSERT INTO close_tx_owned VALUES(19)");pane->editor->document()->setModified(true);
         QTimer prompts;prompts.setInterval(5);connect(&prompts,&QTimer::timeout,&window,[&]{if(auto* box=window.findChild<quesail::ui::MessageDialog*>("workspaceSaveSql");box && box->isVisible())box->button(QMessageBox::Cancel)->click();});prompts.start();
@@ -10152,7 +10240,7 @@ a
         QCOMPARE(db->execute("SELECT count(*) FROM close_tx_owned",{},token).rows[0][0].toInt(),0);
     }
     void runningQueryCanStopAndCloseWithoutFreezingOtherTabs(){
-        QTemporaryDir dir;MainWindow window(dir.path());window.show();auto* tabs=window.findChild<QTabWidget*>("queryTabs");auto* first=dynamic_cast<QueryPane*>(tabs->currentWidget());QPointer<QueryPane> pending=first;
+        QTemporaryDir dir;MainWindow window(withSqliteFixture(dir.path()));window.show();auto* tabs=window.findChild<QTabWidget*>("queryTabs");auto* first=dynamic_cast<QueryPane*>(tabs->currentWidget());QPointer<QueryPane> pending=first;
         first->editor->setPlainText("WITH RECURSIVE n(x) AS(SELECT 1 UNION ALL SELECT x+1 FROM n WHERE x<1000000000) SELECT sum(x) FROM n");first->editor->document()->setModified(false);
         first->run->click();QVERIFY(first->executing);window.findChild<QToolButton*>("newQuery")->click();auto* other=dynamic_cast<QueryPane*>(tabs->currentWidget());QVERIFY(other!=first);
         QTimer prompts;prompts.setInterval(5);connect(&prompts,&QTimer::timeout,&window,[&]{if(auto* box=window.findChild<quesail::ui::MessageDialog*>("workspaceStopAndClose");box && box->isVisible())box->button(QMessageBox::Yes)->click();});prompts.start();
@@ -10160,7 +10248,7 @@ a
         other->editor->setPlainText("SELECT 31");QSignalSpy done(&window,&MainWindow::queryFinished);other->run->click();QTRY_COMPARE_WITH_TIMEOUT(done.count(),1,3000);QCOMPARE(other->model->index(0,0).data().toInt(),31);
     }
     void connectionEditCanCloseRelatedDraftsOrReturnWithoutPartialClosure(){
-        using namespace quesail;QTemporaryDir dir;ConnectionProfile p;p.id="owned-close-edit";p.name="Owned edit";p.database=ensureDemoDatabase(dir.path());ProfileStore store(dir.filePath("quesail.sqlite"));store.save({p});MainWindow window(dir.path());window.show();
+        using namespace quesail;QTemporaryDir dir;ConnectionProfile p;p.id="owned-close-edit";p.name="Owned edit";p.database=quesail::test::sqliteFixture(dir.path());ProfileStore store(dir.filePath("quesail.sqlite"));store.save({p});MainWindow window(withSqliteFixture(dir.path()));window.show();
         auto* tree=window.findChild<QTreeWidget*>("connectionTree");auto* root=tree->topLevelItem(1);auto* tabs=window.findChild<QTabWidget*>("queryTabs");QPointer<QWidget> unrelated=tabs->widget(0);tree->setCurrentItem(root);window.findChild<QToolButton*>("newQuery")->click();auto* query=dynamic_cast<QueryPane*>(tabs->currentWidget());QVERIFY(query);QPointer<QueryPane> target=query;
         query->editor->setPlainText("SELECT 'draft retained'");query->editor->document()->setModified(true);
         root->setExpanded(true);QTRY_COMPARE_WITH_TIMEOUT(root->childCount(),1,3000);auto* database=root->child(0);database->setExpanded(true);QTRY_COMPARE_WITH_TIMEOUT(database->childCount(),5,3000);tree->setCurrentItem(database);QVERIFY(window.findChild<QAction*>("menuNewTable")->isEnabled());window.findChild<QAction*>("menuNewTable")->trigger();auto* table=dynamic_cast<TablePane*>(tabs->currentWidget());QVERIFY(table);QPointer<TablePane> draft=table;table->name->setText("owned draft");QVERIFY(table->dirty());tree->setCurrentItem(root);
@@ -10365,7 +10453,7 @@ a
     }
     void typedContextAndItemsWithoutDataKeepTheirDatabaseNames(){
         using namespace quesail;QTemporaryDir dir;ConnectionProfile pg;pg.id="owned-typed-context";pg.name="Owned context";pg.driver=DatabaseKind::PostgreSQL;pg.database="initial";pg.credentialSource=CredentialSource::Passwordless;ProfileStore(QDir(dir.path()).filePath("quesail.sqlite")).save({pg});
-        MainWindow window(dir.path());window.show();auto* tabs=window.findChild<QTabWidget*>("queryTabs");auto* pane=dynamic_cast<QueryPane*>(tabs->currentWidget());QVERIFY(pane);
+        MainWindow window(withSqliteFixture(dir.path()));window.show();auto* tabs=window.findChild<QTabWidget*>("queryTabs");auto* pane=dynamic_cast<QueryPane*>(tabs->currentWidget());QVERIFY(pane);
         pane->connection->setCurrentIndex(pane->connection->findData(pg.id));pane->editor->setPlainText("SELECT owned_draft");
         QCOMPARE(pane->databaseContext->insertPolicy(),QComboBox::NoInsert);QCOMPARE(pane->schemaContext->insertPolicy(),QComboBox::NoInsert);
         auto* edit=pane->databaseContext->lineEdit();edit->setFocus();edit->selectAll();QTest::keyClicks(edit,"typed_database");QTest::keyClick(edit,Qt::Key_Return);
@@ -10377,7 +10465,7 @@ a
         QCOMPARE(pane->sessionState().value("database").toString(),QString("legacy_inserted_database"));QCOMPARE(window.findChild<QueryService*>()->sessionCount(),0);
     }
     void executingQueryDisplaysAnalysisAndKeepsUnsupportedSqlUsable(){
-        QTemporaryDir dir;MainWindow window(dir.path());window.show();QSignalSpy done(&window,&MainWindow::queryFinished);
+        QTemporaryDir dir;MainWindow window(withSqliteFixture(dir.path()));window.show();QSignalSpy done(&window,&MainWindow::queryFinished);
         auto* tabs=window.findChild<QTabWidget*>("queryTabs");auto* pane=dynamic_cast<QueryPane*>(tabs->currentWidget());QVERIFY(pane);
         pane->editor->setPlainText("WITH q AS (SELECT 41 AS n) SELECT CASE WHEN n=41 THEN n+1 ELSE 0 END AS answer FROM q");
         QTest::mouseClick(pane->run,Qt::LeftButton);QTRY_COMPARE_WITH_TIMEOUT(done.count(),1,3000);
@@ -10405,7 +10493,7 @@ a
     }
     void queryEntrypointsCarryTreeContextAndSelectorsPreserveDrafts(){
         using namespace quesail;QTemporaryDir dir;ConnectionProfile pg;pg.id="owned-context-pg";pg.name="Owned PG";pg.driver=DatabaseKind::PostgreSQL;pg.database="initial_db";pg.credentialSource=CredentialSource::Passwordless;ProfileStore(QDir(dir.path()).filePath("quesail.sqlite")).save({pg});
-        {MainWindow window(dir.path());window.show();auto* tree=window.findChild<QTreeWidget*>("connectionTree");QTreeWidgetItem* root=nullptr;for(int i=0;i<tree->topLevelItemCount();++i)if(tree->topLevelItem(i)->data(0,Qt::UserRole).toString()==pg.id)root=tree->topLevelItem(i);QVERIFY(root);root->setData(0,Qt::UserRole+3,true);
+        {MainWindow window(withSqliteFixture(dir.path()));window.show();auto* tree=window.findChild<QTreeWidget*>("connectionTree");QTreeWidgetItem* root=nullptr;for(int i=0;i<tree->topLevelItemCount();++i)if(tree->topLevelItem(i)->data(0,Qt::UserRole).toString()==pg.id)root=tree->topLevelItem(i);QVERIFY(root);root->setData(0,Qt::UserRole+3,true);
         auto* selected=new QTreeWidgetItem(root,{"owned_column"});CatalogNode n;n.kind="column";n.database="owned_db";n.schema="Odd Schema";selected->setData(0,Qt::UserRole,pg.id);selected->setData(0,Qt::UserRole+2,QVariant::fromValue(n));tree->setCurrentItem(selected);
         auto* tabs=window.findChild<QTabWidget*>("queryTabs");
         auto initialCount=tabs->count();
@@ -10418,7 +10506,7 @@ a
         QCOMPARE(connections->currentData().toString(), pg.id);
         QCOMPARE(connections->itemIcon(connections->currentIndex()).pixmap(16, 16).toImage(),
                  quesail::ui::connectionListIcon(DatabaseKind::PostgreSQL).pixmap(16, 16).toImage());
-        const auto demoIndex = connections->findData("harbor-demo");
+        const auto demoIndex = connections->findData("sqlite-fixture");
         QVERIFY(demoIndex >= 0);
         QCOMPARE(connections->itemIcon(demoIndex).pixmap(16, 16).toImage(),
                  quesail::ui::connectionListIcon(DatabaseKind::SQLite).pixmap(16, 16).toImage());
@@ -10429,8 +10517,8 @@ a
         QCOMPARE(library->database,QString("owned_db"));QCOMPARE(library->sessionState()["schema"].toString(),QString("Odd Schema"));
         auto count=tabs->count();window.findChild<QAction*>("menuNewQuery")->trigger();QCOMPARE(tabs->count(),count+1);auto* pane=dynamic_cast<QueryPane*>(tabs->currentWidget());pane->editor->setPlainText("SELECT owned_draft");pane->databaseContext->setEditText("other_db");QMetaObject::invokeMethod(pane->databaseContext->lineEdit(),"editingFinished",Qt::DirectConnection);QCOMPARE(pane->database,QString("other_db"));QVERIFY(pane->schema.isEmpty());pane->schemaContext->setEditText("other_schema");QMetaObject::invokeMethod(pane->schemaContext->lineEdit(),"editingFinished",Qt::DirectConnection);QCOMPARE(pane->schema,QString("other_schema"));
         const auto session=pane->sessionId;pane->transactionState=TransactionState::Active;QTimer cancelPrompt;cancelPrompt.setInterval(10);connect(&cancelPrompt,&QTimer::timeout,&window,[]{for(auto* widget:QApplication::topLevelWidgets())if(auto* message=qobject_cast<quesail::ui::MessageDialog*>(widget);message && message->isVisible()){message->reject();}});cancelPrompt.start();pane->schemaContext->setEditText("cancelled_schema");QMetaObject::invokeMethod(pane->schemaContext->lineEdit(),"editingFinished",Qt::DirectConnection);QCOMPARE(pane->schema,QString("other_schema"));QCOMPARE(pane->schemaContext->currentText(),QString("other_schema"));QCOMPARE(pane->sessionId,session);pane->transactionState=TransactionState::Idle;cancelPrompt.stop();
-        pane->connection->setCurrentIndex(pane->connection->findData("harbor-demo"));QVERIFY(!pane->databaseContext->isEnabled());QVERIFY(!pane->schemaContext->isEnabled());QCOMPARE(pane->editor->toPlainText(),QString("SELECT owned_draft"));pane->connection->setCurrentIndex(pane->connection->findData(pg.id));QCOMPARE(pane->database,QString("initial_db"));QVERIFY(pane->schema.isEmpty());pane->schemaContext->setEditText("persisted_schema");QMetaObject::invokeMethod(pane->schemaContext->lineEdit(),"editingFinished",Qt::DirectConnection);QCOMPARE(window.findChild<QueryService*>()->sessionCount(),0);window.close();}
-        MainWindow restored(dir.path());auto* pane=dynamic_cast<QueryPane*>(restored.findChild<QTabWidget*>("queryTabs")->currentWidget());QVERIFY(pane);QCOMPARE(pane->schema,QString("persisted_schema"));QCOMPARE(pane->editor->toPlainText(),QString("SELECT owned_draft"));QCOMPARE(restored.findChild<QueryService*>()->sessionCount(),0);
+        pane->connection->setCurrentIndex(pane->connection->findData("sqlite-fixture"));QVERIFY(!pane->databaseContext->isEnabled());QVERIFY(!pane->schemaContext->isEnabled());QCOMPARE(pane->editor->toPlainText(),QString("SELECT owned_draft"));pane->connection->setCurrentIndex(pane->connection->findData(pg.id));QCOMPARE(pane->database,QString("initial_db"));QVERIFY(pane->schema.isEmpty());pane->schemaContext->setEditText("persisted_schema");QMetaObject::invokeMethod(pane->schemaContext->lineEdit(),"editingFinished",Qt::DirectConnection);QCOMPARE(window.findChild<QueryService*>()->sessionCount(),0);window.close();}
+        MainWindow restored(withSqliteFixture(dir.path()));auto* pane=dynamic_cast<QueryPane*>(restored.findChild<QTabWidget*>("queryTabs")->currentWidget());QVERIFY(pane);QCOMPARE(pane->schema,QString("persisted_schema"));QCOMPARE(pane->editor->toPlainText(),QString("SELECT owned_draft"));QCOMPARE(restored.findChild<QueryService*>()->sessionCount(),0);
     }
     void databaseTreeAndToolbarShareQueriesAndSnippetGroups() {
         using namespace quesail;
@@ -10453,7 +10541,7 @@ a
         const auto file = files.filePath("Shared.sql");
         writeScriptDocument({}, file, "SELECT 42");
 
-        MainWindow window(directory.path());
+        MainWindow window(withSqliteFixture(directory.path()));
         window.show();
         auto* navigation = window.findChild<NavigationPane*>("navigationPane");
         auto* tree = window.findChild<QTreeWidget*>("connectionTree");
@@ -10585,7 +10673,7 @@ a
     void queryLibraryStoresSqlWithoutExecutingIt() {
         QTemporaryDir dir;
         QVERIFY(dir.isValid());
-        MainWindow window(dir.path());
+        MainWindow window(withSqliteFixture(dir.path()));
         window.show();
         auto* tabs = window.findChild<QTabWidget*>("queryTabs");
         auto* query = dynamic_cast<QueryPane*>(tabs->currentWidget());
@@ -10681,7 +10769,7 @@ a
         QVERIFY(dir.isValid());
         QDir root(dir.path());
         QVERIFY(root.mkdir("backups"));
-        MainWindow window(dir.path());
+        MainWindow window(withSqliteFixture(dir.path()));
         window.show();
         QTimer::singleShot(0, &window, [&] {
             auto* dialog = window.findChild<QDialog*>("quickAutomationDialog");
@@ -10707,7 +10795,7 @@ a
     void biUsesTheCurrentCachedQueryResult() {
         QTemporaryDir dir;
         QVERIFY(dir.isValid());
-        MainWindow window(dir.path());
+        MainWindow window(withSqliteFixture(dir.path()));
         window.show();
         auto* pane = dynamic_cast<QueryPane*>(window.findChild<QTabWidget*>("queryTabs")->currentWidget());
         QVERIFY(pane);
@@ -10726,7 +10814,7 @@ a
         for (const bool switchToQuery : {false, true}) {
             QTemporaryDir dir;
             QVERIFY(dir.isValid());
-            MainWindow window(dir.path());
+            MainWindow window(withSqliteFixture(dir.path()));
             window.show();
             auto* toolbar = window.findChild<quesail::ui::QuickEntryBar*>("globalToolbar");
             QVERIFY(toolbar);
@@ -10776,12 +10864,12 @@ a
     }
     void restoringObjectTabsDoesNotOverwritePreviousTableDraftTitle(){
         QTemporaryDir dir;QStringList titles;
-        {MainWindow window(dir.path());window.show();auto* tree=window.findChild<QTreeWidget*>("connectionTree");auto* root=tree->topLevelItem(0);root->setExpanded(true);QTRY_COMPARE_WITH_TIMEOUT(root->childCount(),1,3000);auto* db=root->child(0);db->setExpanded(true);QTRY_COMPARE_WITH_TIMEOUT(db->childCount(),5,3000);tree->setCurrentItem(db);window.findChild<QAction*>("menuNewTable")->trigger();auto* tabs=window.findChild<QTabWidget*>("queryTabs");QVERIFY(dynamic_cast<TablePane*>(tabs->currentWidget()));tabs->setTabText(tabs->currentIndex(),"owned table draft title");auto* folder=db->child(0);QMetaObject::invokeMethod(tree,"itemDoubleClicked",Qt::DirectConnection,Q_ARG(QTreeWidgetItem*,folder),Q_ARG(int,0));QVERIFY(dynamic_cast<ObjectsPane*>(tabs->currentWidget()));QTRY_VERIFY_WITH_TIMEOUT(!window.findChild<quesail::QueryService*>()->busy(),3000);for(int i=0;i<tabs->count();++i)titles<<tabs->tabText(i);QVERIFY(window.close());}
-        MainWindow restored(dir.path());auto* tabs=restored.findChild<QTabWidget*>("queryTabs");QCOMPARE(tabs->count(),titles.size());for(int i=0;i<tabs->count();++i)QCOMPARE(tabs->tabText(i),titles[i]);QVERIFY(dynamic_cast<TablePane*>(tabs->widget(1)));
+        {MainWindow window(withSqliteFixture(dir.path()));window.show();auto* tree=window.findChild<QTreeWidget*>("connectionTree");auto* root=tree->topLevelItem(0);root->setExpanded(true);QTRY_COMPARE_WITH_TIMEOUT(root->childCount(),1,3000);auto* db=root->child(0);db->setExpanded(true);QTRY_COMPARE_WITH_TIMEOUT(db->childCount(),5,3000);tree->setCurrentItem(db);window.findChild<QAction*>("menuNewTable")->trigger();auto* tabs=window.findChild<QTabWidget*>("queryTabs");QVERIFY(dynamic_cast<TablePane*>(tabs->currentWidget()));tabs->setTabText(tabs->currentIndex(),"owned table draft title");auto* folder=db->child(0);QMetaObject::invokeMethod(tree,"itemDoubleClicked",Qt::DirectConnection,Q_ARG(QTreeWidgetItem*,folder),Q_ARG(int,0));QVERIFY(dynamic_cast<ObjectsPane*>(tabs->currentWidget()));QTRY_VERIFY_WITH_TIMEOUT(!window.findChild<quesail::QueryService*>()->busy(),3000);for(int i=0;i<tabs->count();++i)titles<<tabs->tabText(i);QVERIFY(window.close());}
+        MainWindow restored(withSqliteFixture(dir.path()));auto* tabs=restored.findChild<QTabWidget*>("queryTabs");QCOMPARE(tabs->count(),titles.size());for(int i=0;i<tabs->count();++i)QCOMPARE(tabs->tabText(i),titles[i]);QVERIFY(dynamic_cast<TablePane*>(tabs->widget(1)));
     }
     void databaseErrorsRemainVisibleWithoutBlockingNewQuery() {
         QTemporaryDir dir;
-        MainWindow window(dir.path());
+        MainWindow window(withSqliteFixture(dir.path()));
         window.show();
         auto* service = window.findChild<quesail::QueryService*>();
         quesail::QueryOutcome localError;
@@ -10892,7 +10980,7 @@ a
         replacement->clear();editor.replaceAll();QCOMPARE(editor.toPlainText(),QString(100,QChar(' ')));editor.undo();QCOMPARE(editor.toPlainText(),small);
     }
     void findMenuTargetsCurrentSqlTabAndHidesOnTabChange(){
-        QTemporaryDir dir;MainWindow window(dir.path());window.show();auto* tabs=window.findChild<QTabWidget*>("queryTabs");auto* original=dynamic_cast<QueryPane*>(tabs->currentWidget());QVERIFY(original);QTest::mouseClick(window.findChild<QToolButton*>("newQuery"),Qt::LeftButton);auto* current=dynamic_cast<QueryPane*>(tabs->currentWidget());QVERIFY(current && current!=original);current->editor->setPlainText("SELECT owned_token");current->editor->moveCursor(QTextCursor::Start);window.findChild<QAction*>("menuFindSql")->trigger();auto* dialog=current->editor->findChild<QDialog*>("sqlFindDialog");QVERIFY(dialog && dialog->isVisible());QVERIFY(!original->editor->findChild<QDialog*>("sqlFindDialog"));dialog->findChild<QLineEdit*>("sqlFindText")->setText("owned_token");current->editor->findNext();QCOMPARE(current->editor->textCursor().selectedText(),QString("owned_token"));tabs->setCurrentWidget(original);QVERIFY(!dialog->isVisible());
+        QTemporaryDir dir;MainWindow window(withSqliteFixture(dir.path()));window.show();auto* tabs=window.findChild<QTabWidget*>("queryTabs");auto* original=dynamic_cast<QueryPane*>(tabs->currentWidget());QVERIFY(original);QTest::mouseClick(window.findChild<QToolButton*>("newQuery"),Qt::LeftButton);auto* current=dynamic_cast<QueryPane*>(tabs->currentWidget());QVERIFY(current && current!=original);current->editor->setPlainText("SELECT owned_token");current->editor->moveCursor(QTextCursor::Start);window.findChild<QAction*>("menuFindSql")->trigger();auto* dialog=current->editor->findChild<QDialog*>("sqlFindDialog");QVERIFY(dialog && dialog->isVisible());QVERIFY(!original->editor->findChild<QDialog*>("sqlFindDialog"));dialog->findChild<QLineEdit*>("sqlFindText")->setText("owned_token");current->editor->findNext();QCOMPARE(current->editor->textCursor().selectedText(),QString("owned_token"));tabs->setCurrentWidget(original);QVERIFY(!dialog->isVisible());
     }
     void resultCellInspectionWaitsForMouseRelease() {
         QWidget window;
@@ -11077,10 +11165,10 @@ a
     void sqlFileDocumentsSaveAndRestoreDraftsWithoutOverwritingExternalChanges(){
         QTemporaryDir directory;const auto path=directory.filePath("owned.sql");quesail::ScriptDocument empty;auto script=quesail::writeScriptDocument(empty,path,"SELECT 71;\n");
         {
-            MainWindow window(directory.path());window.show();auto* tabs=window.findChild<QTabWidget*>("queryTabs");auto* pane=dynamic_cast<QueryPane*>(tabs->currentWidget());QVERIFY(pane);pane->setScriptDocument(script);QVERIFY(!pane->dirty());pane->editor->setPlainText("SELECT 73;\n");QVERIFY(pane->dirty());QVERIFY(pane->saveSqlFile());QCOMPARE(quesail::readScriptDocument(path).text,QString("SELECT 73;\n"));
+            MainWindow window(withSqliteFixture(directory.path()));window.show();auto* tabs=window.findChild<QTabWidget*>("queryTabs");auto* pane=dynamic_cast<QueryPane*>(tabs->currentWidget());QVERIFY(pane);pane->setScriptDocument(script);QVERIFY(!pane->dirty());pane->editor->setPlainText("SELECT 73;\n");QVERIFY(pane->dirty());QVERIFY(pane->saveSqlFile());QCOMPARE(quesail::readScriptDocument(path).text,QString("SELECT 73;\n"));
             pane->editor->setPlainText("SELECT 79;\n");QFile external(path);QVERIFY(external.open(QIODevice::WriteOnly|QIODevice::Truncate));external.write("SELECT 83;\n");external.close();QTimer::singleShot(20,&window,[]{auto* dialog=qobject_cast<quesail::ui::MessageDialog*>(QApplication::activeModalWidget());if(dialog)dialog->button(QMessageBox::Cancel)->click();});QVERIFY(!pane->saveSqlFile());QCOMPARE(quesail::readScriptDocument(path).text,QString("SELECT 83;\n"));QVERIFY(pane->dirty());window.close();
         }
-        MainWindow restored(directory.path());auto* tabs=restored.findChild<QTabWidget*>("queryTabs");auto* pane=dynamic_cast<QueryPane*>(tabs->currentWidget());QVERIFY(pane);QCOMPARE(pane->script.path,QFileInfo(path).canonicalFilePath());QCOMPARE(pane->editor->toPlainText(),QString("SELECT 79;\n"));QVERIFY(pane->dirty());QCOMPARE(quesail::readScriptDocument(path).text,QString("SELECT 83;\n"));QCOMPARE(restored.findChild<QTreeWidget*>("connectionTree")->topLevelItem(0)->childCount(),0);
+        MainWindow restored(withSqliteFixture(directory.path()));auto* tabs=restored.findChild<QTabWidget*>("queryTabs");auto* pane=dynamic_cast<QueryPane*>(tabs->currentWidget());QVERIFY(pane);QCOMPARE(pane->script.path,QFileInfo(path).canonicalFilePath());QCOMPARE(pane->editor->toPlainText(),QString("SELECT 79;\n"));QVERIFY(pane->dirty());QCOMPARE(quesail::readScriptDocument(path).text,QString("SELECT 83;\n"));QCOMPARE(restored.findChild<QTreeWidget*>("connectionTree")->topLevelItem(0)->childCount(),0);
     }
     void largeSqlFilesLoadHighlightEditAndRestore() {
         QTemporaryDir directory;
@@ -11100,7 +11188,7 @@ a
         const int length = row.size() * rows + longLine.size() + tail.size();
         QString canonicalPath;
         {
-            MainWindow window(directory.path());
+            MainWindow window(withSqliteFixture(directory.path()));
             window.show();
             auto *tabs = window.findChild<QTabWidget *>("queryTabs");
             auto *pane = dynamic_cast<QueryPane *>(tabs->currentWidget());
@@ -11189,7 +11277,7 @@ a
                     << "edit and find ms" << editMs << "save ms" << saveMs
                     << "save workspace ms" << duration.elapsed();
         }
-        MainWindow restored(directory.path());
+        MainWindow restored(withSqliteFixture(directory.path()));
         restored.show();
         auto *pane = dynamic_cast<QueryPane *>(restored.findChild<QTabWidget *>("queryTabs")->currentWidget());
         QVERIFY(pane);
@@ -11206,7 +11294,7 @@ a
 
     void sqlOutlineSelectsAndCopiesOriginalUnicodeSql() {
         QTemporaryDir directory;
-        MainWindow window(directory.path());
+        MainWindow window(withSqliteFixture(directory.path()));
         window.resize(1250, 760);
         window.show();
         auto *tabs = window.findChild<QTabWidget *>("queryTabs");
@@ -11387,7 +11475,7 @@ a
     }
     void explainButtonUsesPlanResultsWithoutExecutingSubmittedDelete() {
         QTemporaryDir directory;
-        MainWindow window(directory.path());
+        MainWindow window(withSqliteFixture(directory.path()));
         window.show();
         QSignalSpy done(&window, &MainWindow::queryFinished);
         auto *tabs = window.findChild<QTabWidget *>("queryTabs");
@@ -11427,14 +11515,14 @@ a
         QCOMPARE(pane->model->index(0, 0).data().toInt(), 100000);
     }
     void queryTabsExecuteConcurrentlyRouteResultsAndStopOnlyTheirOwnWork(){
-        QTemporaryDir directory;MainWindow window(directory.path());window.show();QSignalSpy finished(&window,&MainWindow::queryFinished);auto* tabs=window.findChild<QTabWidget*>("queryTabs");auto* first=tabs->currentWidget();first->findChild<SqlEditor*>("sqlEditor")->setPlainText("WITH RECURSIVE t(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM t WHERE x<1000000000) SELECT sum(x) FROM t");QTest::mouseClick(first->findChild<QToolButton*>("runQuery"),Qt::LeftButton);QVERIFY(first->findChild<QToolButton*>("stopQuery")->isEnabled());QVERIFY(!first->findChild<QToolButton*>("runStatement")->isEnabled());
+        QTemporaryDir directory;MainWindow window(withSqliteFixture(directory.path()));window.show();QSignalSpy finished(&window,&MainWindow::queryFinished);auto* tabs=window.findChild<QTabWidget*>("queryTabs");auto* first=tabs->currentWidget();first->findChild<SqlEditor*>("sqlEditor")->setPlainText("WITH RECURSIVE t(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM t WHERE x<1000000000) SELECT sum(x) FROM t");QTest::mouseClick(first->findChild<QToolButton*>("runQuery"),Qt::LeftButton);QVERIFY(first->findChild<QToolButton*>("stopQuery")->isEnabled());QVERIFY(!first->findChild<QToolButton*>("runStatement")->isEnabled());
         QTest::mouseClick(window.findChild<QToolButton*>("newQuery"),Qt::LeftButton);auto* second=tabs->currentWidget();QVERIFY(first!=second);auto* run=second->findChild<QToolButton*>("runQuery");QVERIFY(run->isEnabled());second->findChild<SqlEditor*>("sqlEditor")->setPlainText("SELECT 47 AS owned_result");QTest::mouseClick(run,Qt::LeftButton);QTRY_COMPARE_WITH_TIMEOUT(finished.count(),1,3000);auto* grid=second->findChild<QTableView*>("resultTable");QCOMPARE(grid->model()->index(0,0).data().toInt(),47);QVERIFY(first->findChild<QToolButton*>("stopQuery")->isEnabled());
         tabs->setCurrentWidget(first);QTest::mouseClick(first->findChild<QToolButton*>("stopQuery"),Qt::LeftButton);QTRY_COMPARE_WITH_TIMEOUT(finished.count(),2,3000);QVERIFY(first->findChild<QPlainTextEdit*>("queryMessages")->toPlainText().contains("停止"));QCOMPARE(grid->model()->index(0,0).data().toInt(),47);QVERIFY(second->findChild<QToolButton*>("runQuery")->isEnabled());
     }
     void objectBrowserFiltersOpensDesignsAndRestoresWithoutConnecting(){
         QTemporaryDir directory;
         {
-            MainWindow window(directory.path());window.show();auto* tree=window.findChild<QTreeWidget*>("connectionTree");auto* connection=tree->topLevelItem(0);connection->setExpanded(true);QTRY_COMPARE_WITH_TIMEOUT(connection->childCount(),1,3000);
+            MainWindow window(withSqliteFixture(directory.path()));window.show();auto* tree=window.findChild<QTreeWidget*>("connectionTree");auto* connection=tree->topLevelItem(0);connection->setExpanded(true);QTRY_COMPARE_WITH_TIMEOUT(connection->childCount(),1,3000);
             auto* database=connection->child(0);database->setExpanded(true);QTRY_COMPARE_WITH_TIMEOUT(database->childCount(),5,3000);auto* folder=database->child(0);
             QMetaObject::invokeMethod(tree,"itemDoubleClicked",Qt::DirectConnection,Q_ARG(QTreeWidgetItem*,folder),Q_ARG(int,0));
             auto* tabs=window.findChild<QTabWidget*>("queryTabs");auto* pane=dynamic_cast<ObjectsPane*>(tabs->currentWidget());QVERIFY(pane);auto* list=pane->findChild<QTableView*>("objectList");QTRY_COMPARE(list->model()->rowCount(),2);
@@ -11445,7 +11533,7 @@ a
             pane->contextRequested(pane->selectedNode(),QPoint(100,100));QVERIFY(generated);QTRY_VERIFY_WITH_TIMEOUT(tabs->currentWidget()->findChild<SqlEditor*>("sqlEditor")!=nullptr,3000);auto* draft=tabs->currentWidget()->findChild<SqlEditor*>("sqlEditor");QVERIFY(draft->toPlainText().contains("orders"));auto* result=tabs->currentWidget()->findChild<QTableView*>("resultTable");if(result)QCOMPARE(result->model()->rowCount(),0);
             tabs->setCurrentWidget(pane);window.close();
         }
-        MainWindow restored(directory.path());auto* tabs=restored.findChild<QTabWidget*>("queryTabs");auto* pane=dynamic_cast<ObjectsPane*>(tabs->currentWidget());QVERIFY(pane);QCOMPARE(pane->folder.kind,QString("tables"));QCOMPARE(pane->findChild<QTableView*>("objectList")->model()->rowCount(),0);QCOMPARE(restored.findChild<QTreeWidget*>("connectionTree")->topLevelItem(0)->childCount(),0);
+        MainWindow restored(withSqliteFixture(directory.path()));auto* tabs=restored.findChild<QTabWidget*>("queryTabs");auto* pane=dynamic_cast<ObjectsPane*>(tabs->currentWidget());QVERIFY(pane);QCOMPARE(pane->folder.kind,QString("tables"));QCOMPARE(pane->findChild<QTableView*>("objectList")->model()->rowCount(),0);QCOMPARE(restored.findChild<QTreeWidget*>("connectionTree")->topLevelItem(0)->childCount(),0);
     }
     void objectBrowserConnectionSwitchClearsSelectionAndLoadsTarget() {
         using namespace quesail;
@@ -11467,7 +11555,7 @@ a
             fixtures << profile;
         }
         ProfileStore(localStorePath(directory.path())).save(fixtures);
-        MainWindow window(directory.path());
+        MainWindow window(withSqliteFixture(directory.path()));
         window.show();
         auto* tree = window.findChild<QTreeWidget*>("connectionTree");
         QTreeWidgetItem* first = nullptr;
@@ -11551,18 +11639,18 @@ a
         QCOMPARE(service.sessionCount(), 0);
     }
     void queryTabsOwnTransactionsAndShowMultipleResults(){
-        QTemporaryDir dir;MainWindow window(dir.path());window.show();auto* editor=window.findChild<SqlEditor*>();QVERIFY(editor);editor->setPlainText("SELECT 1 AS first; SELECT 2 AS second;");QSignalSpy done(&window,&MainWindow::queryFinished);window.runCurrent();QTRY_COMPARE_WITH_TIMEOUT(done.count(),1,3000);auto* results=window.findChild<QTabWidget*>("resultTabs");QCOMPARE(results->count(),7);QCOMPARE(results->tabText(1),QString("结果 2"));auto* second=qobject_cast<QTableView*>(results->widget(1));QVERIFY(second);QVERIFY(!second->model());results->setCurrentIndex(1);QVERIFY(second->model());QCOMPARE(second->model()->index(0,0).data(Qt::UserRole).toInt(),2);
+        QTemporaryDir dir;MainWindow window(withSqliteFixture(dir.path()));window.show();auto* editor=window.findChild<SqlEditor*>();QVERIFY(editor);editor->setPlainText("SELECT 1 AS first; SELECT 2 AS second;");QSignalSpy done(&window,&MainWindow::queryFinished);window.runCurrent();QTRY_COMPARE_WITH_TIMEOUT(done.count(),1,3000);auto* results=window.findChild<QTabWidget*>("resultTabs");QCOMPARE(results->count(),7);QCOMPARE(results->tabText(1),QString("结果 2"));auto* second=qobject_cast<QTableView*>(results->widget(1));QVERIFY(second);QVERIFY(!second->model());results->setCurrentIndex(1);QVERIFY(second->model());QCOMPARE(second->model()->index(0,0).data(Qt::UserRole).toInt(),2);
         auto* begin=window.findChild<QToolButton*>("beginTransaction");auto* rollback=window.findChild<QToolButton*>("rollbackTransaction");QVERIFY(begin->isEnabled());begin->click();QTRY_COMPARE_WITH_TIMEOUT(done.count(),2,3000);QVERIFY(rollback->isEnabled());QCOMPARE(results->count(),7);QVERIFY(!begin->isEnabled());rollback->click();QTRY_COMPARE_WITH_TIMEOUT(done.count(),3,3000);QVERIFY(!rollback->isEnabled());QCOMPARE(results->count(),7);QVERIFY(begin->isEnabled());
         auto* current=window.findChild<QToolButton*>("runStatement");editor->setPlainText("SELECT 3; SELECT 4;");auto cursor=editor->textCursor();cursor.setPosition(14);editor->setTextCursor(cursor);current->click();QTRY_COMPARE_WITH_TIMEOUT(done.count(),4,3000);auto* first=window.findChild<QTableView*>("resultTable");QCOMPARE(first->model()->index(0,0).data(Qt::UserRole).toInt(),4);
     }
     void objectListSourceEditorKeepsWorkspaceTabsInteractive() {
         using namespace quesail;
         QTemporaryDir directory;
-        MainWindow window(directory.path());
+        MainWindow window(withSqliteFixture(directory.path()));
         window.show();
         window.activateWindow();
         ConnectionProfile profile;
-        profile.database=QDir(directory.path()).filePath("harbor-demo.db");
+        profile.database=QDir(directory.path()).filePath("sqlite-fixture.db");
         auto db=connectDatabase(profile);
         const auto token=cancellation();
         const auto created=db->execute("CREATE VIEW owned_editor_view AS SELECT 1 AS id",{},token);
@@ -11686,7 +11774,7 @@ a
         }
     }
     void viewNavigationCreatesSavesQueriesAndRefreshes() {
-        using namespace quesail;QTemporaryDir own;MainWindow window(own.path());window.resize(1200,800);window.show();
+        using namespace quesail;QTemporaryDir own;MainWindow window(withSqliteFixture(own.path()));window.resize(1200,800);window.show();
         auto* tree=window.findChild<QTreeWidget*>("connectionTree");auto* root=tree->topLevelItem(0);
         root->setExpanded(true);QTRY_COMPARE_WITH_TIMEOUT(root->childCount(),1,3000);
         auto* database=root->child(0);database->setExpanded(true);QTRY_COMPARE_WITH_TIMEOUT(database->childCount(),5,3000);
@@ -11725,7 +11813,7 @@ a
         QCOMPARE(data->cachedRows().rows.size(),1);QCOMPARE(data->cachedRows().rows[0][0].toInt(),8);
         QCOMPARE(data->findChild<QComboBox*>("dataFilterColumn")->currentData().toInt(),-1);
         QCOMPARE(data->findChild<QComboBox*>("dataSortColumn")->currentData().toInt(),-1);
-        ConnectionProfile p;p.database=QDir(own.path()).filePath("harbor-demo.db");auto db=connectDatabase(p);
+        ConnectionProfile p;p.database=QDir(own.path()).filePath("sqlite-fixture.db");auto db=connectDatabase(p);
         QCOMPARE(db->execute("SELECT id FROM queried_view_owned",{},cancellation()).rows[0][0].toInt(),8);
         // A refresh requested during a different catalog read must remain queued.
         auto* service=window.findChild<QueryService*>();QVERIFY(service);
@@ -11738,11 +11826,14 @@ a
         QTRY_COMPARE_WITH_TIMEOUT(views->childCount(),2,5000);
     }
     void viewDefinitionEditorSavesAndRestoresItsDraft(){
-        using namespace quesail;QTemporaryDir own;{MainWindow window(own.path());window.show();auto* tree=window.findChild<QTreeWidget*>("connectionTree");auto* root=tree->topLevelItem(0);root->setExpanded(true);QTRY_COMPARE_WITH_TIMEOUT(root->childCount(),1,3000);auto* database=root->child(0);database->setExpanded(true);QTRY_COMPARE_WITH_TIMEOUT(database->childCount(),5,3000);QTreeWidgetItem* views=nullptr;for(int i=0;i<database->childCount();++i)if(database->child(i)->data(0,Qt::UserRole+2).value<CatalogNode>().kind=="views")views=database->child(i);QVERIFY(views);tree->setCurrentItem(views);bool invoked=false;QTimer::singleShot(40,&window,[&]{auto* menu=qobject_cast<QMenu*>(QApplication::activePopupWidget());if(!menu)return;for(auto* action:menu->actions())if(action->text()=="新建视图"){action->trigger();invoked=true;break;}menu->close();});QMetaObject::invokeMethod(tree,"customContextMenuRequested",Qt::DirectConnection,Q_ARG(QPoint,tree->visualItemRect(views).center()));QVERIFY(invoked);auto* pane=window.findChild<SourcePane*>("sourceDesigner");QVERIFY(pane);pane->name->setText("view_ui_owned");QVERIFY(pane->editor->toPlainText().contains("view_ui_owned"));QSignalSpy done(&window,&MainWindow::queryFinished);pane->save->click();QTRY_VERIFY_WITH_TIMEOUT(pane->baseline.exists,3000);QVERIFY(pane->loaded);auto definition=pane->editor->toPlainText();definition.replace("SELECT 1 AS id","SELECT 3 AS id");pane->editor->setPlainText(definition);QVERIFY(pane->dirty());QTest::qWait(50);QTRY_VERIFY(pane->reload->isEnabled());window.close();QVERIFY(!window.isVisible());}
-        MainWindow restored(own.path());auto* pane=restored.findChild<SourcePane*>("sourceDesigner");QVERIFY(pane);QVERIFY(pane->dirty());QVERIFY(pane->editor->toPlainText().contains("SELECT 3 AS id"));ConnectionProfile p;p.database=QDir(own.path()).filePath("harbor-demo.db");auto db=connectDatabase(p);QCOMPARE(db->execute("SELECT id FROM view_ui_owned",{},cancellation()).rows[0][0].toInt(),1);
+        using namespace quesail;QTemporaryDir own;{MainWindow window(withSqliteFixture(own.path()));window.show();auto* tree=window.findChild<QTreeWidget*>("connectionTree");auto* root=tree->topLevelItem(0);root->setExpanded(true);QTRY_COMPARE_WITH_TIMEOUT(root->childCount(),1,3000);auto* database=root->child(0);database->setExpanded(true);QTRY_COMPARE_WITH_TIMEOUT(database->childCount(),5,3000);QTreeWidgetItem* views=nullptr;for(int i=0;i<database->childCount();++i)if(database->child(i)->data(0,Qt::UserRole+2).value<CatalogNode>().kind=="views")views=database->child(i);QVERIFY(views);tree->setCurrentItem(views);bool invoked=false;QTimer::singleShot(40,&window,[&]{auto* menu=qobject_cast<QMenu*>(QApplication::activePopupWidget());if(!menu)return;for(auto* action:menu->actions())if(action->text()=="新建视图"){action->trigger();invoked=true;break;}menu->close();});QMetaObject::invokeMethod(tree,"customContextMenuRequested",Qt::DirectConnection,Q_ARG(QPoint,tree->visualItemRect(views).center()));QVERIFY(invoked);auto* pane=window.findChild<SourcePane*>("sourceDesigner");QVERIFY(pane);pane->name->setText("view_ui_owned");QVERIFY(pane->editor->toPlainText().contains("view_ui_owned"));QSignalSpy done(&window,&MainWindow::queryFinished);pane->save->click();QTRY_VERIFY_WITH_TIMEOUT(pane->baseline.exists,3000);QVERIFY(pane->loaded);auto definition=pane->editor->toPlainText();definition.replace("SELECT 1 AS id","SELECT 3 AS id");pane->editor->setPlainText(definition);QVERIFY(pane->dirty());QTest::qWait(50);QTRY_VERIFY(pane->reload->isEnabled());window.close();QVERIFY(!window.isVisible());}
+        MainWindow restored(withSqliteFixture(own.path()));auto* pane=restored.findChild<SourcePane*>("sourceDesigner");QVERIFY(pane);QVERIFY(pane->dirty());QVERIFY(pane->editor->toPlainText().contains("SELECT 3 AS id"));ConnectionProfile p;p.database=QDir(own.path()).filePath("sqlite-fixture.db");auto db=connectDatabase(p);QCOMPARE(db->execute("SELECT id FROM view_ui_owned",{},cancellation()).rows[0][0].toInt(),1);
     }
     void runRealQueryAndOpenTable() {
-        QTemporaryDir directory; MainWindow window(directory.path()); window.show();
+        QTemporaryDir directory; MainWindow window(withSqliteFixture(directory.path())); window.show();
+        auto *initialEditor = window.findChild<SqlEditor*>("sqlEditor");
+        QVERIFY(initialEditor);
+        initialEditor->setPlainText("SELECT * FROM orders ORDER BY id LIMIT 100;");
         auto* run = window.findChild<QToolButton*>("runQuery"); QVERIFY(run);
         QSignalSpy finished(&window, &MainWindow::queryFinished);
         QTest::mouseClick(run, Qt::LeftButton);
@@ -11785,7 +11876,7 @@ a
         QTRY_VERIFY(QApplication::clipboard()->text().contains("not_a_table"));
     }
     void groupsCanBeCreatedRenamedAndMoved() {
-        QTemporaryDir directory; MainWindow window(directory.path()); window.show();
+        QTemporaryDir directory; MainWindow window(withSqliteFixture(directory.path())); window.show();
         auto* create=window.findChild<QAction*>("menuNewGroup"); QVERIFY(create);
         QTimer::singleShot(30,&window,[] {
             if (auto* dialog=qobject_cast<QInputDialog*>(QApplication::activeModalWidget())) { dialog->setTextValue("Development"); dialog->accept(); }
@@ -11819,7 +11910,7 @@ a
         });
         QMetaObject::invokeMethod(tree,"customContextMenuRequested",Qt::DirectConnection,Q_ARG(QPoint,tree->visualItemRect(group).center()));
         QTRY_VERIFY(renamed); QCOMPARE(store.loadWorkspace().groups[0].name,QString("Production"));
-        MainWindow restored(directory.path()); auto* restoredTree=restored.findChild<QTreeWidget*>("connectionTree");
+        MainWindow restored(withSqliteFixture(directory.path())); auto* restoredTree=restored.findChild<QTreeWidget*>("connectionTree");
         QCOMPARE(restoredTree->topLevelItemCount(),1); QCOMPARE(restoredTree->topLevelItem(0)->text(0),QString("Production")); QCOMPARE(restoredTree->topLevelItem(0)->childCount(),1);
 
         bool deleted = false;
@@ -11876,7 +11967,7 @@ a
         };
 
         {
-            MainWindow window(directory.path());
+            MainWindow window(withSqliteFixture(directory.path()));
             window.show();
             auto *tree = window.findChild<QTreeWidget *>("connectionTree");
             QVERIFY(tree);
@@ -11958,11 +12049,11 @@ a
         const auto saved = store.loadWorkspace();
         QCOMPARE(saved.groups[0].id, QString("g2"));
         QCOMPARE(saved.groups[1].id, QString("g1"));
-        QCOMPARE(profileOrder(saved, {}), (QStringList{"b", "y", "x", "harbor-demo"}));
+        QCOMPARE(profileOrder(saved, {}), (QStringList{"b", "y", "x", "sqlite-fixture"}));
         QCOMPARE(profileOrder(saved, "g1"), (QStringList{"a"}));
         QCOMPARE(profileOrder(saved, "g2"), (QStringList{"other"}));
 
-        MainWindow restored(directory.path());
+        MainWindow restored(withSqliteFixture(directory.path()));
         auto *tree = restored.findChild<QTreeWidget *>("connectionTree");
         QCOMPARE(tree->topLevelItem(0)->text(0), QString("Group 2"));
         QCOMPARE(tree->topLevelItem(1)->child(0)->text(0), QString("a"));
@@ -11971,8 +12062,8 @@ a
 
 
     void tableMenusRenameKeepDataContextAndRequireTypedDropConfirmation() {
-        QTemporaryDir directory;quesail::ConnectionProfile p;p.database=quesail::ensureDemoDatabase(directory.path());auto db=quesail::connectDatabase(p);db->execute("CREATE TABLE ui_actions(id INTEGER PRIMARY KEY,label TEXT)",{},quesail::cancellation());db->execute("INSERT INTO ui_actions VALUES(1,'owned')",{},quesail::cancellation());
-        MainWindow window(directory.path());window.show();auto* tree=window.findChild<QTreeWidget*>("connectionTree");auto* root=tree->topLevelItem(0);root->setExpanded(true);QTRY_COMPARE_WITH_TIMEOUT(root->childCount(),1,3000);auto* database=root->child(0);database->setExpanded(true);QTRY_COMPARE_WITH_TIMEOUT(database->childCount(),5,3000);auto* folder=database->child(0);folder->setExpanded(true);QTRY_COMPARE_WITH_TIMEOUT(folder->childCount(),3,3000);auto* object=folder->child(2);QCOMPARE(object->text(0),QString("ui_actions"));tree->scrollToItem(object);QSignalSpy loaded(&window,&MainWindow::queryFinished);tree->itemDoubleClicked(object,0);QTRY_COMPARE_WITH_TIMEOUT(loaded.count(),1,3000);auto* tabs=window.findChild<QTabWidget*>("queryTabs");auto* data=dynamic_cast<DataPane*>(tabs->currentWidget());QVERIFY(data);QVERIFY(data->isLoaded());
+        QTemporaryDir directory;quesail::ConnectionProfile p;p.database=quesail::test::sqliteFixture(directory.path());auto db=quesail::connectDatabase(p);db->execute("CREATE TABLE ui_actions(id INTEGER PRIMARY KEY,label TEXT)",{},quesail::cancellation());db->execute("INSERT INTO ui_actions VALUES(1,'owned')",{},quesail::cancellation());
+        MainWindow window(withSqliteFixture(directory.path()));window.show();auto* tree=window.findChild<QTreeWidget*>("connectionTree");auto* root=tree->topLevelItem(0);root->setExpanded(true);QTRY_COMPARE_WITH_TIMEOUT(root->childCount(),1,3000);auto* database=root->child(0);database->setExpanded(true);QTRY_COMPARE_WITH_TIMEOUT(database->childCount(),5,3000);auto* folder=database->child(0);folder->setExpanded(true);QTRY_COMPARE_WITH_TIMEOUT(folder->childCount(),3,3000);auto* object=folder->child(2);QCOMPARE(object->text(0),QString("ui_actions"));tree->scrollToItem(object);QSignalSpy loaded(&window,&MainWindow::queryFinished);tree->itemDoubleClicked(object,0);QTRY_COMPARE_WITH_TIMEOUT(loaded.count(),1,3000);auto* tabs=window.findChild<QTabWidget*>("queryTabs");auto* data=dynamic_cast<DataPane*>(tabs->currentWidget());QVERIFY(data);QVERIFY(data->isLoaded());
         bool renamed=false;
         QTimer::singleShot(20,&window,[&]{auto* menu=qobject_cast<QMenu*>(QApplication::activePopupWidget());if(!menu)return;for(auto* a:menu->actions())if(a->text()=="重命名"){QTimer::singleShot(20,&window,[&]{auto* dialog=window.findChild<TableTaskDialog*>("tableTaskDialog");if(!dialog)return;dialog->findChild<QLineEdit*>("taskTargetName")->setText("ui_renamed");dialog->findChild<QDialogButtonBox*>()->button(QDialogButtonBox::Ok)->click();renamed=true;});a->trigger();break;}menu->close();});
         QTest::mouseClick(tree->viewport(),Qt::RightButton,Qt::NoModifier,tree->visualItemRect(object).center());QTRY_VERIFY(renamed);QCOMPARE(data->tabTitle(), QString("ui_renamed · 数据"));QCOMPARE(tabs->tabText(tabs->indexOf(data)), data->tabTitle());QVERIFY(!data->isLoaded());QTRY_COMPARE_WITH_TIMEOUT(folder->child(2)->text(0),QString("ui_renamed"),3000);auto *refresh = data->findChild<QToolButton *>("refreshData");QVERIFY(refresh);QTRY_VERIFY_WITH_TIMEOUT(refresh->isEnabled(),3000);QTest::mouseClick(refresh,Qt::LeftButton);QTRY_COMPARE_WITH_TIMEOUT(loaded.count(),2,3000);QVERIFY(data->isLoaded());QCOMPARE(data->cachedRows().rows.size(),1);
@@ -11983,7 +12074,7 @@ a
         QTest::mouseClick(tree->viewport(),Qt::RightButton,Qt::NoModifier,tree->visualItemRect(object).center());QTRY_VERIFY(confirmed);QVERIFY(!db->tables().contains("ui_renamed"));QCOMPARE(tabs->count(),1);
     }
     void tableGroupingAndFilteredViewConfigurationsPersistLocally() {
-        QTemporaryDir directory;MainWindow window(directory.path());window.show();auto* tree=window.findChild<QTreeWidget*>("connectionTree");auto* root=tree->topLevelItem(0);root->setExpanded(true);QTRY_COMPARE_WITH_TIMEOUT(root->childCount(),1,3000);auto* database=root->child(0);database->setExpanded(true);QTRY_COMPARE_WITH_TIMEOUT(database->childCount(),5,3000);auto* folder=database->child(0);folder->setExpanded(true);QTRY_COMPARE_WITH_TIMEOUT(folder->childCount(),2,3000);auto* customers=folder->child(0);tree->scrollToItem(customers);
+        QTemporaryDir directory;MainWindow window(withSqliteFixture(directory.path()));window.show();auto* tree=window.findChild<QTreeWidget*>("connectionTree");auto* root=tree->topLevelItem(0);root->setExpanded(true);QTRY_COMPARE_WITH_TIMEOUT(root->childCount(),1,3000);auto* database=root->child(0);database->setExpanded(true);QTRY_COMPARE_WITH_TIMEOUT(database->childCount(),5,3000);auto* folder=database->child(0);folder->setExpanded(true);QTRY_COMPARE_WITH_TIMEOUT(folder->childCount(),2,3000);auto* customers=folder->child(0);tree->scrollToItem(customers);
         QTimer::singleShot(20,&window,[&]{auto* menu=qobject_cast<QMenu*>(QApplication::activePopupWidget());if(!menu)return;for(auto* a:menu->actions())if(a->text()=="管理组"){QTimer::singleShot(20,&window,[]{if(auto* dialog=qobject_cast<QInputDialog*>(QApplication::activeModalWidget())){dialog->setTextValue("Owned group");dialog->accept();}});a->menu()->actions()[0]->trigger();break;}menu->close();});
         QTest::mouseClick(tree->viewport(),Qt::RightButton,Qt::NoModifier,tree->visualItemRect(customers).center());QTRY_COMPARE(folder->child(0)->text(0),QString("Owned group"));auto* group=folder->child(0);QCOMPARE(group->childCount(),1);
         QCOMPARE(group->data(0, Qt::AccessibleDescriptionRole).toString(), QString("1"));
@@ -12021,13 +12112,13 @@ a
         using namespace quesail;
         QTemporaryDir directory;
         ConnectionProfile profile;
-        profile.database=ensureDemoDatabase(directory.path());
+        profile.database=quesail::test::sqliteFixture(directory.path());
         auto db=connectDatabase(profile);
         auto token=cancellation();
         for (const auto* name : {"choose_a","choose_b","choose_c"})
             QVERIFY(db->execute(QString("CREATE TABLE %1(id INTEGER)").arg(name),{},token).error.isEmpty());
         QVERIFY(db->execute("CREATE VIEW choose_other AS SELECT 1",{},token).error.isEmpty());
-        MainWindow window(directory.path());
+        MainWindow window(withSqliteFixture(directory.path()));
         window.resize(1100,900);
         window.show();
         auto* tree=window.findChild<QTreeWidget*>("connectionTree");
@@ -12104,7 +12195,7 @@ a
         using namespace quesail;
         QTemporaryDir directory;
         ConnectionProfile fixture;
-        fixture.database = ensureDemoDatabase(directory.path());
+        fixture.database = quesail::test::sqliteFixture(directory.path());
         auto db = connectDatabase(fixture);
         const auto cancel = cancellation();
         QVERIFY(db->execute("CREATE TABLE preview_owned(id INTEGER PRIMARY KEY)", {}, cancel).error.isEmpty());
@@ -12112,7 +12203,7 @@ a
                             "INSERT INTO preview_owned SELECT n FROM ids", {}, cancel).error.isEmpty());
         db.reset();
 
-        MainWindow window(directory.path());
+        MainWindow window(withSqliteFixture(directory.path()));
         window.resize(1100, 760);
         window.show();
         auto* tree = window.findChild<QTreeWidget*>("connectionTree");
@@ -12121,21 +12212,21 @@ a
         QVERIFY(tree && navigation && tabs);
         auto* query = qobject_cast<QueryPane*>(tabs->currentWidget());
         QVERIFY(query && query->resultTabs->isTabVisible(query->resultTabs->indexOf(query->messages)));
-        auto* connection = navigation->connectionItem("harbor-demo");
+        auto* connection = navigation->connectionItem("sqlite-fixture");
         QVERIFY(connection);
         connection->setExpanded(true);
         QTRY_COMPARE(connection->childCount(), 1);
         auto* database = connection->child(0);
         database->setExpanded(true);
         const auto tablesFolder = [&] {
-            return navigation->findCatalogItem("harbor-demo", [](const CatalogNode& node) {
+            return navigation->findCatalogItem("sqlite-fixture", [](const CatalogNode& node) {
                 return node.kind == "tables";
             });
         };
         QTRY_VERIFY(tablesFolder());
         tablesFolder()->setExpanded(true);
         const auto target = [&] {
-            return navigation->findCatalogItem("harbor-demo", [](const CatalogNode& node) {
+            return navigation->findCatalogItem("sqlite-fixture", [](const CatalogNode& node) {
                 return node.kind == "table" && node.object == "preview_owned";
             });
         };
@@ -12228,11 +12319,11 @@ a
         QTemporaryDir directory;
         auto token = cancellation();
         ConnectionProfile profile;
-        profile.database = ensureDemoDatabase(directory.path());
+        profile.database = quesail::test::sqliteFixture(directory.path());
         auto db = connectDatabase(profile);
         QVERIFY(db->execute("CREATE VIEW object_properties_owned AS SELECT 93 AS number", {}, token).error.isEmpty());
         QVERIFY(db->execute("CREATE VIEW object_preserved_owned AS SELECT 95 AS number", {}, token).error.isEmpty());
-        MainWindow window(directory.path());
+        MainWindow window(withSqliteFixture(directory.path()));
         window.show();
         auto* tree = window.findChild<QTreeWidget*>("connectionTree");
         QVERIFY(tree);
@@ -12305,7 +12396,7 @@ a
     void queryParameterDialogValidatesExecutesAndCancels() {
         using namespace quesail;
         QTemporaryDir directory;
-        MainWindow window(directory.path());
+        MainWindow window(withSqliteFixture(directory.path()));
         window.show();
         auto* pane = qobject_cast<QueryPane*>(window.findChild<QTabWidget*>("queryTabs")->currentWidget());
         QVERIFY(pane);
@@ -12359,7 +12450,7 @@ a
         using namespace quesail;
         QTemporaryDir directory;
         ConnectionProfile profile;
-        profile.database = ensureDemoDatabase(directory.path());
+        profile.database = quesail::test::sqliteFixture(directory.path());
         auto db = connectDatabase(profile);
         const auto token = cancellation();
         QVERIFY(db->execute("CREATE TABLE queued_generation(id INTEGER PRIMARY KEY, label TEXT)", {}, token).error.isEmpty());
@@ -12438,7 +12529,7 @@ a
     }
 
     void dataGenerationAndReportsHaveWorkingNativeControls() {
-        using namespace quesail;QTemporaryDir directory;ConnectionProfile p;p.database=ensureDemoDatabase(directory.path());auto db=connectDatabase(p);db->execute("CREATE TABLE ui_generated(id INTEGER PRIMARY KEY,title TEXT UNIQUE NOT NULL,n INTEGER NOT NULL)",{},cancellation());QueryService service;TableTask task;task.node.kind="table";task.node.schema="main";task.node.object="ui_generated";task.action=TableAction::GenerateData;task.maxRows=3;
+        using namespace quesail;QTemporaryDir directory;ConnectionProfile p;p.database=quesail::test::sqliteFixture(directory.path());auto db=connectDatabase(p);db->execute("CREATE TABLE ui_generated(id INTEGER PRIMARY KEY,title TEXT UNIQUE NOT NULL,n INTEGER NOT NULL)",{},cancellation());QueryService service;TableTask task;task.node.kind="table";task.node.schema="main";task.node.object="ui_generated";task.action=TableAction::GenerateData;task.maxRows=3;
         TableTaskDialog dialog(p, task, service);
         dialog.show();
         auto* ok = dialog.findChild<QDialogButtonBox*>()->button(QDialogButtonBox::Ok);
@@ -12467,7 +12558,7 @@ a
         QTemporaryDir directory;
         QVERIFY(directory.isValid());
         ConnectionProfile profile;
-        profile.database = ensureDemoDatabase(directory.path());
+        profile.database = quesail::test::sqliteFixture(directory.path());
         auto db = connectDatabase(profile);
         const auto cancel = cancellation();
         QVERIFY(db->execute("CREATE TABLE preset_source(title TEXT NOT NULL, age INTEGER NOT NULL)",
@@ -12566,7 +12657,7 @@ a
             QCOMPARE(db->execute(QString("SELECT count(*) FROM ") + table, {}, cancel).rows[0][0].toInt(), 0);
     }
     void namespaceDialogCreatesFileAndConnectionAndKeepsFailureDraft() {
-        QTemporaryDir directory;MainWindow window(directory.path());window.show();auto* tree=window.findChild<QTreeWidget*>("connectionTree");auto* root=tree->topLevelItem(0);tree->setCurrentItem(root);
+        QTemporaryDir directory;MainWindow window(withSqliteFixture(directory.path()));window.show();auto* tree=window.findChild<QTreeWidget*>("connectionTree");auto* root=tree->topLevelItem(0);tree->setCurrentItem(root);
         bool requested=false,created=false;
         QTimer::singleShot(20,&window,[&]{
             auto* menu=qobject_cast<QMenu*>(QApplication::activePopupWidget());if(!menu)return;
@@ -12677,7 +12768,7 @@ a
         QCOMPARE(preview->toPlainText(), QString("CREATE DATABASE `workbench_dev`;"));
     }
     void namespaceMenusFollowDriverAndSeparateGroups() {
-        QTemporaryDir directory;MainWindow window(directory.path());window.show();auto* tree=window.findChild<QTreeWidget*>("connectionTree");auto* root=tree->topLevelItem(0);
+        QTemporaryDir directory;MainWindow window(withSqliteFixture(directory.path()));window.show();auto* tree=window.findChild<QTreeWidget*>("connectionTree");auto* root=tree->topLevelItem(0);
         auto inspect=[&](QTreeWidgetItem* item,const QStringList& expected,bool enabled){
             bool checked=false;tree->scrollToItem(item);
             QTimer::singleShot(20,&window,[&]{auto* menu=qobject_cast<QMenu*>(QApplication::activePopupWidget());if(!menu)return;QStringList labels;for(auto* a:menu->actions())labels<< (a->isSeparator()?"---":a->text());const auto* create=menu->findChild<QAction*>("contextNewSchema");const auto* drop=menu->findChild<QAction*>("contextDropNamespace");const auto* cascade=menu->findChild<QAction*>("contextCascadeDrop");const auto screenshot=qEnvironmentVariable("QUESAIL_MENU_SCREENSHOT");const bool captured=item!=root || screenshot.isEmpty() || menu->grab().save(screenshot);checked=true;menu->close();QCOMPARE(labels,expected);if(create)QCOMPARE(create->isEnabled(),enabled);if(drop)QCOMPARE(drop->isEnabled(),enabled);if(cascade)QCOMPARE(cascade->isEnabled(),enabled);QVERIFY(captured);});
@@ -12686,7 +12777,7 @@ a
         inspect(root,{"打开连接","---","编辑连接","新建连接","删除连接","复制连接","重命名","导出连接","---","新建数据库","新建查询","执行 SQL 文件","用户与权限","在连接中查找","---","管理组","---","刷新"},true);
         // Catalog fixtures only; never connect these profiles to any server.
         quesail::ProfileStore store(directory.filePath("quesail.sqlite"));auto profiles=store.load();quesail::ConnectionProfile pg;pg.id="pg-menu-fixture";pg.name="PG fixture";pg.driver=quesail::DatabaseKind::PostgreSQL;pg.database="owned";pg.readOnly=true;profiles<<pg;store.save(profiles);
-        MainWindow pgWindow(directory.path());pgWindow.show();tree=pgWindow.findChild<QTreeWidget*>("connectionTree");auto* parent=tree->topLevelItem(1);
+        MainWindow pgWindow(withSqliteFixture(directory.path()));pgWindow.show();tree=pgWindow.findChild<QTreeWidget*>("connectionTree");auto* parent=tree->topLevelItem(1);
         quesail::CatalogNode node;node.kind="database";node.name=node.database="owned";auto* database=new QTreeWidgetItem(parent,{node.name});database->setData(0,Qt::UserRole,pg.id);database->setData(0,Qt::UserRole+2,QVariant::fromValue(node));
         // Mark the parent loaded before expanding to avoid fixture network access.
         parent->setData(0,Qt::UserRole+3,true);parent->setExpanded(true);
@@ -12696,7 +12787,7 @@ a
     }
     void bulkTableMenusRequireExactConfirmation() {
         QTemporaryDir directory;
-        MainWindow window(directory.path());
+        MainWindow window(withSqliteFixture(directory.path()));
         window.show();
         auto* navigation=window.findChild<NavigationPane*>("navigationPane");
         auto* tree=window.findChild<QTreeWidget*>("connectionTree");
@@ -12735,9 +12826,9 @@ a
     void databaseSearchControlsFollowConnectionKind() {
         QTemporaryDir directory;
         quesail::ConnectionProfile demo;
-        demo.id = "harbor-demo";
-        demo.name = "Quesail 示例库";
-        demo.database = quesail::ensureDemoDatabase(directory.path());
+        demo.id = "sqlite-fixture";
+        demo.name = "SQLite test fixture";
+        demo.database = quesail::test::sqliteFixture(directory.path());
         demo.driver = quesail::DatabaseKind::SQLite;
         QVector<quesail::ConnectionProfile> profiles{demo};
         for (auto kind : {quesail::DatabaseKind::MySQL, quesail::DatabaseKind::PostgreSQL,
@@ -12749,7 +12840,7 @@ a
             profiles << fixture;
         }
         quesail::ProfileStore(quesail::localStorePath(directory.path())).save(profiles);
-        MainWindow window(directory.path());
+        MainWindow window(withSqliteFixture(directory.path()));
         window.show();
         auto* navigation = window.findChild<NavigationPane*>("navigationPane");
         auto* tree = window.findChild<QTreeWidget*>("connectionTree");
@@ -12861,7 +12952,7 @@ a
         quesail::LocalStore(path).putDocument("workspace-session",
             QJsonDocument(QJsonObject{{"active", 0}, {"queries", QJsonArray{pane}}}).toJson());
 
-        MainWindow restored(directory.path());
+        MainWindow restored(withSqliteFixture(directory.path()));
         restored.show();
         auto* criteria = restored.findChild<QScrollArea*>("databaseSearchCriteria");
         auto* toggle = restored.findChild<QToolButton*>("toggleDatabaseSearchCriteria");
@@ -12976,13 +13067,13 @@ a
         saveApplicationSettings(quesail::localStorePath(directory.path()), settings);
         quesail::ConnectionProfile fixture;
         fixture.driver = quesail::DatabaseKind::SQLite;
-        fixture.database = quesail::ensureDemoDatabase(directory.path());
+        fixture.database = quesail::test::sqliteFixture(directory.path());
         auto db = quesail::connectDatabase(fixture);
         const auto view = db->execute("CREATE VIEW console_order_view AS SELECT customer_id FROM orders",
                                       {}, quesail::cancellation());
         QVERIFY2(view.error.isEmpty(), qPrintable(view.error));
         db.reset();
-        MainWindow window(directory.path());
+        MainWindow window(withSqliteFixture(directory.path()));
         window.show();
         auto *navigation = window.findChild<NavigationPane *>("navigationPane");
         auto *tree = window.findChild<QTreeWidget *>("connectionTree");
@@ -13176,12 +13267,12 @@ a
         QTemporaryDir directory;
         quesail::ConnectionProfile demo;
         demo.driver = quesail::DatabaseKind::SQLite;
-        demo.database = quesail::ensureDemoDatabase(directory.path());
+        demo.database = quesail::test::sqliteFixture(directory.path());
         const auto seeded = quesail::connectDatabase(demo)->executeDefinition(
             "CREATE TRIGGER fixture_script AFTER INSERT ON orders BEGIN SELECT NEW.customer_id; END",
             {}, quesail::cancellation());
         QVERIFY2(seeded.error.isEmpty(), qPrintable(seeded.error));
-        MainWindow window(directory.path());
+        MainWindow window(withSqliteFixture(directory.path()));
         window.show();
         auto *navigation = window.findChild<NavigationPane *>("navigationPane");
         auto *tree = window.findChild<QTreeWidget *>("connectionTree");
@@ -13528,7 +13619,7 @@ a
         save->click();
         QTRY_VERIFY(!window.findChild<QDialog *>("databasePropertiesEditor"));
         quesail::ConnectionProfile sqlite;
-        sqlite.database = directory.filePath("harbor-demo.db");
+        sqlite.database = directory.filePath("sqlite-fixture.db");
         auto db = quesail::connectDatabase(sqlite);
         QCOMPARE(db->execute("PRAGMA user_version", {}, quesail::cancellation()).rows.value(0).value(0).toInt(), 17);
     }
@@ -13605,7 +13696,7 @@ a
         { QFile file(brokenScript); QVERIFY(file.open(QIODevice::WriteOnly));
           QVERIFY(file.write("SELECT * FROM missing_script_table;\n") > 0); }
 
-        MainWindow window(directory.path());
+        MainWindow window(withSqliteFixture(directory.path()));
         window.show();
         auto *navigation = window.findChild<NavigationPane *>("navigationPane");
         auto *root = navigation->connectionItem(profile.id);
@@ -13867,7 +13958,7 @@ a
         ConnectionProfile profile;
         profile.id = "owned-ordering";
         profile.name = "Owned catalog ordering fixture";
-        profile.database = ensureDemoDatabase(directory.path());
+        profile.database = quesail::test::sqliteFixture(directory.path());
         ProfileStore(localStorePath(directory.path())).saveWorkspace({{profile}, {}});
         MainWindow window(directory.path(), nullptr, nullptr, false);
         auto* navigation = window.findChild<NavigationPane*>("navigationPane");
@@ -13920,7 +14011,7 @@ a
 
     void catalogCompletionWaitsForAnOpenNavigationMenu() {
         QTemporaryDir directory;
-        MainWindow window(directory.path());
+        MainWindow window(withSqliteFixture(directory.path()));
         window.show();
         auto* tree=window.findChild<QTreeWidget*>("connectionTree");
         auto* service=window.findChild<quesail::QueryService*>();
@@ -13944,7 +14035,7 @@ a
         tree->scrollToItem(table);
         {
             quesail::ConnectionProfile fixture;
-            fixture.database = directory.filePath("harbor-demo.db");
+            fixture.database = directory.filePath("sqlite-fixture.db");
             auto db = quesail::connectDatabase(fixture);
             const auto dropped = db->execute("DROP TABLE orders", {}, quesail::cancellation());
             QVERIFY2(dropped.error.isEmpty(), qPrintable(dropped.error));
@@ -13970,7 +14061,7 @@ a
         QTRY_VERIFY(!selected.isValid());
     }
     void contextMenusAndOpenDatabaseAndCompactTabs() {
-        QTemporaryDir directory;MainWindow window(directory.path());window.show();
+        QTemporaryDir directory;MainWindow window(withSqliteFixture(directory.path()));window.show();
         auto* tree=window.findChild<QTreeWidget*>("connectionTree");auto* connection=tree->topLevelItem(0);connection->setExpanded(true);
         QTRY_COMPARE_WITH_TIMEOUT(connection->childCount(),1,3000);auto* database=connection->child(0);
         bool openOffered=false, openHasIcon=false;
@@ -14024,8 +14115,8 @@ a
     }
     void queryTabsRestoreWithoutExecutingSql() {
         QTemporaryDir directory;
-        {MainWindow window(directory.path());window.show();auto* editor=window.findChild<SqlEditor*>();editor->setPlainText("SELECT 'saved work';");QVERIFY(window.close());}
-        MainWindow restored(directory.path());QVERIFY(restored.restoredSession());auto* tabs=restored.findChild<QTabWidget*>("queryTabs");auto* editor=tabs->currentWidget()->findChild<SqlEditor*>();QCOMPARE(editor->toPlainText(),QString("SELECT 'saved work';"));
+        {MainWindow window(withSqliteFixture(directory.path()));window.show();auto* editor=window.findChild<SqlEditor*>();editor->setPlainText("SELECT 'saved work';");QVERIFY(window.close());}
+        MainWindow restored(withSqliteFixture(directory.path()));QVERIFY(restored.restoredSession());auto* tabs=restored.findChild<QTabWidget*>("queryTabs");auto* editor=tabs->currentWidget()->findChild<SqlEditor*>();QCOMPARE(editor->toPlainText(),QString("SELECT 'saved work';"));
         QVERIFY(!tabs->tabIcon(tabs->currentIndex()).isNull());
         QVERIFY(!tabs->currentWidget()->findChild<QToolButton*>("runQuery")->icon().isNull());
         auto* table=restored.findChild<QTableView*>("resultTable");QCOMPARE(table->model()->rowCount(),0);
@@ -14033,7 +14124,7 @@ a
     void freshTableAndSourceDraftsHaveNoChanges() {
         using namespace quesail;
         QTemporaryDir directory;
-        MainWindow window(directory.path());
+        MainWindow window(withSqliteFixture(directory.path()));
         window.show();
         auto* tree = window.findChild<QTreeWidget*>("connectionTree");
         auto* tabs = window.findChild<QTabWidget*>("queryTabs");
@@ -14133,7 +14224,7 @@ a
         profile.name = "Fixture DM8";
         profile.driver = DatabaseKind::Dameng;
         ProfileStore(localStorePath(directory.path())).save({profile});
-        MainWindow window(directory.path());
+        MainWindow window(withSqliteFixture(directory.path()));
         window.show();
         auto* pane = qobject_cast<QueryPane*>(window.findChild<QTabWidget*>("queryTabs")->currentWidget());
         QVERIFY(pane);
@@ -14148,7 +14239,7 @@ a
         QCOMPARE(pane->schema, QString("OWNED_SCHEMA"));
         QVERIFY(pane->database.isEmpty());
         QCOMPARE(window.findChild<QueryService*>()->sessionCount(), 0);
-        pane->connection->setCurrentIndex(pane->connection->findData("harbor-demo"));
+        pane->connection->setCurrentIndex(pane->connection->findData("sqlite-fixture"));
         QVERIFY(!pane->databaseContext->isHidden());
 
         CatalogNode node;
@@ -14236,7 +14327,7 @@ a
     void tableDesignerCreatesChangesAndRestoresDrafts() {
         QTemporaryDir directory;
         {
-            MainWindow window(directory.path());window.show();
+            MainWindow window(withSqliteFixture(directory.path()));window.show();
             auto* tree=window.findChild<QTreeWidget*>("connectionTree");auto* root=tree->topLevelItem(0);root->setExpanded(true);QTRY_COMPARE_WITH_TIMEOUT(root->childCount(),1,3000);
             auto* database=root->child(0);database->setExpanded(true);QTRY_COMPARE_WITH_TIMEOUT(database->childCount(),5,3000);auto* folder=database->child(0);tree->setCurrentItem(folder);
             auto* action=window.findChild<QAction*>("menuNewTable");QVERIFY(action->isEnabled());action->trigger();
@@ -14252,11 +14343,11 @@ a
             if(!qEnvironmentVariableIsEmpty("QUESAIL_TABLE_SCREENSHOT"))QVERIFY(window.grab().save(qEnvironmentVariable("QUESAIL_TABLE_SCREENSHOT")));
             pane->model->addColumn(quesail::DatabaseKind::SQLite);pane->model->setData(pane->model->index(2,0),"pending_draft",Qt::EditRole);QVERIFY(pane->dirty());QVERIFY(window.close());
         }
-        MainWindow restored(directory.path());QVERIFY(restored.restoredSession());auto* tabs=restored.findChild<QTabWidget*>("queryTabs");auto* pane=dynamic_cast<TablePane*>(tabs->currentWidget());QVERIFY(pane);QCOMPARE(pane->model->rowCount(),3);QCOMPARE(pane->originalDefinition().columns.size(),2);QVERIFY(pane->dirty());
+        MainWindow restored(withSqliteFixture(directory.path()));QVERIFY(restored.restoredSession());auto* tabs=restored.findChild<QTabWidget*>("queryTabs");auto* pane=dynamic_cast<TablePane*>(tabs->currentWidget());QVERIFY(pane);QCOMPARE(pane->model->rowCount(),3);QCOMPARE(pane->originalDefinition().columns.size(),2);QVERIFY(pane->dirty());
     }
     void tableDesignerProtectsDataDraftsAndInvalidatesLoadedRows() {
         QTemporaryDir directory;
-        MainWindow window(directory.path());
+        MainWindow window(withSqliteFixture(directory.path()));
         window.show();
         auto *tree = window.findChild<QTreeWidget *>("connectionTree");
         auto *root = tree->topLevelItem(0);
@@ -14325,9 +14416,9 @@ a
         QVERIFY(data->findChild<QLabel *>("dataSummary")->text().contains("表结构已更新"));
     }
     void tableDesignerChildPagesSaveAndRestoreObjectDrafts() {
-        using namespace quesail;QTemporaryDir dir;auto file=ensureDemoDatabase(dir.path());ConnectionProfile profile;profile.database=file;auto db=connectDatabase(profile);auto token=cancellation();db->execute("CREATE TABLE ui_children(id INTEGER PRIMARY KEY,note TEXT)",{},token);db->execute("CREATE TABLE ui_child_audit(note TEXT)",{},token);
+        using namespace quesail;QTemporaryDir dir;auto file=quesail::test::sqliteFixture(dir.path());ConnectionProfile profile;profile.database=file;auto db=connectDatabase(profile);auto token=cancellation();db->execute("CREATE TABLE ui_children(id INTEGER PRIMARY KEY,note TEXT)",{},token);db->execute("CREATE TABLE ui_child_audit(note TEXT)",{},token);
         {
-            MainWindow window(dir.path());window.show();auto* tree=window.findChild<QTreeWidget*>("connectionTree");auto* root=tree->topLevelItem(0);root->setExpanded(true);QTRY_COMPARE_WITH_TIMEOUT(root->childCount(),1,3000);auto* database=root->child(0);database->setExpanded(true);QTRY_COMPARE_WITH_TIMEOUT(database->childCount(),5,3000);auto* folder=database->child(0);folder->setExpanded(true);QTRY_VERIFY_WITH_TIMEOUT(folder->childCount()>=4,3000);QTreeWidgetItem* table=nullptr;for(int i=0;i<folder->childCount();++i)if(folder->child(i)->text(0)=="ui_children")table=folder->child(i);QVERIFY(table);tree->setCurrentItem(table);window.findChild<QAction*>("menuAlterTable")->trigger();auto* tabs=window.findChild<QTabWidget*>("queryTabs");auto* pane=dynamic_cast<TablePane*>(tabs->currentWidget());QVERIFY(pane);QTRY_VERIFY_WITH_TIMEOUT(pane->isLoaded(),3000);QVERIFY(!pane->dirty());QSignalSpy done(&window,&MainWindow::queryFinished);
+            MainWindow window(withSqliteFixture(dir.path()));window.show();auto* tree=window.findChild<QTreeWidget*>("connectionTree");auto* root=tree->topLevelItem(0);root->setExpanded(true);QTRY_COMPARE_WITH_TIMEOUT(root->childCount(),1,3000);auto* database=root->child(0);database->setExpanded(true);QTRY_COMPARE_WITH_TIMEOUT(database->childCount(),5,3000);auto* folder=database->child(0);folder->setExpanded(true);QTRY_VERIFY_WITH_TIMEOUT(folder->childCount()>=4,3000);QTreeWidgetItem* table=nullptr;for(int i=0;i<folder->childCount();++i)if(folder->child(i)->text(0)=="ui_children")table=folder->child(i);QVERIFY(table);tree->setCurrentItem(table);window.findChild<QAction*>("menuAlterTable")->trigger();auto* tabs=window.findChild<QTabWidget*>("queryTabs");auto* pane=dynamic_cast<TablePane*>(tabs->currentWidget());QVERIFY(pane);QTRY_VERIFY_WITH_TIMEOUT(pane->isLoaded(),3000);QVERIFY(!pane->dirty());QSignalSpy done(&window,&MainWindow::queryFinished);
             auto* context = pane->findChild<QLabel*>("tableDesignContext");
             QVERIFY(context && !context->wordWrap());
             auto* fields = pane->fields;
@@ -14426,11 +14517,11 @@ a
             pane->triggerSql->setPlainText("CREATE TRIGGER trigger_1 AFTER INSERT ON ui_children BEGIN INSERT INTO ui_child_audit VALUES(NEW.note); END");QTRY_VERIFY(pane->save->isEnabled());QTest::mouseClick(pane->save,Qt::LeftButton);QTRY_COMPARE_WITH_TIMEOUT(done.count(),3,3000);QVERIFY(!pane->dirty());db->execute("INSERT INTO ui_children VALUES(1,'saved')",{},token);QCOMPARE(db->execute("SELECT note FROM ui_child_audit",{},token).rows[0][0].toString(),QString("saved"));
             pane->focusObject("index",pane->objectModels[int(TableObjectKind::Index)]->objects[0].name,2);QVERIFY(pane->dirty());QVERIFY(pane->sql->toPlainText().contains("DROP INDEX"));QTRY_VERIFY(window.close());
         }
-        MainWindow restored(dir.path());auto* pane=dynamic_cast<TablePane*>(restored.findChild<QTabWidget*>("queryTabs")->currentWidget());QVERIFY(pane);QVERIFY(pane->dirty());QCOMPARE(pane->originalDefinition().objects.size(),3);QCOMPARE(pane->definition().objects.size(),2);QCOMPARE(db->execute("SELECT count(*) FROM pragma_index_list('ui_children')",{},token).rows[0][0].toInt(),1);
+        MainWindow restored(withSqliteFixture(dir.path()));auto* pane=dynamic_cast<TablePane*>(restored.findChild<QTabWidget*>("queryTabs")->currentWidget());QVERIFY(pane);QVERIFY(pane->dirty());QCOMPARE(pane->originalDefinition().objects.size(),3);QCOMPARE(pane->definition().objects.size(),2);QCOMPARE(db->execute("SELECT count(*) FROM pragma_index_list('ui_children')",{},token).rows[0][0].toInt(),1);
     }
     void legacyDockerProfilesBecomeManualWithoutDockerCalls() {
         QTemporaryDir dir;quesail::ConnectionProfile profile;profile.id="old-docker";profile.name="Stopped Docker";profile.driver=quesail::DatabaseKind::MySQL;profile.database="owned";profile.credentialSource=quesail::CredentialSource::LocalDocker;profile.credentialContainer="does-not-exist";profile.credentialVariable="PASSWORD";
-        quesail::ProfileStore store(dir.filePath("quesail.sqlite"));store.save({profile});MainWindow window(dir.path());auto saved=store.load();auto it=std::find_if(saved.begin(),saved.end(),[](auto p){return p.id=="old-docker";});QVERIFY(it!=saved.end());QCOMPARE(it->credentialSource,quesail::CredentialSource::Prompt);QVERIFY(it->credentialContainer.isEmpty());
+        quesail::ProfileStore store(dir.filePath("quesail.sqlite"));store.save({profile});MainWindow window(withSqliteFixture(dir.path()));auto saved=store.load();auto it=std::find_if(saved.begin(),saved.end(),[](auto p){return p.id=="old-docker";});QVERIFY(it!=saved.end());QCOMPARE(it->credentialSource,quesail::CredentialSource::Prompt);QVERIFY(it->credentialContainer.isEmpty());
         for(auto* label:window.findChildren<QLabel*>())QVERIFY(!label->text().contains("密码仅在本次会话"));
     }
     void nativeFileDataPaneOffersTablePropertiesAndCsvTools() {
@@ -14581,11 +14672,11 @@ a
     }
 
     void dataGridCommitsPagesFiltersAndKeepsFailedDrafts() {
-        QTemporaryDir directory;quesail::ConnectionProfile profile;profile.database=quesail::ensureDemoDatabase(directory.path());auto db=quesail::connectDatabase(profile);auto token=quesail::cancellation();
+        QTemporaryDir directory;quesail::ConnectionProfile profile;profile.database=quesail::test::sqliteFixture(directory.path());auto db=quesail::connectDatabase(profile);auto token=quesail::cancellation();
         db->execute("CREATE TABLE ui_data(id INTEGER PRIMARY KEY,label TEXT UNIQUE NOT NULL DEFAULT 'todo',note TEXT,payload BLOB)",{},token);
         db->execute("WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x<125) INSERT INTO ui_data SELECT x,'row-'||x,'note',X'00FF' FROM n",{},token);
         {
-            MainWindow window(directory.path());window.show();auto* tree=window.findChild<QTreeWidget*>("connectionTree");auto* root=tree->topLevelItem(0);root->setExpanded(true);QTRY_COMPARE_WITH_TIMEOUT(root->childCount(),1,3000);auto* database=root->child(0);database->setExpanded(true);QTRY_COMPARE_WITH_TIMEOUT(database->childCount(),5,3000);auto* folder=database->child(0);folder->setExpanded(true);QTRY_COMPARE_WITH_TIMEOUT(folder->childCount(),3,3000);auto* object=folder->child(2);QCOMPARE(object->text(0),QString("ui_data"));tree->scrollToItem(object);
+            MainWindow window(withSqliteFixture(directory.path()));window.show();auto* tree=window.findChild<QTreeWidget*>("connectionTree");auto* root=tree->topLevelItem(0);root->setExpanded(true);QTRY_COMPARE_WITH_TIMEOUT(root->childCount(),1,3000);auto* database=root->child(0);database->setExpanded(true);QTRY_COMPARE_WITH_TIMEOUT(database->childCount(),5,3000);auto* folder=database->child(0);folder->setExpanded(true);QTRY_COMPARE_WITH_TIMEOUT(folder->childCount(),3,3000);auto* object=folder->child(2);QCOMPARE(object->text(0),QString("ui_data"));tree->scrollToItem(object);
             QSignalSpy done(&window,&MainWindow::queryFinished);tree->itemDoubleClicked(object,0);QTRY_COMPARE_WITH_TIMEOUT(done.count(),1,3000);
             auto* tabs=window.findChild<QTabWidget*>("queryTabs");auto* pane=dynamic_cast<DataPane*>(tabs->currentWidget());QVERIFY(pane);QVERIFY(pane->isLoaded());
             auto *grid = pane->findChild<QTableView *>("dataGrid");
@@ -14620,13 +14711,13 @@ a
             filterOp->setCurrentIndex(filterOp->findData(int(quesail::DataFilter::None)));sortColumn->setCurrentIndex(sortColumn->findData(0));direction->setCurrentIndex(1);QTest::mouseClick(button("applyDataFilter"),Qt::LeftButton);QTRY_COMPARE_WITH_TIMEOUT(done.count(),6,3000);QCOMPARE(model->rows[0].values[0].toInt(),126);
             model->addRow();model->setData(model->index(100,1),"inserted-from-ui");QTest::mouseClick(commit,Qt::LeftButton);QTRY_COMPARE_WITH_TIMEOUT(done.count(),7,3000);auto* error=window.findChild<QDialog*>("databaseErrorDialog");QVERIFY(error);QVERIFY(error->findChild<QPlainTextEdit*>("databaseErrorDetails")->toPlainText().contains("回滚"));QVERIFY(pane->dirty());error->accept();model->discard();QVERIFY(window.close());
         }
-        MainWindow restored(directory.path());auto* tabs=restored.findChild<QTabWidget*>("queryTabs");auto* pane=dynamic_cast<DataPane*>(tabs->currentWidget());QVERIFY(pane);QVERIFY(!pane->isLoaded());QVERIFY(!pane->dirty());QVERIFY(pane->viewSettings()["descending"].toBool());
+        MainWindow restored(withSqliteFixture(directory.path()));auto* tabs=restored.findChild<QTabWidget*>("queryTabs");auto* pane=dynamic_cast<DataPane*>(tabs->currentWidget());QVERIFY(pane);QVERIFY(!pane->isLoaded());QVERIFY(!pane->dirty());QVERIFY(pane->viewSettings()["descending"].toBool());
     }
     void dataPanesIgnoreClosedReadAndRouteNextResultToItsOwner() {
         QTemporaryDir directory;
         quesail::ConnectionProfile profile;
         profile.id = "data-pane-owned";
-        profile.database = quesail::ensureDemoDatabase(directory.path());
+        profile.database = quesail::test::sqliteFixture(directory.path());
         quesail::CatalogNode customers;
         customers.kind = "table";
         customers.object = customers.name = "customers";
@@ -14660,7 +14751,7 @@ a
         QTemporaryDir directory;
         quesail::ConnectionProfile profile;
         profile.id = "criteria-owned";
-        profile.database = quesail::ensureDemoDatabase(directory.path());
+        profile.database = quesail::test::sqliteFixture(directory.path());
         auto db = quesail::connectDatabase(profile);
         const auto token = quesail::cancellation();
         QVERIFY(db->execute("CREATE TABLE owned_criteria(id INTEGER PRIMARY KEY, label TEXT, priority INTEGER)", {}, token).error.isEmpty());
@@ -14761,13 +14852,13 @@ a
         using namespace quesail;
         QTemporaryDir directory;
         ConnectionProfile fixture;
-        fixture.database = ensureDemoDatabase(directory.path());
+        fixture.database = quesail::test::sqliteFixture(directory.path());
         auto database = connectDatabase(fixture);
         const auto cancel = cancellation();
         QVERIFY(database->execute("CREATE TABLE inline_rows(id INTEGER PRIMARY KEY, label TEXT NOT NULL DEFAULT 'default label')", {}, cancel).error.isEmpty());
         QVERIFY(database->execute("INSERT INTO inline_rows VALUES (1, 'first'), (2, 'second')", {}, cancel).error.isEmpty());
 
-        MainWindow window(directory.path());
+        MainWindow window(withSqliteFixture(directory.path()));
         window.resize(1250, 850);
         window.show();
         auto* tabs = window.findChild<QTabWidget*>("queryTabs");
@@ -14849,13 +14940,13 @@ a
     void queryResultOpensFreshScopedTableDataWithItsFilter() {
         QTemporaryDir directory;
         quesail::ConnectionProfile fixture;
-        fixture.database = quesail::ensureDemoDatabase(directory.path());
+        fixture.database = quesail::test::sqliteFixture(directory.path());
         auto database = quesail::connectDatabase(fixture);
         const auto cancel = quesail::cancellation();
         QVERIFY(database->execute("CREATE TABLE orders_preview(id INTEGER)", {}, cancel).error.isEmpty());
         QVERIFY(database->execute("INSERT INTO orders_preview VALUES (1), (2)", {}, cancel).error.isEmpty());
         database.reset();
-        MainWindow window(directory.path());
+        MainWindow window(withSqliteFixture(directory.path()));
         window.resize(1100, 760);
         window.show();
         auto* tabs = window.findChild<QTabWidget*>("queryTabs");
@@ -14915,7 +15006,7 @@ a
 
     void dataPaneObjectToolsStayScopedToItsTable() {
         QTemporaryDir directory;
-        MainWindow window(directory.path());
+        MainWindow window(withSqliteFixture(directory.path()));
         window.show();
         auto* tree = window.findChild<QTreeWidget*>("connectionTree");
         auto* connection = tree->topLevelItem(0);
@@ -14991,7 +15082,7 @@ a
         QTemporaryDir directory;
         quesail::ConnectionProfile profile;
         profile.id = "owned-grid";
-        profile.database = quesail::ensureDemoDatabase(directory.path());
+        profile.database = quesail::test::sqliteFixture(directory.path());
         auto db = quesail::connectDatabase(profile);
         const auto token = quesail::cancellation();
         QVERIFY(db->execute("CREATE TABLE owned_grid(id INTEGER PRIMARY KEY, note TEXT)", {}, token).error.isEmpty());
@@ -15087,7 +15178,7 @@ a
     }
 
     void connectionDraftCanBeTestedWithoutOpeningOrSavingIt() {
-        QTemporaryDir dir;quesail::ConnectionProfile profile;profile.id="test-only";profile.name="Test draft";profile.database=quesail::ensureDemoDatabase(dir.path());
+        QTemporaryDir dir;quesail::ConnectionProfile profile;profile.id="test-only";profile.name="Test draft";profile.database=quesail::test::sqliteFixture(dir.path());
         quesail::QueryService service;
         bool injectLongError = false;
         const auto longError = QString("Connection refused\n") +
@@ -15257,7 +15348,7 @@ a
             }
         } backButtonProbe;
         qApp->installEventFilter(&backButtonProbe);
-        QTemporaryDir dir;quesail::ConnectionProfile p;p.database=quesail::ensureDemoDatabase(dir.path());
+        QTemporaryDir dir;quesail::ConnectionProfile p;p.database=quesail::test::sqliteFixture(dir.path());
         quesail::QueryService service;ConnectionDialog dialog(p,false,{},service,nullptr,true);dialog.show();
         QVERIFY(!dialog.findChild<QTabWidget*>("connectionSettingsTabs"));
         auto* cardScroll = dialog.findChild<QScrollArea*>("connectionCardScroll");
@@ -15404,8 +15495,8 @@ a
         }
     }
     void selectedConnectionLifecyclePreservesOtherConnectionsAndTabs() {
-        QTemporaryDir dir;auto path=quesail::ensureDemoDatabase(dir.path());quesail::ConnectionProfile a,b;a.id="owned-a";a.name="Owned A";a.database=path;b=a;b.id="owned-b";b.name="Owned B";
-        quesail::ProfileStore store(dir.filePath("quesail.sqlite"));store.save({a,b});MainWindow window(dir.path());window.show();
+        QTemporaryDir dir;auto path=quesail::test::sqliteFixture(dir.path());quesail::ConnectionProfile a,b;a.id="owned-a";a.name="Owned A";a.database=path;b=a;b.id="owned-b";b.name="Owned B";
+        quesail::ProfileStore store(dir.filePath("quesail.sqlite"));store.save({a,b});MainWindow window(withSqliteFixture(dir.path()));window.show();
         auto* tree=window.findChild<QTreeWidget*>("connectionTree");auto* itemA=tree->topLevelItem(1);auto* itemB=tree->topLevelItem(2);
         auto* open=window.findChild<QAction*>("menuOpenConnection");auto* close=window.findChild<QAction*>("menuCloseConnection");
         tree->setCurrentItem(itemA);QVERIFY(open->isEnabled());QVERIFY(!close->isEnabled());open->trigger();QTRY_VERIFY_WITH_TIMEOUT(itemA->data(0,Qt::UserRole+6).toBool(),3000);QTRY_COMPARE_WITH_TIMEOUT(itemA->childCount(),1,3000);
@@ -15600,7 +15691,7 @@ a
 
     void aboutDialogAndHelpMenuCopyTheSameSystemInfo() {
         QTemporaryDir directory;
-        MainWindow window(directory.path());
+        MainWindow window(withSqliteFixture(directory.path()));
         window.show();
         auto *about = window.findChild<QAction *>("menuAboutQuesail");
         auto *copy = window.findChild<QAction *>("menuCopySystemInfo");
@@ -15694,7 +15785,7 @@ a
         {
             OperationMonitor monitor(directory.path());
             monitor.start();
-            MainWindow window(directory.path());
+            MainWindow window(withSqliteFixture(directory.path()));
             window.show();
             quesail::recordOperationTiming(quesail::TimedOperation::UiEventLoopDelay, 281);
             std::unique_ptr<QThread> work(QThread::create([] {
@@ -15723,7 +15814,7 @@ a
 
     void newConnectionEntriesWorkFromAnyNavigationSelection() {
         QTemporaryDir directory;
-        MainWindow window(directory.path());
+        MainWindow window(withSqliteFixture(directory.path()));
         window.show();
         auto *tree = window.findChild<QTreeWidget *>("connectionTree");
         auto *quickEntry = window.findChild<QToolButton *>("addConnection");
@@ -15772,7 +15863,7 @@ a
     }
 
     void saveConnectionThroughDialog() {
-        QTemporaryDir directory; MainWindow window(directory.path()); window.show();
+        QTemporaryDir directory; MainWindow window(withSqliteFixture(directory.path())); window.show();
         bool filled = false;
         QTimer::singleShot(50, &window, [&] {
             auto* dialog = qobject_cast<QDialog*>(QApplication::activeModalWidget());
@@ -15789,7 +15880,7 @@ a
             auto* database = dialog->findChild<QLineEdit*>("databasePath");
             auto* save = dialog->findChild<QPushButton*>("saveConnection");
             if (!name || !database || !save) { dialog->reject(); return; }
-            name->setText("Local test connection"); database->setText(directory.filePath("harbor-demo.db")); filled = true;
+            name->setText("Local test connection"); database->setText(directory.filePath("sqlite-fixture.db")); filled = true;
             QTest::mouseClick(save, Qt::LeftButton);
         });
         QTest::mouseClick(window.findChild<QToolButton*>("addConnection"), Qt::LeftButton);
@@ -15815,7 +15906,7 @@ a
         original.credentialSource = CredentialSource::LocalEncrypted;
         const auto sourcePath = localStorePath(sourceDirectory.path());
         ProfileStore(sourcePath).saveWorkspace({{original}, {{original.groupId, "Transfer group"}}});
-        MainWindow source(sourceDirectory.path());
+        MainWindow source(withSqliteFixture(sourceDirectory.path()));
         source.show();
 
         bool includeWasOptional = false;
@@ -15854,7 +15945,7 @@ a
         QVERIFY(includeWasOptional);
         QVERIFY(QFileInfo::exists(file));
 
-        MainWindow destination(destinationDirectory.path());
+        MainWindow destination(withSqliteFixture(destinationDirectory.path()));
         destination.show();
         driveTransfer(destination, "menuImportConnections");
         auto workspace = ProfileStore(localStorePath(destinationDirectory.path())).loadWorkspace();
@@ -15922,7 +16013,7 @@ a
     }
 
     void existingConnectionsCanBeEditedWithoutSavingPassword() {
-        QTemporaryDir dir;quesail::ConnectionProfile p;p.id="edit-owned";p.name="Before";p.database=quesail::ensureDemoDatabase(dir.path());quesail::ProfileStore store(dir.filePath("quesail.sqlite"));store.save({p});MainWindow window(dir.path());window.show();auto* tree=window.findChild<QTreeWidget*>("connectionTree");tree->setCurrentItem(tree->topLevelItem(1));auto* edit=window.findChild<QAction*>("menuEditConnection");QVERIFY(edit->isEnabled());bool filled=false;
+        QTemporaryDir dir;quesail::ConnectionProfile p;p.id="edit-owned";p.name="Before";p.database=quesail::test::sqliteFixture(dir.path());quesail::ProfileStore store(dir.filePath("quesail.sqlite"));store.save({p});MainWindow window(withSqliteFixture(dir.path()));window.show();auto* tree=window.findChild<QTreeWidget*>("connectionTree");tree->setCurrentItem(tree->topLevelItem(1));auto* edit=window.findChild<QAction*>("menuEditConnection");QVERIFY(edit->isEnabled());bool filled=false;
         QTimer::singleShot(30,&window,[&]{auto* dialog=qobject_cast<QDialog*>(QApplication::activeModalWidget());if(!dialog)return;auto* name=dialog->findChild<QLineEdit*>("connectionName");auto* password=dialog->findChild<QLineEdit*>("connectionPassword");if(!name || !password){dialog->reject();return;}QCOMPARE(name->text(),QString("Before"));name->setText("After");password->setText("never-save-test-password");filled=true;dialog->findChild<QPushButton*>("saveConnection")->click();});edit->trigger();QVERIFY(filled);auto saved=store.load();QCOMPARE(saved.size(),2);auto it=std::find_if(saved.begin(),saved.end(),[](auto x){return x.id=="edit-owned";});QVERIFY(it!=saved.end());QCOMPARE(it->name,QString("After"));QVERIFY(it->password.isEmpty());
     }
 };

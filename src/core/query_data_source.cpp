@@ -1440,7 +1440,7 @@ std::optional<QueryDataSource> queryDataSource(Database& database, const Connect
         const auto target = relation->identifiers.join('.');
         constexpr QueryLimits limits{2, 16384, 4096};
         if (kind == K::SQLite) {
-            if (name.startsWith("sqlite_", Qt::CaseInsensitive) || name.compare("harbor_meta", Qt::CaseInsensitive) == 0 ||
+            if (name.startsWith("sqlite_", Qt::CaseInsensitive) ||
                 (owned && relation->names.first().compare("main", Qt::CaseInsensitive) != 0))
                 return {};
             const auto match = database.executeBound(

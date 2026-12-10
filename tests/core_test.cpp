@@ -1,3 +1,4 @@
+#include "sqlite_fixture.hpp"
 #include "quesail/bulk_tables.hpp"
 #include "quesail/background_tasks.hpp"
 #include <QtTest>
@@ -400,7 +401,7 @@ private slots:
         using namespace quesail;
         QTemporaryDir directory;
         ConnectionProfile profile;
-        profile.database = ensureDemoDatabase(directory.path());
+        profile.database = quesail::test::sqliteFixture(directory.path());
         auto db = connectDatabase(profile);
         const auto token = cancellation();
         QVERIFY(db->execute("CREATE TABLE owned_impact(id INTEGER PRIMARY KEY, state TEXT)", {}, token).error.isEmpty());
@@ -462,7 +463,7 @@ private slots:
         using namespace quesail;
         QTemporaryDir directory;
         ConnectionProfile profile;
-        profile.database=ensureDemoDatabase(directory.path());
+        profile.database=quesail::test::sqliteFixture(directory.path());
         auto db=connectDatabase(profile);
         const auto token=cancellation();
         QVERIFY(db->execute("CREATE TABLE batch_a(id INTEGER PRIMARY KEY)",{},token).error.isEmpty());
@@ -581,7 +582,7 @@ private slots:
         QCOMPARE(plan.parameters[1].type, QueryParameterType::Text);
         QTemporaryDir directory;
         ConnectionProfile p;
-        p.database = ensureDemoDatabase(directory.path());
+        p.database = quesail::test::sqliteFixture(directory.path());
         QueryExecutionOptions options;
         options.sessionId = "bind-test";
         const QString label = "O'Reilly; 中文";
@@ -1938,7 +1939,7 @@ private slots:
         CatalogNode root;root.kind="connection";QVERIFY(service.catalog(profile_,root,"owned-independent-navigation"));QTRY_COMPARE_WITH_TIMEOUT(catalog.count(),1,600);QCOMPARE(synced.count(),0);auto result=qvariant_cast<CatalogResult>(catalog[0][1]);QVERIFY2(result.error.isEmpty(),qPrintable(result.error));QVERIFY(!result.nodes.isEmpty());QVERIFY(lock->execute("ROLLBACK",{},cancellation()).error.isEmpty());QTRY_COMPARE_WITH_TIMEOUT(synced.count(),1,3000);auto metadata=qvariant_cast<MetadataResult>(synced[0][1]);QVERIFY2(metadata.error.isEmpty(),qPrintable(metadata.error));QVERIFY(metadata.snapshot);
     }
     void plannerCatalogStatisticsRoundTripWithoutScanningBusinessTables() {
-        using namespace quesail;QTemporaryDir owned;ConnectionProfile p;p.database=ensureDemoDatabase(owned.path());auto db=connectDatabase(p);auto token=cancellation();
+        using namespace quesail;QTemporaryDir owned;ConnectionProfile p;p.database=quesail::test::sqliteFixture(owned.path());auto db=connectDatabase(p);auto token=cancellation();
         auto before=db->execute("SELECT count(*) FROM orders",{},token).rows[0][0].toInt();
         // Fixture-only ANALYZE: the production collector never runs it.
         auto analyzed=db->execute("ANALYZE orders",{},token);QVERIFY(analyzed.error.isEmpty());auto stats=collectPlannerStatistics(*db,p,{},token);QVERIFY(stats.complete);QVERIFY(!stats.tables.empty());
@@ -3573,8 +3574,7 @@ private slots:
     }
     void initTestCase() {
         QVERIFY(dir_.isValid()); profile_.id = "test"; profile_.name = "Test";
-        profile_.database = quesail::ensureDemoDatabase(dir_.path());
-        QCOMPARE(quesail::ensureDemoDatabase(dir_.path()), profile_.database);
+        profile_.database = quesail::test::sqliteFixture(dir_.path());
     }
     void connectionOptionsRoundTripExcludesSecrets(){
         using namespace quesail;ConnectionProfile p;p.driver=DatabaseKind::MySQL;p.notes="owned notes";p.password="runtime-db-secret";p.ssh.password="runtime-ssh-secret";p.ssh.passphrase="runtime-key-secret";p.http.password="runtime-http-secret";p.http.proxyPassword="runtime-proxy-secret";p.ssh.hostKey="ssh-ed25519 owned-public-pin";p.advanced.keepAlive=true;p.advanced.connectTimeout=17;p.advanced.maxSessions=3;p.ssl.serverName="db.example";p.savePassword=true;p.ssh.savePassword=true;p.http.base64=true;auto json=connectionOptionsJson(p);auto bytes=QJsonDocument(json).toJson();QVERIFY(!bytes.contains("runtime-"));ConnectionProfile actual;actual.driver=p.driver;readConnectionOptions(actual,json);QCOMPARE(actual.notes,p.notes);QCOMPARE(actual.advanced,p.advanced);QCOMPARE(actual.ssl,p.ssl);QCOMPARE(actual.ssh.hostKey,p.ssh.hostKey);QVERIFY(actual.ssh.password.isEmpty());QVERIFY(actual.savePassword);QVERIFY(actual.http.base64);
@@ -3687,10 +3687,10 @@ private slots:
     }
     void cachedResultExportsPreserveEscapingBinaryAndLargeIntegers(){
         using namespace quesail;QueryResult r;r.columns={"quote","binary","big","empty","null"};r.rows={{QString("x'\\y\nz"),QByteArray::fromHex("00ff"),QVariant::fromValue<qlonglong>(9223372036854775806LL),QString(""),QVariant{}}};auto bytes=exportResult(r,ResultExportFormat::Json,DatabaseKind::SQLite);auto json=QJsonDocument::fromJson(bytes).object();auto row=json["rows"].toArray()[0].toArray();QCOMPARE(row[2].toObject()["integer"].toString(),QString("9223372036854775806"));QCOMPARE(row[1].toObject()["base64"].toString(),QString::fromLatin1(QByteArray::fromHex("00ff").toBase64()));QVERIFY(row[4].isNull());QCOMPARE(row[3].toString(),QString(""));
-        QTemporaryDir own;ConnectionProfile p;p.database=ensureDemoDatabase(own.path());auto db=connectDatabase(p);db->execute("CREATE TABLE exported_owned(quote TEXT,binary BLOB,big INTEGER,empty TEXT,null_value TEXT)",{},cancellation());r.columns[4]="null_value";auto sql=exportResult(r,ResultExportFormat::Sql,DatabaseKind::SQLite,"exported_owned");auto actual=db->execute(QString::fromUtf8(sql),{},cancellation());QVERIFY(actual.error.isEmpty());actual=db->execute("SELECT quote,binary,big,empty,null_value FROM exported_owned",{},cancellation());QCOMPARE(actual.rows[0],r.rows[0]);auto mysql=exportResult(r,ResultExportFormat::Sql,DatabaseKind::MySQL,"owned");QVERIFY(mysql.contains("CONVERT(X'"));QVERIFY(mysql.contains("X'00ff'"));
+        QTemporaryDir own;ConnectionProfile p;p.database=quesail::test::sqliteFixture(own.path());auto db=connectDatabase(p);db->execute("CREATE TABLE exported_owned(quote TEXT,binary BLOB,big INTEGER,empty TEXT,null_value TEXT)",{},cancellation());r.columns[4]="null_value";auto sql=exportResult(r,ResultExportFormat::Sql,DatabaseKind::SQLite,"exported_owned");auto actual=db->execute(QString::fromUtf8(sql),{},cancellation());QVERIFY(actual.error.isEmpty());actual=db->execute("SELECT quote,binary,big,empty,null_value FROM exported_owned",{},cancellation());QCOMPARE(actual.rows[0],r.rows[0]);auto mysql=exportResult(r,ResultExportFormat::Sql,DatabaseKind::MySQL,"owned");QVERIFY(mysql.contains("CONVERT(X'"));QVERIFY(mysql.contains("X'00ff'"));
     }
     void sqliteViewDesignerPreservesTriggersAndRollsBackFailures(){
-        using namespace quesail;QTemporaryDir own;auto p=profile_;p.database=ensureDemoDatabase(own.path());auto token=cancellation();auto db=connectDatabase(p);CatalogNode node;node.kind="view";node.schema="main";node.object=node.name="view_owned";SourceDefinition empty;auto result=applySourceChanges(p,empty,node,sourceTemplate(p,node),false,token);QVERIFY2(result.applied,qPrintable(result.error));QVERIFY(result.refreshError.isEmpty());QVERIFY(result.definition.sql.contains("CREATE VIEW"));db->executeDefinition("CREATE TRIGGER view_owned_insert INSTEAD OF INSERT ON view_owned BEGIN SELECT NEW.id; END",{},token);
+        using namespace quesail;QTemporaryDir own;auto p=profile_;p.database=quesail::test::sqliteFixture(own.path());auto token=cancellation();auto db=connectDatabase(p);CatalogNode node;node.kind="view";node.schema="main";node.object=node.name="view_owned";SourceDefinition empty;auto result=applySourceChanges(p,empty,node,sourceTemplate(p,node),false,token);QVERIFY2(result.applied,qPrintable(result.error));QVERIFY(result.refreshError.isEmpty());QVERIFY(result.definition.sql.contains("CREATE VIEW"));db->executeDefinition("CREATE TRIGGER view_owned_insert INSTEAD OF INSERT ON view_owned BEGIN SELECT NEW.id; END",{},token);
         auto before=readSourceDefinition(*db,p,node,token);auto sql=rewriteSourceTarget("CREATE VIEW old_name AS SELECT 2 AS id",p,node);result=applySourceChanges(p,before,node,sql,false,token);QVERIFY2(result.applied,qPrintable(result.error));QCOMPARE(db->execute("SELECT id FROM view_owned",{},token).rows[0][0].toInt(),2);QCOMPARE(db->execute("SELECT count(*) FROM sqlite_schema WHERE type='trigger' AND name='view_owned_insert'",{},token).rows[0][0].toInt(),1);
         before=result.definition;result=applySourceChanges(p,before,node,"CREATE VIEW view_owned AS SELECT FROM invalid",false,token);QVERIFY(!result.applied);QVERIFY(result.rolledBack);QCOMPARE(db->execute("SELECT id FROM view_owned",{},token).rows[0][0].toInt(),2);result=applySourceChanges(p,before,node,{},true,token);QVERIFY2(result.deleted,qPrintable(result.error));QCOMPARE(db->execute("SELECT count(*) FROM sqlite_schema WHERE name='view_owned'",{},token).rows[0][0].toInt(),0);
     }
@@ -3698,12 +3698,6 @@ private slots:
         using namespace quesail;ConnectionProfile p;p.driver=DatabaseKind::MySQL;SourceDefinition d;d.node.kind="procedure";d.node.database="owned";d.node.object="call_owned";CatalogNode input;input.name="input";input.detail="IN int";CatalogNode output;output.name="output";output.detail="OUT int";d.parameters={input,output};auto text=sourceCallSql(p,d);QVERIFY(text.contains("SET @p1"));QVERIFY(text.contains("CALL `owned`.`call_owned`(@p1, @p2)"));QVERIFY(text.contains("SELECT @p2 AS `output`"));
         p.driver=DatabaseKind::Oracle;d.node.schema="OWNED";input.detail="IN NUMBER";output.detail="OUT NUMBER";d.parameters={input,output};text=sourceCallSql(p,d);QVERIFY(text.contains("v_p2 NUMBER"));QVERIFY(text.contains("OPEN v_output FOR SELECT v_p2"));QVERIFY(text.contains("DBMS_SQL.RETURN_RESULT(v_output)"));QCOMPARE(sql::splitStatements(text.toStdString(),sql::Dialect::Oracle).size(),std::size_t(1));p.version=DatabaseVersion::Oracle11;QVERIFY_THROWS_EXCEPTION(std::runtime_error,sourceCallSql(p,d));
         p.version=DatabaseVersion::Auto;p.driver=DatabaseKind::PostgreSQL;d.parameters={input,output};text=sourceCallSql(p,d);QVERIFY(text.contains("CALL"));QCOMPARE(text.count("NULL"),2);
-    }
-    void sampleHas100000Rows() {
-        auto db = quesail::connectDatabase(profile_);
-        auto result = db->execute("SELECT count(*) FROM orders", {}, quesail::cancellation());
-        QVERIFY(result.error.isEmpty()); QCOMPARE(result.rows[0][0].toInt(), 100000);
-        QVERIFY(db->tables().contains("customers")); QVERIFY(db->tables().contains("orders"));
     }
     void rowCap() {
         auto db = quesail::connectDatabase(profile_); quesail::QueryLimits limits; limits.maxRows = 20;
@@ -3717,7 +3711,7 @@ private slots:
         QVERIFY_THROWS_EXCEPTION(std::runtime_error,db->executeBound("SELECT ?1",{}, {},token));
     }
     void sqliteDataEditingPagingCommitConflictAndRollback() {
-        QTemporaryDir owned;auto profile=profile_;profile.database=quesail::ensureDemoDatabase(owned.path());
+        QTemporaryDir owned;auto profile=profile_;profile.database=quesail::test::sqliteFixture(owned.path());
         using namespace quesail;auto db=connectDatabase(profile);auto token=cancellation();
         db->execute("CREATE TABLE data_owned(id INTEGER PRIMARY KEY,label TEXT UNIQUE NOT NULL DEFAULT 'new',note TEXT,payload BLOB)",{},token);
         for(int i=1;i<=6;++i){auto result=db->executeBound("INSERT INTO data_owned(id,label,note,payload) VALUES(?1,?2,?3,?4)",{i,"item-"+QString::number(i),i==1?QVariant{}:QVariant(QString("")),QByteArray::fromHex("00ff")},{},token);QVERIFY(result.error.isEmpty());}
@@ -3739,7 +3733,7 @@ private slots:
         auto cancelled=cancellation();cancelled->store(true);result=commitDataChanges(profile,first.schema,{update},cancelled);QVERIFY(result.cancelled);QVERIFY(!result.error.isEmpty());
     }
     void dataPagesWithoutKeysViewsAndTruncationAreReadOnly() {
-        QTemporaryDir owned;auto profile=profile_;profile.database=quesail::ensureDemoDatabase(owned.path());
+        QTemporaryDir owned;auto profile=profile_;profile.database=quesail::test::sqliteFixture(owned.path());
         using namespace quesail;auto db=connectDatabase(profile);auto token=cancellation();db->execute("CREATE TABLE no_key_owned(note TEXT)",{},token);db->execute("CREATE VIEW view_owned AS SELECT id,order_no FROM orders",{},token);
         DataPageRequest request;request.node.kind="table";request.node.schema="main";request.node.object="no_key_owned";auto page=readDataPage(profile,request,token);QVERIFY(page.error.isEmpty());QVERIFY(!page.editable);QVERIFY(page.readOnlyReason.contains("主键"));
         request.node.kind="view";request.node.object="view_owned";page=readDataPage(profile,request,token);QVERIFY(page.error.isEmpty());QVERIFY(!page.editable);
@@ -3765,10 +3759,60 @@ private slots:
         QVERIFY_THROWS_EXCEPTION(std::runtime_error, quesail::connectDatabase(p));
         QVERIFY(!QFile::exists(p.database));
     }
-    void demoDoesNotOverwriteUnknownFile() {
-        QTemporaryDir other; QFile file(other.filePath("harbor-demo.db")); QVERIFY(file.open(QIODevice::WriteOnly)); file.write("do not overwrite"); file.close();
-        QVERIFY_THROWS_EXCEPTION(std::runtime_error, quesail::ensureDemoDatabase(other.path()));
-        QVERIFY(file.open(QIODevice::ReadOnly)); QCOMPARE(file.readAll(), QByteArray("do not overwrite"));
+    void retiredDemoOnlyRemovesOwnedUnreferencedFiles() {
+        using namespace quesail;
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        ConnectionProfile old;
+        old.id = "harbor-demo";
+        old.name = "Legacy sample";
+        old.database = directory.filePath("harbor-demo.db");
+        QFile file(old.database);
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        file.close();
+        {
+            auto db = connectDatabase(old);
+            const auto result = db->executeDefinition(
+                "CREATE TABLE harbor_meta(key TEXT PRIMARY KEY, value TEXT NOT NULL)", {}, cancellation());
+            QVERIFY2(result.error.isEmpty(), qPrintable(result.error));
+            const auto marker = db->execute(
+                "INSERT INTO harbor_meta VALUES('owner', 'harbor-demo-v1')", {}, cancellation());
+            QVERIFY2(marker.error.isEmpty(), qPrintable(marker.error));
+        }
+        auto user = old;
+        user.id = "user-sqlite";
+        user.name = "User connection";
+        const auto path = localStorePath(directory.path());
+        ProfileStore store(path);
+        store.save({old, user});
+        const auto legacyPath = directory.filePath("connections.json");
+        ProfileStore legacy(legacyPath);
+        legacy.save({old, user});
+
+        removeRetiredDemo(directory.path());
+        QVERIFY(file.exists());
+        QCOMPARE(store.load().size(), 1);
+        QCOMPARE(store.load().first().id, user.id);
+        const auto saved = LocalStore(path).document("connections");
+        QVERIFY(saved);
+        const auto currentProfiles = QJsonDocument::fromJson(*saved).object()["connections"].toArray();
+        QCOMPARE(currentProfiles.size(), 1);
+        QCOMPARE(currentProfiles.first().toObject()["id"].toString(), user.id);
+        QFile legacyFile(legacyPath);
+        QVERIFY(legacyFile.open(QIODevice::ReadOnly));
+        const auto legacyProfiles = QJsonDocument::fromJson(legacyFile.readAll()).object()["connections"].toArray();
+        legacyFile.close();
+        QCOMPARE(legacyProfiles.size(), 1);
+        QCOMPARE(legacyProfiles.first().toObject()["id"].toString(), user.id);
+
+        store.save({});
+        removeRetiredDemo(directory.path());
+        QVERIFY(file.exists());
+        legacy.save({});
+        removeRetiredDemo(directory.path());
+        QVERIFY(!file.exists());
+        removeRetiredDemo(directory.path());
+        QVERIFY(store.load().isEmpty());
     }
     void profilesNeverSavePasswords() {
         auto p = profile_; p.password = "private-test-secret-123";
@@ -4778,7 +4822,7 @@ private slots:
         QVERIFY(catalog.listObjects({"different_tenant","ORDERS",Dialect::Oracle}, CatalogObjectKind::TableGroup, 20).empty());
     }
     void tableActionsCopyRenameClearAndProtectExistingObjects() {
-        using namespace quesail;QTemporaryDir owned;auto p=profile_;p.database=ensureDemoDatabase(owned.path());auto db=connectDatabase(p);auto cancel=cancellation();
+        using namespace quesail;QTemporaryDir owned;auto p=profile_;p.database=quesail::test::sqliteFixture(owned.path());auto db=connectDatabase(p);auto cancel=cancellation();
         QVERIFY(db->execute("CREATE TABLE actions_owned(id INTEGER PRIMARY KEY AUTOINCREMENT, label TEXT NOT NULL CHECK(length(label)>0), calc INTEGER GENERATED ALWAYS AS (id*2) STORED)",{},cancel).error.isEmpty());
         QVERIFY(db->execute("CREATE UNIQUE INDEX owned_label_idx ON actions_owned(label)",{},cancel).error.isEmpty());db->execute("INSERT INTO actions_owned(label) VALUES ('a'),('b')",{},cancel);
         TableTask task;task.node.kind="table";task.node.schema="main";task.node.object="actions_owned";task.action=TableAction::CopyData;task.targetName="copied\";value";
@@ -4793,7 +4837,7 @@ private slots:
         task.action=TableAction::DeleteRows;QVERIFY(runTableTask(p,task,cancel).applied);task.action=TableAction::Drop;QVERIFY(runTableTask(p,task,cancel).applied);QVERIFY(!db->tables().contains("renamed_owned"));
     }
     void tableCsvAndSqlExportsRoundTripAndImportFailureRollsBack() {
-        using namespace quesail;QTemporaryDir owned;auto p=profile_;p.database=ensureDemoDatabase(owned.path());auto db=connectDatabase(p);auto token=cancellation();
+        using namespace quesail;QTemporaryDir owned;auto p=profile_;p.database=quesail::test::sqliteFixture(owned.path());auto db=connectDatabase(p);auto token=cancellation();
         db->execute("CREATE TABLE file_owned(id INTEGER PRIMARY KEY,label TEXT,empty TEXT,payload BLOB,calc INTEGER GENERATED ALWAYS AS(id*3) STORED)",{},token);
         auto text=QString("value,\"quoted\"\nnext; -- 中文");auto blob=QByteArray::fromHex("0001ff");db->executeBound("INSERT INTO file_owned(id,label,empty,payload) VALUES(?1,?2,?3,?4)",{1,text,QString(""),blob},{},token);db->executeBound("INSERT INTO file_owned(id,label,empty,payload) VALUES(?1,?2,?3,?4)",{2,QString("\\N"),QVariant{},QByteArray("",0)},{},token);
         TableTask task;task.node.kind="table";task.node.schema="main";task.node.object="file_owned";task.action=TableAction::ExportCsv;task.path=owned.filePath("data.csv");auto exported=runTableTask(p,task,token);QVERIFY2(exported.applied,qPrintable(exported.error));QCOMPARE(exported.rows,2);
@@ -4810,7 +4854,7 @@ private slots:
         task.action=TableAction::Dictionary;task.path=owned.filePath("dictionary.md");QVERIFY(runTableTask(p,task,token).applied);QFile dictionary(task.path);QVERIFY(dictionary.open(QIODevice::ReadOnly));QVERIFY(dictionary.readAll().contains("INTEGER"));
     }
     void tableGenerationModelsAndDistributionUseRealMetadata() {
-        using namespace quesail;QTemporaryDir owned;auto p=profile_;p.database=ensureDemoDatabase(owned.path());auto db=connectDatabase(p);auto token=cancellation();
+        using namespace quesail;QTemporaryDir owned;auto p=profile_;p.database=quesail::test::sqliteFixture(owned.path());auto db=connectDatabase(p);auto token=cancellation();
         db->execute("CREATE TABLE parent_owned(id INTEGER PRIMARY KEY)",{},token);db->execute("INSERT INTO parent_owned VALUES(1)",{},token);db->execute("CREATE TABLE generated_owned(id INTEGER PRIMARY KEY AUTOINCREMENT,title TEXT UNIQUE NOT NULL,amount INTEGER NOT NULL,parent_id INTEGER REFERENCES parent_owned(id))",{},token);
         TableTask task;task.node.kind="table";task.node.schema="main";task.node.object="generated_owned";task.action=TableAction::GenerateData;task.maxRows=5;task.generationRules={{"title",QJsonObject{{"kind","series"},{"value","row_"}}},{"amount",QJsonObject{{"kind","sequence"},{"value","10"}}},{"parent_id",QJsonObject{{"kind","constant"},{"value","1"}}}};
         auto made=runTableTask(p,task,token);QVERIFY2(made.applied,qPrintable(made.error));QCOMPARE(made.rows,5);auto duplicate=runTableTask(p,task,token);QVERIFY(!duplicate.applied);QVERIFY(duplicate.rolledBack);QCOMPARE(db->execute("SELECT count(*) FROM generated_owned",{},token).rows[0][0].toInt(),5);
@@ -4861,7 +4905,7 @@ private slots:
         QTemporaryDir directory;
         QVERIFY(directory.isValid());
         ConnectionProfile profile;
-        profile.database = ensureDemoDatabase(directory.path());
+        profile.database = quesail::test::sqliteFixture(directory.path());
         auto db = connectDatabase(profile);
         const auto token = cancellation();
         const auto path = directory.filePath("create.sql");
@@ -4928,7 +4972,7 @@ private slots:
         QTemporaryDir directory;
         QVERIFY(directory.isValid());
         ConnectionProfile profile;
-        profile.database = ensureDemoDatabase(directory.path());
+        profile.database = quesail::test::sqliteFixture(directory.path());
         auto db = connectDatabase(profile);
         const auto token = cancellation();
         auto sql = [&](const QString& query) {
@@ -5008,7 +5052,7 @@ private slots:
         using namespace quesail;
         QTemporaryDir directory;
         ConnectionProfile profile;
-        profile.database = ensureDemoDatabase(directory.path());
+        profile.database = quesail::test::sqliteFixture(directory.path());
         auto db = connectDatabase(profile);
         const auto token = cancellation();
         const auto run = [&](const QString& text) { return db->execute(text, {}, token); };
@@ -5160,7 +5204,7 @@ private slots:
     }
     void sqliteTriggerSourceRoundtripAndRollback() {
         using namespace quesail;
-        QTemporaryDir owned;auto p=profile_;p.database=ensureDemoDatabase(owned.path());
+        QTemporaryDir owned;auto p=profile_;p.database=quesail::test::sqliteFixture(owned.path());
         auto db=connectDatabase(p);auto token=cancellation();
         const auto run=[&](const QString& text){auto r=db->executeDefinition(text,{},token);if(!r.error.isEmpty())throw std::runtime_error(r.error.toStdString());return r;};
         try{
@@ -5261,7 +5305,7 @@ private slots:
         auto readonly=profile_;readonly.readOnly=true;auto denied=quesail::applyTableChanges(readonly,empty,after,cancel);QVERIFY(denied.error.contains("只读"));
     }
     void sqliteDesignerRebuildKeepsDataConstraintsTriggersViewsAndSequence() {
-        using namespace quesail;QTemporaryDir owned;auto p=profile_;p.database=ensureDemoDatabase(owned.path());auto db=connectDatabase(p);auto token=cancellation();
+        using namespace quesail;QTemporaryDir owned;auto p=profile_;p.database=quesail::test::sqliteFixture(owned.path());auto db=connectDatabase(p);auto token=cancellation();
         auto run=[&](const QString& text){auto r=db->executeDefinition(text,{},token);if(!r.error.isEmpty())throw std::runtime_error(r.error.toStdString());};
         run("CREATE TABLE parent_design(id INTEGER PRIMARY KEY)");run("INSERT INTO parent_design VALUES(1)");
         run("CREATE TABLE detail_design(id INTEGER PRIMARY KEY AUTOINCREMENT,parent_id INTEGER REFERENCES parent_design(id),code TEXT COLLATE NOCASE UNIQUE,qty INTEGER NOT NULL DEFAULT 1 CHECK(qty>=0),calc INTEGER GENERATED ALWAYS AS(qty*2) STORED)");
@@ -5277,7 +5321,7 @@ private slots:
         after=before;after.columns[3].defaultExpression="9";run("CREATE INDEX concurrent_design ON detail_design(code)");result=applyTableChanges(p,before,after,token);QVERIFY(result.error.contains("已被其他操作修改"));QVERIFY(result.rolledBack);
     }
     void sqliteTableObjectsCanBeCreatedEditedDroppedAndRolledBack() {
-        using namespace quesail;QTemporaryDir owned;auto p=profile_;p.database=ensureDemoDatabase(owned.path());auto db=connectDatabase(p);auto token=cancellation();TableDefinition empty,after;after.node.kind="table";after.node.schema="main";after.node.object="objects_design";TableColumn c;c.name="id";c.type="INTEGER";c.primaryKey=1;after.columns<<c;c.name="value";c.type="TEXT";c.primaryKey=0;after.columns<<c;
+        using namespace quesail;QTemporaryDir owned;auto p=profile_;p.database=quesail::test::sqliteFixture(owned.path());auto db=connectDatabase(p);auto token=cancellation();TableDefinition empty,after;after.node.kind="table";after.node.schema="main";after.node.object="objects_design";TableColumn c;c.name="id";c.type="INTEGER";c.primaryKey=1;after.columns<<c;c.name="value";c.type="TEXT";c.primaryKey=0;after.columns<<c;
         TableObject idx;idx.name="object_idx_design";idx.expression="\"value\"";idx.unique=true;after.objects<<idx;auto r=applyTableChanges(p,empty,after,token);QVERIFY2(r.error.isEmpty(),qPrintable(r.error));QCOMPARE(r.definition.objects.size(),1);auto before=r.definition;after=before;after.objects[0].name="renamed_idx_design";after.objects[0].unique=false;r=applyTableChanges(p,before,after,token);QVERIFY2(r.error.isEmpty(),qPrintable(r.error));QCOMPARE(r.definition.objects[0].name,QString("renamed_idx_design"));
         before=r.definition;after=before;after.objects[0].expression="missing_column";r=applyTableChanges(p,before,after,token);QVERIFY(!r.error.isEmpty());QVERIFY(r.rolledBack);QVERIFY(sameTableStructure(before,readTableDefinition(*db,p,before.node,token)));
         after=before;after.objects.clear();r=applyTableChanges(p,before,after,token);QVERIFY2(r.error.isEmpty(),qPrintable(r.error));QVERIFY(r.definition.objects.isEmpty());
@@ -5782,7 +5826,7 @@ private slots:
         using namespace quesail;
         QTemporaryDir directory;
         ConnectionProfile profile;
-        profile.database = ensureDemoDatabase(directory.path());
+        profile.database = quesail::test::sqliteFixture(directory.path());
         const auto db = connectDatabase(profile);
         const auto token = cancellation();
         QVERIFY(db->execute("CREATE TABLE criteria_owned(id INTEGER PRIMARY KEY, label TEXT, priority INTEGER)", {}, token).error.isEmpty());
@@ -5841,7 +5885,7 @@ private slots:
         using namespace quesail;
         QTemporaryDir owned;
         auto profile = profile_;
-        profile.database = ensureDemoDatabase(owned.path());
+        profile.database = quesail::test::sqliteFixture(owned.path());
         auto token = cancellation();
         auto db = connectDatabase(profile);
         QVERIFY(db->execute("CREATE TABLE page_owned(id INTEGER PRIMARY KEY, score INTEGER NOT NULL)", {}, token).error.isEmpty());

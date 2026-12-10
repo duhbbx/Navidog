@@ -40,7 +40,7 @@ struct ViewRename {
 ViewRename statements(const CatalogNode& node, const QString& name) {
     if (!canRenameSqliteView(node)) fail("请刷新目录并选择 main 中的用户视图。");
     if (name.trimmed().isEmpty() || name.toUtf8().size() > 128 || sameName(name, node.object) ||
-        name.startsWith("sqlite_", Qt::CaseInsensitive) || sameName(name, "harbor_meta") ||
+        name.startsWith("sqlite_", Qt::CaseInsensitive) ||
         std::any_of(name.cbegin(), name.cend(), [](QChar c) { return c.unicode() < 32 || c.unicode() == 127; }))
         fail("请输入不同的有效视图名称，最长 128 字节。");
     const auto ddl = node.tableProperties.value("sqliteViewDefinition").toString().toUtf8();

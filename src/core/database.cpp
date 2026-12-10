@@ -259,7 +259,7 @@ public:
         return c.result;
     }
     QStringList tables() override {
-        auto result = execute("SELECT name FROM sqlite_schema WHERE type IN ('table','view') AND name NOT LIKE 'sqlite_%' AND name <> 'harbor_meta' ORDER BY name LIMIT 1000", {}, cancellation());
+        auto result = execute("SELECT name FROM sqlite_schema WHERE type IN ('table','view') AND name NOT LIKE 'sqlite_%' ORDER BY name LIMIT 1000", {}, cancellation());
         QStringList out; for (const auto& row : result.rows) out << row[0].toString(); return out;
     }
 };

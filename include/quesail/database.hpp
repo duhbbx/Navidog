@@ -145,8 +145,6 @@ struct DriverInfo { DatabaseKind id; QString name, provider, status; bool ready;
 QVector<DriverInfo> driverRegistry();
 QVector<DatabaseKind> availableDrivers();
 std::unique_ptr<Database> connectDatabase(const ConnectionProfile&);
-// Creates only project-owned demo data. Existing arbitrary files are never overwritten.
-QString ensureDemoDatabase(const QString& directory);
 }
 Q_DECLARE_METATYPE(quesail::OracleInput)
 Q_DECLARE_METATYPE(quesail::JdbcTypedParameter)

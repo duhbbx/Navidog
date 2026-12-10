@@ -90,15 +90,6 @@
 #include <utility>
 
 namespace {
-QString sampleQuery() {
-    return "-- Quesail 示例库 · 100,000 条订单\n"
-           "-- 选中一条 SQL 运行，或运行当前编辑器全部内容\n\n"
-           "SELECT\n    o.order_no,\n    c.name AS customer,\n    c.city,\n    "
-           "o.status,\n"
-           "    ROUND(o.total_cents / 100.0, 2) AS amount,\n    o.created_at\n"
-           "FROM orders AS o\nJOIN customers AS c ON c.id = o.customer_id\n"
-           "WHERE o.status = 'paid'\nORDER BY o.id DESC\nLIMIT 100;";
-}
 QToolButton *button(const QString &text, const QString &objectName = {}) {
     return new quesail::ui::Button(text, objectName);
 }
@@ -392,7 +383,6 @@ MainWindow::MainWindow(const QString &dataDirectory, QWidget *parent,
     mark("window_widgets_and_theme");
 
     // 加载之前的工作空间
-    bool profilesLoaded = false;
     try {
         auto workspace = store_.loadWorkspace();
         profiles_ = workspace.connections;
@@ -409,38 +399,11 @@ MainWindow::MainWindow(const QString &dataDirectory, QWidget *parent,
             migrated = quesail::useSessionCredentialsOnly(p) || migrated;
         if (migrated)
             store_.saveWorkspace({profiles_, navigation_->connectionGroups()});
-        profilesLoaded = true;
     } catch (const std::exception &e) {
         status_->setText(QString::fromUtf8(e.what()));
     }
 
     mark("profiles_and_groups");
-    const bool prepareDemo = profilesLoaded && autoConnectOnStartup_;
-    if (prepareDemo) {
-        try {
-            const auto path = quesail::ensureDemoDatabase(dataDirectory);
-            bool found = false;
-            for (auto &p : profiles_)
-                if (p.id == "harbor-demo") {
-                    p.database = path;
-                    if (p.name == "Harbor 示例库")
-                        p.name = "Quesail 示例库";
-                    found = true;
-                }
-            if (!found) {
-                quesail::ConnectionProfile p;
-                p.id = "harbor-demo";
-                p.name = "Quesail 示例库";
-                p.database = path;
-                profiles_.prepend(p);
-                store_.save(profiles_);
-            }
-        } catch (const std::exception &e) {
-            status_->setText(QString::fromUtf8(e.what()));
-        }
-    }
-
-    mark(prepareDemo ? "demo_database" : "demo_database_skipped");
     try {
         auto bytes = quesail::localDocument(
             quesail::localStorePath(dataDirectory_), "table-views",
@@ -459,7 +422,6 @@ MainWindow::MainWindow(const QString &dataDirectory, QWidget *parent,
     for (const auto &p : profiles_)
         if (p.driver != quesail::DatabaseKind::Ssh)
             connection_->addItem(p.name, p.id);
-    connection_->setCurrentIndex(connection_->findData("harbor-demo"));
     connect(navigation_, &NavigationPane::selectionChanged, this,
             &MainWindow::updateNodeActions);
     connect(navigation_, &NavigationPane::sshRequested, this, &MainWindow::openSshWorkspace);
@@ -768,7 +730,8 @@ MainWindow::MainWindow(const QString &dataDirectory, QWidget *parent,
         restoreSession();
     mark("restore_workspace");
     if (!restoredSession_) {
-        newQuery(sampleQuery());
+        newQuery({}, connection_->currentData().toString(), {},
+                 quesail::WorkspaceTabKind::Query, {}, true, false);
         mark("initial_query_tab");
     }
     if (!preferencesWarning.isEmpty())
@@ -847,8 +810,6 @@ QJsonObject MainWindow::runAgentConnectionAction(const QString &name, const QJso
         if (name != "quesail_add_connection" && source == profiles_.cend())
             return fail("CONNECTION_NOT_FOUND", "Use a saved connection ID.");
         if (name == "quesail_delete_connection") {
-            if (sourceId == "harbor-demo")
-                return fail("ACCESS_DENIED", "The built-in example connection is protected.");
             if (service_.busy() || hasConnectionDrafts(sourceId))
                 return fail("CONNECTION_BUSY", "The connection has active requests, transactions or unsaved work.");
             for (int i = 0; i < tabs_->count(); ++i)
@@ -2520,10 +2481,8 @@ void MainWindow::removeConnection() {
             "connection")
         return;
     const auto id = item->data(0, Qt::UserRole).toString();
-    if (id.isEmpty() || id == "harbor-demo") {
-        status_->setText("示例连接保留用于本地体验");
+    if (id.isEmpty())
         return;
-    }
     if (hasConnectionDrafts(id)) {
         quesail::ui::MessageDialog::information(this, "删除连接",
                                  "请先处理此连接下的未提交事务和编辑草稿。");
@@ -2772,17 +2731,13 @@ void MainWindow::updateNodeActions() {
         });
     const bool ssh = p != profiles_.cend() && p->driver == quesail::DatabaseKind::Ssh;
     quickEntries_->setNewConnectionEnabled(idle);
-    removeConnectionButton_->setEnabled(
-        idle && connection &&
-        item->data(0, Qt::UserRole).toString() != "harbor-demo");
+    removeConnectionButton_->setEnabled(idle && connection);
     if (newConnectionAction_)
         newConnectionAction_->setEnabled(idle);
     if (renameAction_)
         renameAction_->setEnabled(idle && (group || connection));
     if (removeAction_)
-        removeAction_->setEnabled(idle && connection &&
-                                  item->data(0, Qt::UserRole).toString() !=
-                                      "harbor-demo");
+        removeAction_->setEnabled(idle && connection);
     if (connectAction_) {
         connectAction_->setText(ssh ? "新建 SSH 会话" : "打开连接");
         connectAction_->setEnabled(connection && (ssh || (idle && !connected)));
@@ -3319,7 +3274,16 @@ void MainWindow::restoreSession() {
         });
         auto id = q["profileId"].toString();
         auto kind = q["kind"].toString("query");
+        if (quesail::isRetiredDemoConnection(id) &&
+            (kind == "query" || kind == "preview" || kind == "definition")) {
+            id.clear();
+            kind = "query";
+            q.remove("database");
+            q.remove("schema");
+        }
+        const bool unboundQuery = kind == "query" && id.isEmpty();
         if (kind != "erModel" && kind != "queryLibrary" && kind != "driverManager" &&
+            !unboundQuery &&
             std::none_of(profiles_.begin(), profiles_.end(),
                          [&](auto &p) { return p.id == id; }))
             continue;
@@ -3414,7 +3378,7 @@ void MainWindow::restoreSession() {
                      : kind == "definition"
                          ? quesail::WorkspaceTabKind::Definition
                          : quesail::WorkspaceTabKind::Query,
-                     q["schema"].toString(), true);
+                     q["schema"].toString(), true, false);
             auto *pane = currentPane();
             if (sql.isEmpty())
                 pane->editor->clear();

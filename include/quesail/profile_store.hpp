@@ -4,6 +4,9 @@
 namespace quesail {
 QJsonObject connectionProfileJson(const ConnectionProfile&);
 ConnectionProfile connectionProfileFromJson(const QJsonObject&);
+bool isRetiredDemoConnection(const QString& id);
+// Run under the desktop workspace lock before opening connections.
+void removeRetiredDemo(const QString& directory);
 
 class ProfileStore {
 public:
