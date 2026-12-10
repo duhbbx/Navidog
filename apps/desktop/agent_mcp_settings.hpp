@@ -1,9 +1,9 @@
 #pragma once
+#include "quesail/agent_access.hpp"
 #include <QJsonObject>
 #include <QObject>
 #include <QString>
 #include <functional>
-#include "quesail/agent_access.hpp"
 
 class QWidget;
 class QProcess;
@@ -31,8 +31,8 @@ private:
 };
 
 QWidget *createAgentMcpSettings(AgentMcpRuntime &runtime, const QVector<quesail::ConnectionProfile> &profiles,
-                               std::function<bool()> &save, const QString &connection = {}, const QString &database = {},
-                               QWidget *parent = nullptr);
+                                std::function<bool()> &save, const QString &connection = {},
+                                const QString &database = {}, QWidget *parent = nullptr);
 bool reuseAgentMcpSettings(QWidget *page, const QVector<quesail::ConnectionProfile> &profiles, bool checkStore,
                            const QString &connection, const QString &database);
 

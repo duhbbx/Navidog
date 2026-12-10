@@ -15,7 +15,7 @@ BasedOnStyle: LLVM
 Language:        Cpp
 
 # public/protected/private 相对成员缩进的偏移量，默认向左偏移 2 列。
-AccessModifierOffset: -2
+AccessModifierOffset: -4
 
 # 跨行参数与左括号后的位置对齐。
 AlignAfterOpenBracket: Align
@@ -294,7 +294,7 @@ BreakStringLiterals: true
 BreakTemplateDeclarations: MultiLine
 
 # 每行目标宽度为 80 列；部分无法拆分的内容可以超过此宽度。
-ColumnLimit:     80
+ColumnLimit:     120
 
 # 匹配此正则的特殊注释不进行拆行或合并。
 CommentPragmas:  '^ IWYU pragma:'

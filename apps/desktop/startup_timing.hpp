@@ -9,7 +9,7 @@
 #include <QVector>
 
 class StartupTiming {
-  public:
+public:
     StartupTiming() { clock_.start(); }
 
     void mark(const char *stage) {
@@ -50,7 +50,7 @@ class StartupTiming {
         writtenStages_ = stages_.size();
     }
 
-  private:
+private:
     struct Entry {
         const char *stage;
         qint64 nanos;
