@@ -11,8 +11,8 @@
 #include <stdexcept>
 namespace {
 bool validFontFamily(const QString &family) {
-    return family.size() <= 256 && std::none_of(family.cbegin(), family.cend(),
-        [](QChar ch) { return ch.category() == QChar::Other_Control; });
+    return family.size() <= 256 &&
+           std::none_of(family.cbegin(), family.cend(), [](QChar ch) { return ch.category() == QChar::Other_Control; });
 }
 
 QByteArray read(const QString &path) {
@@ -34,8 +34,7 @@ ApplicationSettings loadApplicationSettings(const QString &path) {
         quesail::LocalStore db(path);
         stored = db.document("application-settings");
         if (!stored) {
-            auto migrated = loadApplicationSettings(
-                QFileInfo(path).dir().filePath("settings.json"));
+            auto migrated = loadApplicationSettings(QFileInfo(path).dir().filePath("settings.json"));
             saveApplicationSettings(path, migrated);
             return migrated;
         }
@@ -43,8 +42,7 @@ ApplicationSettings loadApplicationSettings(const QString &path) {
     if (!sqlite && !QFileInfo::exists(path)) {
         auto legacy = QFileInfo(path).dir().filePath("sql-format.yaml");
         if (QFileInfo::exists(legacy))
-            s.formatting = quesail::sql::compiler::parseFormatStyle(
-                read(legacy).toStdString());
+            s.formatting = quesail::sql::compiler::parseFormatStyle(read(legacy).toStdString());
         return s;
     }
     QJsonParseError error;
@@ -66,8 +64,7 @@ ApplicationSettings loadApplicationSettings(const QString &path) {
         auto v = root.value(key);
         if (v.isUndefined())
             return fallback;
-        if (!v.isDouble() || v.toDouble() != v.toInt() || v.toInt() < min ||
-            v.toInt() > max)
+        if (!v.isDouble() || v.toDouble() != v.toInt() || v.toInt() < min || v.toInt() > max)
             throw std::runtime_error("设置项数值超出范围");
         return v.toInt();
     };
@@ -76,8 +73,8 @@ ApplicationSettings loadApplicationSettings(const QString &path) {
         throw std::runtime_error("默认保存目录设置无效");
     s.exportDirectory = exportDirectory.toString();
     s.sshDefaults = quesail::readSshSessionOptions(root.value("sshDefaults").toObject());
-    s.sshCursorStyle = SshCursorStyle(number("sshCursorStyle", int(SshCursorStyle::Remote),
-                                            int(SshCursorStyle::Remote), int(SshCursorStyle::Underline)));
+    s.sshCursorStyle = SshCursorStyle(number("sshCursorStyle", int(SshCursorStyle::Remote), int(SshCursorStyle::Remote),
+                                             int(SshCursorStyle::Underline)));
     s.sshCursorBlink = flag("sshCursorBlink", true);
     auto &navigation = s.objectNavigation;
     navigation.showSystemObjects = flag("navigationShowSystemObjects", navigation.showSystemObjects);
@@ -88,8 +85,8 @@ ApplicationSettings loadApplicationSettings(const QString &path) {
     s.restoreWorkspace = flag("restoreWorkspace", true);
     auto &workspaceTabs = s.workspaceTabs;
     using Insertion = WorkspaceTabSettings::Insertion;
-    workspaceTabs.insertion = Insertion(number("workspaceTabInsertion", int(Insertion::End),
-                                                int(Insertion::End), int(Insertion::Start)));
+    workspaceTabs.insertion =
+        Insertion(number("workspaceTabInsertion", int(Insertion::End), int(Insertion::End), int(Insertion::Start)));
     workspaceTabs.newButtonOnLeft = flag("workspaceNewTabButtonOnLeft", workspaceTabs.newButtonOnLeft);
     workspaceTabs.compact = flag("workspaceCompactTabs", workspaceTabs.compact);
     workspaceTabs.foldInactive = flag("workspaceFoldInactiveTabs", workspaceTabs.foldInactive);
@@ -104,8 +101,7 @@ ApplicationSettings loadApplicationSettings(const QString &path) {
     // Migrate the previous two-character default to the requested
     // first-character behavior, while retaining deliberate longer thresholds
     // and future edits.
-    if (number("completionBehaviorVersion", 1, 1, 2) < 2 &&
-        s.completionMinPrefix == 2)
+    if (number("completionBehaviorVersion", 1, 1, 2) < 2 && s.completionMinPrefix == 2)
         s.completionMinPrefix = 1;
     const auto fontFamily = root.value("editorFontFamily");
     if (!fontFamily.isUndefined() && (!fontFamily.isString() || !validFontFamily(fontFamily.toString())))
@@ -114,15 +110,18 @@ ApplicationSettings loadApplicationSettings(const QString &path) {
     s.editorFontSize = number("editorFontSize", 12, 8, 24);
     auto &console = s.databaseConsole;
     using Console = DatabaseConsoleSettings;
-    console.inputFontSize = number("consoleInputFontSize", s.editorFontSize, Console::minFontSize, Console::maxFontSize);
-    console.outputFontSize = number("consoleOutputFontSize", s.editorFontSize, Console::minFontSize, Console::maxFontSize);
+    console.inputFontSize =
+        number("consoleInputFontSize", s.editorFontSize, Console::minFontSize, Console::maxFontSize);
+    console.outputFontSize =
+        number("consoleOutputFontSize", s.editorFontSize, Console::minFontSize, Console::maxFontSize);
     console.inputLines = number("consoleInputLines", console.inputLines, 1, Console::maxInputLines);
     console.resultRows = number("consoleResultRows", console.resultRows, 1, Console::maxResultRows);
     console.retainedLines = number("consoleRetainedLines", console.retainedLines, 1, Console::maxRetainedLines);
     s.editorIndentWidth = number("editorIndentWidth", 4, 1, 8);
     s.queryRowLimit = number("queryRowLimit", 1000, 1000, 10000);
     s.queryStatementLimit = number("queryStatementLimit", s.queryStatementLimit, 1, quesail::sql::maxQueryStatements);
-    s.sqlFileStatementLimit = number("sqlFileStatementLimit", s.sqlFileStatementLimit, 1, quesail::maxSqlFileStatements);
+    s.sqlFileStatementLimit =
+        number("sqlFileStatementLimit", s.sqlFileStatementLimit, 1, quesail::maxSqlFileStatements);
     auto &safety = s.querySafety;
     safety.enabled = flag("sqlSafetyEnabled", safety.enabled);
     safety.confirm = flag("sqlSafetyConfirm", safety.confirm);
@@ -133,11 +132,9 @@ ApplicationSettings loadApplicationSettings(const QString &path) {
     safety.rowThreshold = number("sqlSafetyRowThreshold", safety.rowThreshold, 1, 10000);
     safety.percentThreshold = number("sqlSafetyPercentThreshold", safety.percentThreshold, 50, 100);
     safety.timeoutMs = number("sqlSafetyTimeoutMs", safety.timeoutMs, 250, 10000);
-    if (s.queryRowLimit != 1000 && s.queryRowLimit != 5000 &&
-        s.queryRowLimit != 10000)
+    if (s.queryRowLimit != 1000 && s.queryRowLimit != 5000 && s.queryRowLimit != 10000)
         throw std::runtime_error("查询行数设置无效");
-    s.optimizerAssumedRows =
-        number("optimizerAssumedRows", 10000, 0, 1000000000);
+    s.optimizerAssumedRows = number("optimizerAssumedRows", 10000, 0, 1000000000);
     s.optimizerMemoryMiB = number("optimizerMemoryMiB", 64, 1, 4096);
     s.optimizerTimeMs = number("optimizerTimeMs", 2000, 50, 10000);
     s.optimizerGroups = number("optimizerGroups", 2048, 32, 8192);
@@ -154,8 +151,7 @@ ApplicationSettings loadApplicationSettings(const QString &path) {
     s.optimizerCpuWeight = weight("optimizerCpuWeight", 1);
     s.optimizerIoWeight = weight("optimizerIoWeight", 100);
     s.optimizerMemoryWeight = weight("optimizerMemoryWeight", 0);
-    if (s.optimizerCpuWeight + s.optimizerIoWeight + s.optimizerMemoryWeight <=
-        0)
+    if (s.optimizerCpuWeight + s.optimizerIoWeight + s.optimizerMemoryWeight <= 0)
         throw std::runtime_error("成本权重不能全部为零");
     s.optimizerFilterPushdown = flag("optimizerFilterPushdown", true);
     s.optimizerJoinCommute = flag("optimizerJoinCommute", true);
@@ -165,13 +161,11 @@ ApplicationSettings loadApplicationSettings(const QString &path) {
     if (!format.isUndefined()) {
         if (!format.isString())
             throw std::runtime_error("格式化设置无效");
-        s.formatting = quesail::sql::compiler::parseFormatStyle(
-            format.toString().toStdString());
+        s.formatting = quesail::sql::compiler::parseFormatStyle(format.toString().toStdString());
     }
     return s;
 }
-void saveApplicationSettings(const QString &path,
-                             const ApplicationSettings &s) {
+void saveApplicationSettings(const QString &path, const ApplicationSettings &s) {
     auto format = quesail::sql::compiler::dumpFormatStyle(s.formatting);
     quesail::sql::compiler::parseFormatStyle(format);
     if (s.queryStatementLimit < 1 || s.queryStatementLimit > quesail::sql::maxQueryStatements ||
@@ -179,37 +173,30 @@ void saveApplicationSettings(const QString &path,
         throw std::runtime_error("SQL 语句数量上限超出范围");
     if (!validFontFamily(s.editorFontFamily))
         throw std::runtime_error("SQL 字体设置无效");
-    if (s.completionMinPrefix < 1 || s.completionMinPrefix > 4 ||
-        s.editorFontSize < 8 || s.editorFontSize > 24 ||
+    if (s.completionMinPrefix < 1 || s.completionMinPrefix > 4 || s.editorFontSize < 8 || s.editorFontSize > 24 ||
         s.editorIndentWidth < 1 || s.editorIndentWidth > 8 ||
-        (s.queryRowLimit != 1000 && s.queryRowLimit != 5000 &&
-         s.queryRowLimit != 10000))
+        (s.queryRowLimit != 1000 && s.queryRowLimit != 5000 && s.queryRowLimit != 10000))
         throw std::runtime_error("设置项数值超出范围");
     const auto &console = s.databaseConsole;
     using Console = DatabaseConsoleSettings;
     if (console.inputFontSize < Console::minFontSize || console.inputFontSize > Console::maxFontSize ||
         console.outputFontSize < Console::minFontSize || console.outputFontSize > Console::maxFontSize ||
-        console.inputLines < 1 || console.inputLines > Console::maxInputLines ||
-        console.resultRows < 1 || console.resultRows > Console::maxResultRows ||
-        console.retainedLines < 1 || console.retainedLines > Console::maxRetainedLines)
+        console.inputLines < 1 || console.inputLines > Console::maxInputLines || console.resultRows < 1 ||
+        console.resultRows > Console::maxResultRows || console.retainedLines < 1 ||
+        console.retainedLines > Console::maxRetainedLines)
         throw std::runtime_error("数据库命令行设置超出范围");
-    if (s.optimizerAssumedRows < 0 || s.optimizerAssumedRows > 1000000000 ||
-        s.optimizerMemoryMiB < 1 || s.optimizerMemoryMiB > 4096 ||
-        s.optimizerTimeMs < 50 || s.optimizerTimeMs > 10000 ||
-        s.optimizerGroups < 32 || s.optimizerGroups > 8192 ||
-        s.optimizerMemoMiB < 1 || s.optimizerMemoMiB > 256)
+    if (s.optimizerAssumedRows < 0 || s.optimizerAssumedRows > 1000000000 || s.optimizerMemoryMiB < 1 ||
+        s.optimizerMemoryMiB > 4096 || s.optimizerTimeMs < 50 || s.optimizerTimeMs > 10000 || s.optimizerGroups < 32 ||
+        s.optimizerGroups > 8192 || s.optimizerMemoMiB < 1 || s.optimizerMemoMiB > 256)
         throw std::runtime_error("优化器预算超出范围");
-    for (auto v :
-         {s.optimizerCpuWeight, s.optimizerIoWeight, s.optimizerMemoryWeight})
+    for (auto v : {s.optimizerCpuWeight, s.optimizerIoWeight, s.optimizerMemoryWeight})
         if (!std::isfinite(v) || v < 0 || v > 1e6)
             throw std::runtime_error("优化成本权重超出范围");
-    if (s.optimizerCpuWeight + s.optimizerIoWeight + s.optimizerMemoryWeight <=
-        0)
+    if (s.optimizerCpuWeight + s.optimizerIoWeight + s.optimizerMemoryWeight <= 0)
         throw std::runtime_error("成本权重不能全部为零");
     const auto &safety = s.querySafety;
-    if (safety.rowThreshold < 1 || safety.rowThreshold > 10000 ||
-        safety.percentThreshold < 50 || safety.percentThreshold > 100 ||
-        safety.timeoutMs < 250 || safety.timeoutMs > 10000)
+    if (safety.rowThreshold < 1 || safety.rowThreshold > 10000 || safety.percentThreshold < 50 ||
+        safety.percentThreshold > 100 || safety.timeoutMs < 250 || safety.timeoutMs > 10000)
         throw std::runtime_error("SQL 安全预查设置超出范围");
     QJsonObject root{{"optimizerAssumedRows", s.optimizerAssumedRows},
                      {"optimizerMemoryMiB", s.optimizerMemoryMiB},
@@ -282,20 +269,16 @@ void saveApplicationSettings(const QString &path,
         throw std::runtime_error(file.errorString().toStdString());
 }
 
-quesail::sql::optimizer::PlannerOptions
-optimizationOptions(const ApplicationSettings &s) {
+quesail::sql::optimizer::PlannerOptions optimizationOptions(const ApplicationSettings &s) {
     quesail::sql::optimizer::PlannerOptions options;
     options.assumedRows = s.optimizerAssumedRows;
     options.memoryBytes = double(s.optimizerMemoryMiB) * 1048576;
     options.maxTimeMs = s.optimizerTimeMs;
     options.maxGroups = s.optimizerGroups;
     options.maxBytes = std::size_t(s.optimizerMemoMiB) * 1048576;
-    options.maxExpressions =
-        std::min<std::size_t>(32768, options.maxGroups * 4);
-    options.maxRuleMatches =
-        std::min<std::size_t>(65536, options.maxGroups * 8);
-    options.weights = {s.optimizerCpuWeight, s.optimizerIoWeight,
-                       s.optimizerMemoryWeight};
+    options.maxExpressions = std::min<std::size_t>(32768, options.maxGroups * 4);
+    options.maxRuleMatches = std::min<std::size_t>(65536, options.maxGroups * 8);
+    options.weights = {s.optimizerCpuWeight, s.optimizerIoWeight, s.optimizerMemoryWeight};
     options.filterPushdown = s.optimizerFilterPushdown;
     options.joinCommutation = s.optimizerJoinCommute;
     options.joinAssociation = s.optimizerJoinAssociate;

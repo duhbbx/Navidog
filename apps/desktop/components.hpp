@@ -1,50 +1,50 @@
 #pragma once
+#include "popup_surface.hpp"
+#include "quesail/database_types.hpp"
+#include "quick_action_icons.hpp"
 #include <QAction>
-#include <QToolButton>
-#include <QFile>
-#include <QFrame>
-#include <QLabel>
-#include <QScreen>
-#include <QShowEvent>
-#include <QVBoxLayout>
-#include <QHBoxLayout>
-#include <QPointer>
-#include <QResizeEvent>
-#include <QListView>
-#include <QListWidget>
-#include <QLineEdit>
-#include <QComboBox>
-#include <QSpinBox>
-#include <QDoubleSpinBox>
+#include <QApplication>
 #include <QCheckBox>
-#include <QRadioButton>
+#include <QClipboard>
+#include <QComboBox>
+#include <QContextMenuEvent>
 #include <QDialog>
 #include <QDialogButtonBox>
-#include <QPlainTextEdit>
-#include <QClipboard>
-#include <QPushButton>
-#include <QMenu>
-#include <QTreeWidget>
-#include <QTableView>
-#include <QMouseEvent>
-#include <QContextMenuEvent>
-#include <QKeyEvent>
+#include <QDoubleSpinBox>
+#include <QFile>
+#include <QFrame>
 #include <QGuiApplication>
+#include <QHBoxLayout>
+#include <QKeyEvent>
+#include <QLabel>
+#include <QLineEdit>
+#include <QListView>
+#include <QListWidget>
+#include <QMenu>
+#include <QMouseEvent>
 #include <QPainter>
 #include <QPainterPath>
-#include <QTimer>
-#include <functional>
-#include <utility>
-#include <QApplication>
+#include <QPlainTextEdit>
+#include <QPointer>
 #include <QProxyStyle>
+#include <QPushButton>
+#include <QRadioButton>
+#include <QResizeEvent>
+#include <QScreen>
+#include <QShowEvent>
+#include <QSpinBox>
 #include <QStyleFactory>
 #include <QStyleOption>
 #include <QStyledItemDelegate>
 #include <QTabBar>
 #include <QTabWidget>
-#include "quesail/database_types.hpp"
-#include "quick_action_icons.hpp"
-#include "popup_surface.hpp"
+#include <QTableView>
+#include <QTimer>
+#include <QToolButton>
+#include <QTreeWidget>
+#include <QVBoxLayout>
+#include <functional>
+#include <utility>
 class QSortFilterProxyModel;
 class QStandardItemModel;
 
@@ -52,110 +52,247 @@ class QStandardItemModel;
 namespace quesail::ui {
 // Non-activating hint placement shared by editor completion and diagnostics.
 // Keep the entire caret line clear, including when Qt flips a popup upwards.
-inline bool placeEditorHint(QWidget *hint,const QRect &caret,int gap) {
-    auto *screen=QGuiApplication::screenAt(caret.center());
-    if(!screen)screen=QGuiApplication::primaryScreen();
-    if(!screen)return false;
-    const auto available=screen->availableGeometry().adjusted(8,8,-8,-8);
-    const int below=qMax(0,available.bottom()-caret.bottom()-gap);
-    const int above=qMax(0,caret.top()-gap-available.top());
-    const bool down=below>=hint->height() || below>=above;
-    const int room=down?below:above;
-    if(room<28){hint->hide();return false;}
-    hint->resize(qMin(hint->width(),available.width()),qMin(hint->height(),room));
-    const int x=qBound(available.left(),caret.left(),qMax(available.left(),available.right()-hint->width()+1));
-    const int y=down?caret.bottom()+gap+1:caret.top()-gap-hint->height();
-    hint->move(x,y);return true;
+inline bool placeEditorHint(QWidget *hint, const QRect &caret, int gap) {
+    auto *screen = QGuiApplication::screenAt(caret.center());
+    if (!screen)
+        screen = QGuiApplication::primaryScreen();
+    if (!screen)
+        return false;
+    const auto available = screen->availableGeometry().adjusted(8, 8, -8, -8);
+    const int below = qMax(0, available.bottom() - caret.bottom() - gap);
+    const int above = qMax(0, caret.top() - gap - available.top());
+    const bool down = below >= hint->height() || below >= above;
+    const int room = down ? below : above;
+    if (room < 28) {
+        hint->hide();
+        return false;
+    }
+    hint->resize(qMin(hint->width(), available.width()), qMin(hint->height(), room));
+    const int x = qBound(available.left(), caret.left(), qMax(available.left(), available.right() - hint->width() + 1));
+    const int y = down ? caret.bottom() + gap + 1 : caret.top() - gap - hint->height();
+    hint->move(x, y);
+    return true;
 }
 class DiagnosticCard final : public PopupSurface {
-    QLabel *title_,*body_,*footer_;
+    QLabel *title_, *body_, *footer_;
     QTimer expiry_;
     QString fullMessage_;
+
 public:
-    explicit DiagnosticCard(QWidget *owner):PopupSurface(owner,Qt::Tool|Qt::WindowDoesNotAcceptFocus) {
-        setObjectName("sqlDiagnosticCard");setFocusPolicy(Qt::NoFocus);
+    explicit DiagnosticCard(QWidget *owner) : PopupSurface(owner, Qt::Tool | Qt::WindowDoesNotAcceptFocus) {
+        setObjectName("sqlDiagnosticCard");
+        setFocusPolicy(Qt::NoFocus);
         setAttribute(Qt::WA_ShowWithoutActivating);
-        auto *layout=new QVBoxLayout(this);layout->setContentsMargins(15,12,15,11);layout->setSpacing(7);
-        title_=new QLabel(this);title_->setObjectName("diagnosticCardTitle");
-        body_=new QLabel(this);body_->setObjectName("diagnosticCardBody");body_->setWordWrap(true);
-        footer_=new QLabel(this);footer_->setObjectName("diagnosticCardFooter");footer_->setWordWrap(true);
-        for(auto *label:{title_,body_,footer_}){label->setTextFormat(Qt::PlainText);layout->addWidget(label);}
+        auto *layout = new QVBoxLayout(this);
+        layout->setContentsMargins(15, 12, 15, 11);
+        layout->setSpacing(7);
+        title_ = new QLabel(this);
+        title_->setObjectName("diagnosticCardTitle");
+        body_ = new QLabel(this);
+        body_->setObjectName("diagnosticCardBody");
+        body_->setWordWrap(true);
+        footer_ = new QLabel(this);
+        footer_->setObjectName("diagnosticCardFooter");
+        footer_->setWordWrap(true);
+        for (auto *label : {title_, body_, footer_}) {
+            label->setTextFormat(Qt::PlainText);
+            layout->addWidget(label);
+        }
         body_->setTextInteractionFlags(Qt::TextSelectableByMouse);
-        auto* copy = new QPushButton("复制详情",this);
+        auto *copy = new QPushButton("复制详情", this);
         copy->setObjectName("copySqlDiagnostic");
         copy->setFocusPolicy(Qt::NoFocus);
-        layout->addWidget(copy,0,Qt::AlignRight);
-        connect(copy,&QPushButton::clicked,this,[this] { QApplication::clipboard()->setText(fullMessage_); });
+        layout->addWidget(copy, 0, Qt::AlignRight);
+        connect(copy, &QPushButton::clicked, this, [this] { QApplication::clipboard()->setText(fullMessage_); });
         setStyleSheet("QLabel{background:transparent;border:0;color:#263b50;font-size:12px;}"
-            "QLabel#diagnosticCardTitle{font-size:13px;font-weight:600;}"
-            "QLabel#diagnosticCardFooter{color:#718095;font-size:11px;}");
-        expiry_.setSingleShot(true);connect(&expiry_,&QTimer::timeout,this,&QWidget::hide);
+                      "QLabel#diagnosticCardTitle{font-size:13px;font-weight:600;}"
+                      "QLabel#diagnosticCardFooter{color:#718095;font-size:11px;}");
+        expiry_.setSingleShot(true);
+        connect(&expiry_, &QTimer::timeout, this, &QWidget::hide);
     }
-    void present(const QString &title,const QString &body,const QString &footer,bool error,const QRect &caret) {
-        title_->setText((error?QString::fromUtf8("●  "):QString::fromUtf8("ℹ  "))+title);
-        title_->setStyleSheet(error?"color:#c03948":"color:#a56a24");
-        fullMessage_=body.left(32768);
-        body_->setText(body.size()<=1600 ? body : body.left(1600)+"…");
+    void present(const QString &title, const QString &body, const QString &footer, bool error, const QRect &caret) {
+        title_->setText((error ? QString::fromUtf8("●  ") : QString::fromUtf8("ℹ  ")) + title);
+        title_->setStyleSheet(error ? "color:#c03948" : "color:#a56a24");
+        fullMessage_ = body.left(32768);
+        body_->setText(body.size() <= 1600 ? body : body.left(1600) + "…");
         footer_->setText(footer);
-        auto *screen=QGuiApplication::screenAt(caret.center());
-        const int width=qMax(160,qMin(440,screen?screen->availableGeometry().width()-32:440));
-        setFixedWidth(width);adjustSize();
-        if(placeEditorHint(this,caret,10)){show();expiry_.start(12000);}
+        auto *screen = QGuiApplication::screenAt(caret.center());
+        const int width = qMax(160, qMin(440, screen ? screen->availableGeometry().width() - 32 : 440));
+        setFixedWidth(width);
+        adjustSize();
+        if (placeEditorHint(this, caret, 10)) {
+            show();
+            expiry_.start(12000);
+        }
     }
     void leaveEditor() {
-        if (isVisible() && !underMouse()) expiry_.start(450);
+        if (isVisible() && !underMouse())
+            expiry_.start(450);
     }
+
 protected:
-    bool event(QEvent* event) override {
-        if (event->type()==QEvent::Enter) expiry_.stop();
-        if (event->type()==QEvent::Leave) expiry_.start(450);
+    bool event(QEvent *event) override {
+        if (event->type() == QEvent::Enter)
+            expiry_.stop();
+        if (event->type() == QEvent::Leave)
+            expiry_.start(450);
         return QFrame::event(event);
     }
 };
-inline QIcon databaseIcon(quesail::DatabaseKind kind){
-    using K=quesail::DatabaseKind;
-    if (kind == K::Ssh) return quickActionIcon(QuickActionIcon::Terminal);
+inline QIcon databaseIcon(quesail::DatabaseKind kind) {
+    using K = quesail::DatabaseKind;
+    if (kind == K::Ssh)
+        return quickActionIcon(QuickActionIcon::Terminal);
     auto artwork = quesail::databaseKindKey(kind);
     switch (kind) {
-    case K::CustomJdbc: artwork = "jdbcx"; break;
-    case K::CustomMySql: artwork = "mysql"; break;
-    case K::IvorySql: case K::CustomPostgres: artwork = "postgres"; break;
-    case K::Doltgres: artwork = "dolt"; break;
+    case K::CustomJdbc:
+        artwork = "jdbcx";
+        break;
+    case K::CustomMySql:
+        artwork = "mysql";
+        break;
+    case K::IvorySql:
+    case K::CustomPostgres:
+        artwork = "postgres";
+        break;
+    case K::Doltgres:
+        artwork = "dolt";
+        break;
     case K::PolarDbX:
-    case K::PolarDbXStandard: artwork = "polardb"; break;
+    case K::PolarDbXStandard:
+        artwork = "polardb";
+        break;
     case K::HsqlDb:
-    case K::Derby: artwork = "jdbcx"; break;
-    case K::H2Legacy: artwork = "h2"; break;
-    case K::DatabricksSql: artwork = "databricks"; break;
-    case K::SapHana: artwork = "saphana"; break;
-    case K::Kylin: artwork = "apache-kylin"; break;
+    case K::Derby:
+        artwork = "jdbcx";
+        break;
+    case K::H2Legacy:
+        artwork = "h2";
+        break;
+    case K::DatabricksSql:
+        artwork = "databricks";
+        break;
+    case K::SapHana:
+        artwork = "saphana";
+        break;
+    case K::Kylin:
+        artwork = "apache-kylin";
+        break;
     case K::GBase8a:
     case K::GBase8s:
-    case K::GBase8c: artwork = "gbase"; break;
-    case K::XuguDb: artwork = "xugu"; break;
-    case K::Inceptor: artwork = "transwarp-inceptor"; break;
-    case K::ArgoDb: artwork = "hive"; break;
-    case K::InfluxDb3: artwork = "influxdb"; break;
-    case K::Cache: artwork = "iris"; break;
-    case K::SparkSql: artwork = "spark-logo"; break;
+    case K::GBase8c:
+        artwork = "gbase";
+        break;
+    case K::XuguDb:
+        artwork = "xugu";
+        break;
+    case K::Inceptor:
+        artwork = "transwarp-inceptor";
+        break;
+    case K::ArgoDb:
+        artwork = "hive";
+        break;
+    case K::InfluxDb3:
+        artwork = "influxdb";
+        break;
+    case K::Cache:
+        artwork = "iris";
+        break;
+    case K::SparkSql:
+        artwork = "spark-logo";
+        break;
     case K::Ignite2:
-    case K::Ignite3: artwork = "apache-ignite"; break;
-    case K::NebulaGraph: artwork = "nebula"; break;
-    case K::SpannerPostgres: artwork = "spanner"; break;
-    case K::PrestoSql: artwork = "presto"; break;
-    case K::EtcdV2: artwork = "etcd"; break;
+    case K::Ignite3:
+        artwork = "apache-ignite";
+        break;
+    case K::NebulaGraph:
+        artwork = "nebula";
+        break;
+    case K::SpannerPostgres:
+        artwork = "spanner";
+        break;
+    case K::PrestoSql:
+        artwork = "presto";
+        break;
+    case K::EtcdV2:
+        artwork = "etcd";
+        break;
     case K::PolarDbMySql:
-    case K::PolarDbPostgres: artwork = "polardb"; break;
-    case K::OceanBaseOracle: artwork = "oceanbase"; break;
-    case K::Dameng: artwork = "dm"; break;
-    default: break;
+    case K::PolarDbPostgres:
+        artwork = "polardb";
+        break;
+    case K::OceanBaseOracle:
+        artwork = "oceanbase";
+        break;
+    case K::Dameng:
+        artwork = "dm";
+        break;
+    default:
+        break;
     }
     const auto resource = ":/database-icons/" + artwork + ".png";
-    if (QFile::exists(resource)) return QIcon(resource);
+    if (QFile::exists(resource))
+        return QIcon(resource);
 
-    QColor color;QString label;
-    switch(kind){case K::MySQL:color=QColor("#388db3");label="M";break;case K::MariaDB:color=QColor("#86634b");label="m";break;case K::PostgreSQL:color=QColor("#426c97");label="P";break;case K::Oracle:color=QColor("#cf5553");label="O";break;case K::SQLServer:color=QColor("#9c5b63");label="T";break;case K::SQLite:color=QColor("#459bb9");label="S";break;case K::Dameng:color=QColor("#287e81");label="DM";break;case K::TiDB:color=QColor("#986346");label="Ti";break;case K::OceanBaseOracle:case K::OceanBase:color=QColor("#7469ad");label="B";break;default:color=QColor("#748491");label="?";break;}
-    QPixmap pixmap(64,64);pixmap.fill(Qt::transparent);QPainter p(&pixmap);p.setRenderHint(QPainter::Antialiasing);p.scale(2,2);p.setPen(QPen(color.darker(120),1));p.setBrush(color.lighter(155));p.drawRect(QRectF(5,8,22,17));p.drawEllipse(QRectF(5,20,22,9));p.setBrush(color);p.drawEllipse(QRectF(5,4,22,10));p.setPen(color.darker(170));p.setFont(QFont("Arial",11,QFont::Bold));p.drawText(QRectF(5,11,22,17),Qt::AlignCenter,label);
+    QColor color;
+    QString label;
+    switch (kind) {
+    case K::MySQL:
+        color = QColor("#388db3");
+        label = "M";
+        break;
+    case K::MariaDB:
+        color = QColor("#86634b");
+        label = "m";
+        break;
+    case K::PostgreSQL:
+        color = QColor("#426c97");
+        label = "P";
+        break;
+    case K::Oracle:
+        color = QColor("#cf5553");
+        label = "O";
+        break;
+    case K::SQLServer:
+        color = QColor("#9c5b63");
+        label = "T";
+        break;
+    case K::SQLite:
+        color = QColor("#459bb9");
+        label = "S";
+        break;
+    case K::Dameng:
+        color = QColor("#287e81");
+        label = "DM";
+        break;
+    case K::TiDB:
+        color = QColor("#986346");
+        label = "Ti";
+        break;
+    case K::OceanBaseOracle:
+    case K::OceanBase:
+        color = QColor("#7469ad");
+        label = "B";
+        break;
+    default:
+        color = QColor("#748491");
+        label = "?";
+        break;
+    }
+    QPixmap pixmap(64, 64);
+    pixmap.fill(Qt::transparent);
+    QPainter p(&pixmap);
+    p.setRenderHint(QPainter::Antialiasing);
+    p.scale(2, 2);
+    p.setPen(QPen(color.darker(120), 1));
+    p.setBrush(color.lighter(155));
+    p.drawRect(QRectF(5, 8, 22, 17));
+    p.drawEllipse(QRectF(5, 20, 22, 9));
+    p.setBrush(color);
+    p.drawEllipse(QRectF(5, 4, 22, 10));
+    p.setPen(color.darker(170));
+    p.setFont(QFont("Arial", 11, QFont::Bold));
+    p.drawText(QRectF(5, 11, 22, 17), Qt::AlignCenter, label);
     return QIcon(pixmap);
 }
 
@@ -177,11 +314,10 @@ class EnlargedItemIconDelegate : public QStyledItemDelegate {
 public:
     using QStyledItemDelegate::QStyledItemDelegate;
 
-    void paint(QPainter* painter, const QStyleOptionViewItem& option,
-               const QModelIndex& index) const override {
+    void paint(QPainter *painter, const QStyleOptionViewItem &option, const QModelIndex &index) const override {
         QStyleOptionViewItem item(option);
         initStyleOption(&item, index);
-        const auto* style = item.widget ? item.widget->style() : QApplication::style();
+        const auto *style = item.widget ? item.widget->style() : QApplication::style();
         const auto decoration = style->subElementRect(QStyle::SE_ItemViewItemDecoration, &item, item.widget);
         if (item.icon.isNull() || decoration.isEmpty()) {
             paintItemContents(painter, *style, item, index);
@@ -204,8 +340,9 @@ public:
             else if (decoration.left() > text.right())
                 clip.setLeft(text.right() + 1);
         }
-        const auto mode = !(item.state & QStyle::State_Enabled) ? QIcon::Disabled
-            : (item.state & QStyle::State_Selected) ? QIcon::Selected : QIcon::Normal;
+        const auto mode = !(item.state & QStyle::State_Enabled)   ? QIcon::Disabled
+                          : (item.state & QStyle::State_Selected) ? QIcon::Selected
+                                                                  : QIcon::Normal;
         const auto state = item.state & QStyle::State_Open ? QIcon::On : QIcon::Off;
         painter->save();
         painter->setClipRect(clip, Qt::IntersectClip);
@@ -214,107 +351,190 @@ public:
     }
 
 protected:
-    virtual void paintItemContents(QPainter* painter, const QStyle& style,
-                                   const QStyleOptionViewItem& option, const QModelIndex&) const {
+    virtual void paintItemContents(QPainter *painter, const QStyle &style, const QStyleOptionViewItem &option,
+                                   const QModelIndex &) const {
         style.drawControl(QStyle::CE_ItemViewItem, &option, painter, option.widget);
     }
 
-    virtual QRect artworkRect(const QRect& decoration) const {
-        return decoration.adjusted(-2, -2, 2, 2);
-    }
+    virtual QRect artworkRect(const QRect &decoration) const { return decoration.adjusted(-2, -2, 2, 2); }
 
-    virtual QIcon artworkForPainting(const QStyleOptionViewItem& item, const QModelIndex&) const {
-        return item.icon;
-    }
+    virtual QIcon artworkForPainting(const QStyleOptionViewItem &item, const QModelIndex &) const { return item.icon; }
 };
 #ifdef Q_OS_MACOS
-bool showNativeContextMenu(QMenu*,QWidget*,const QPoint&);
+bool showNativeContextMenu(QMenu *, QWidget *, const QPoint &);
 #endif
-inline QIcon objectIcon(const QString& kind, bool expandable = false) {
+inline QIcon objectIcon(const QString &kind, bool expandable = false) {
     using Icon = QuickActionIcon;
-    static const QHash<QString, Icon> glyphs{
-        {"connection", Icon::Plug}, {"database", Icon::Database}, {"schema", Icon::Folder},
-        {"table", Icon::Tables}, {"tables", Icon::Tables}, {"newTable", Icon::NewTable}, {"alterTable", Icon::EditTable},
-        {"view", Icon::Views}, {"views", Icon::Views},
-        {"materializedView", Icon::Views}, {"materializedViews", Icon::Views},
-        {"function", Icon::Functions}, {"functions", Icon::Functions},
-        {"procedure", Icon::Procedures}, {"procedures", Icon::Procedures},
-        {"query", Icon::Query}, {"refresh", Icon::Refresh}, {"column", Icon::Columns},
-        {"index", Icon::Key}, {"indexes", Icon::Key}, {"primaryKey", Icon::Key}, {"uniqueKey", Icon::Key},
-        {"redisKey", Icon::Key}, {"redisKeys", Icon::Key}, {"keys", Icon::Key},
-        {"foreignKey", Icon::Link}, {"foreignKeys", Icon::Link}, {"check", Icon::Check}, {"checks", Icon::Check},
-        {"trigger", Icon::Automation}, {"triggers", Icon::Automation},
-        {"columns", Icon::Columns}, {"parameter", Icon::Settings}, {"parameters", Icon::Settings},
-        {"package", Icon::Functions}, {"packages", Icon::Functions}, {"packageSpec", Icon::Functions}, {"packageBody", Icon::Procedures},
-        {"sequence", Icon::Sequence}, {"sequences", Icon::Sequence},
-        {"querySnippets", Icon::Query}, {"querySnippet", Icon::Document}, {"snippetGroup", Icon::Folder},
-        {"tableGroup", Icon::Folder}, {"users", Icon::Users}, {"events", Icon::Events}, {"event", Icon::Events},
-        {"mongoCollection", Icon::Tables}, {"mongoCollections", Icon::Tables}, {"constraints", Icon::Check},
-        {"vectorDatabase", Icon::Database}, {"vectorCollection", Icon::Tables}, {"vectorField", Icon::Columns},
-        {"vectorIndex", Icon::Key}, {"vectorPartition", Icon::Folder}, {"vectorAlias", Icon::Link},
-        {"vectorTenant", Icon::Users}, {"vectorPropertyIndex", Icon::Key},
-        {"hivePartition", Icon::Tables}, {"hivePartitions", Icon::Tables},
-        {"tdChildren", Icon::Tables}, {"tdStables", Icon::Tables},
-        {"iotdbDevice", Icon::Network}, {"iotdbDevices", Icon::Network}, {"iotdbMeasurements", Icon::Bi},
-        {"neoLabel", Icon::Network}, {"neoLabels", Icon::Network}, {"neoType", Icon::Link}, {"neoTypes", Icon::Link},
-        {"nebulaSpace", Icon::Network}, {"nebulaTag", Icon::Network}, {"nebulaTags", Icon::Network},
-        {"nebulaEdge", Icon::Link}, {"nebulaEdges", Icon::Link},
-        {"etcdDirectory", Icon::Folder}, {"etcdKey", Icon::Key}, {"etcdKeys", Icon::Key},
-        {"consulKeys", Icon::Key}, {"consulKey", Icon::Key}, {"consulPrefix", Icon::Folder},
-        {"nacosNamespaces", Icon::Folder}, {"nacosNamespace", Icon::Folder}, {"nacosConfig", Icon::Document},
-        {"consulAcl", Icon::Protection}, {"consulToken", Icon::Key}, {"consulTokens", Icon::Key},
-        {"consulRole", Icon::Users}, {"consulRoles", Icon::Users},
-        {"consulPolicy", Icon::Document}, {"consulPolicies", Icon::Document},
-        {"etcdStatus", Icon::Bi}, {"zooNode", Icon::Network}, {"zooStatus", Icon::Bi}, {"nativeWireInfo", Icon::Plug},
-        {"kafkaBrokers", Icon::Network}, {"kafkaGroup", Icon::Users}, {"kafkaGroups", Icon::Users},
-        {"kafkaPartition", Icon::Tables}, {"kafkaTopic", Icon::Message}, {"kafkaTopics", Icon::Message},
-        {"pulsarTenants", Icon::Users}, {"pulsarTenant", Icon::Users}, {"pulsarNamespace", Icon::Folder},
-        {"pulsarTopic", Icon::Message}, {"pulsarTopics", Icon::Message}, {"pulsarPartitions", Icon::Tables},
-        {"pulsarPartition", Icon::Tables}, {"pulsarSubscriptions", Icon::Users}, {"pulsarSubscription", Icon::Users},
-        {"rocketQueue", Icon::Message}, {"rabbitConsumers", Icon::Users},
-        {"rocketBrokers", Icon::Network}, {"rocketGroup", Icon::Users}, {"rocketGroups", Icon::Users},
-        {"rocketTopic", Icon::Message}, {"rocketTopics", Icon::Message},
-        {"rocketQueues", Icon::Sequence}, {"rocketOffsets", Icon::Sequence},
-        {"salesforceObjects", Icon::Tables}, {"salesforceObject", Icon::Tables}, {"salesforceField", Icon::Columns},
-        {"mqttTopics", Icon::Message}, {"mqttTopic", Icon::Message},
-        {"pubSubTopic", Icon::Message}, {"pubSubSubscription", Icon::Message},
-        {"serviceBusQueue", Icon::Message}, {"sqsQueue", Icon::Message}, {"artemisQueue", Icon::Message}, {"artemisAddress", Icon::Message},
-        {"natsInfo", Icon::Info}, {"natsStream", Icon::Message}, {"natsConsumer", Icon::Message},
-        {"rabbitQueue", Icon::Message}, {"rabbitQueues", Icon::Message}, {"rabbitBindings", Icon::Link},
-        {"rabbitExchange", Icon::Compare}, {"rabbitExchanges", Icon::Compare},
-        {"rabbitOverview", Icon::Bi}, {"rabbitVhost", Icon::Network}, {"rabbitVhosts", Icon::Network}
-    };
+    static const QHash<QString, Icon> glyphs{{"connection", Icon::Plug},
+                                             {"database", Icon::Database},
+                                             {"schema", Icon::Folder},
+                                             {"table", Icon::Tables},
+                                             {"tables", Icon::Tables},
+                                             {"newTable", Icon::NewTable},
+                                             {"alterTable", Icon::EditTable},
+                                             {"view", Icon::Views},
+                                             {"views", Icon::Views},
+                                             {"materializedView", Icon::Views},
+                                             {"materializedViews", Icon::Views},
+                                             {"function", Icon::Functions},
+                                             {"functions", Icon::Functions},
+                                             {"procedure", Icon::Procedures},
+                                             {"procedures", Icon::Procedures},
+                                             {"query", Icon::Query},
+                                             {"refresh", Icon::Refresh},
+                                             {"column", Icon::Columns},
+                                             {"index", Icon::Key},
+                                             {"indexes", Icon::Key},
+                                             {"primaryKey", Icon::Key},
+                                             {"uniqueKey", Icon::Key},
+                                             {"redisKey", Icon::Key},
+                                             {"redisKeys", Icon::Key},
+                                             {"keys", Icon::Key},
+                                             {"foreignKey", Icon::Link},
+                                             {"foreignKeys", Icon::Link},
+                                             {"check", Icon::Check},
+                                             {"checks", Icon::Check},
+                                             {"trigger", Icon::Automation},
+                                             {"triggers", Icon::Automation},
+                                             {"columns", Icon::Columns},
+                                             {"parameter", Icon::Settings},
+                                             {"parameters", Icon::Settings},
+                                             {"package", Icon::Functions},
+                                             {"packages", Icon::Functions},
+                                             {"packageSpec", Icon::Functions},
+                                             {"packageBody", Icon::Procedures},
+                                             {"sequence", Icon::Sequence},
+                                             {"sequences", Icon::Sequence},
+                                             {"querySnippets", Icon::Query},
+                                             {"querySnippet", Icon::Document},
+                                             {"snippetGroup", Icon::Folder},
+                                             {"tableGroup", Icon::Folder},
+                                             {"users", Icon::Users},
+                                             {"events", Icon::Events},
+                                             {"event", Icon::Events},
+                                             {"mongoCollection", Icon::Tables},
+                                             {"mongoCollections", Icon::Tables},
+                                             {"constraints", Icon::Check},
+                                             {"vectorDatabase", Icon::Database},
+                                             {"vectorCollection", Icon::Tables},
+                                             {"vectorField", Icon::Columns},
+                                             {"vectorIndex", Icon::Key},
+                                             {"vectorPartition", Icon::Folder},
+                                             {"vectorAlias", Icon::Link},
+                                             {"vectorTenant", Icon::Users},
+                                             {"vectorPropertyIndex", Icon::Key},
+                                             {"hivePartition", Icon::Tables},
+                                             {"hivePartitions", Icon::Tables},
+                                             {"tdChildren", Icon::Tables},
+                                             {"tdStables", Icon::Tables},
+                                             {"iotdbDevice", Icon::Network},
+                                             {"iotdbDevices", Icon::Network},
+                                             {"iotdbMeasurements", Icon::Bi},
+                                             {"neoLabel", Icon::Network},
+                                             {"neoLabels", Icon::Network},
+                                             {"neoType", Icon::Link},
+                                             {"neoTypes", Icon::Link},
+                                             {"nebulaSpace", Icon::Network},
+                                             {"nebulaTag", Icon::Network},
+                                             {"nebulaTags", Icon::Network},
+                                             {"nebulaEdge", Icon::Link},
+                                             {"nebulaEdges", Icon::Link},
+                                             {"etcdDirectory", Icon::Folder},
+                                             {"etcdKey", Icon::Key},
+                                             {"etcdKeys", Icon::Key},
+                                             {"consulKeys", Icon::Key},
+                                             {"consulKey", Icon::Key},
+                                             {"consulPrefix", Icon::Folder},
+                                             {"nacosNamespaces", Icon::Folder},
+                                             {"nacosNamespace", Icon::Folder},
+                                             {"nacosConfig", Icon::Document},
+                                             {"consulAcl", Icon::Protection},
+                                             {"consulToken", Icon::Key},
+                                             {"consulTokens", Icon::Key},
+                                             {"consulRole", Icon::Users},
+                                             {"consulRoles", Icon::Users},
+                                             {"consulPolicy", Icon::Document},
+                                             {"consulPolicies", Icon::Document},
+                                             {"etcdStatus", Icon::Bi},
+                                             {"zooNode", Icon::Network},
+                                             {"zooStatus", Icon::Bi},
+                                             {"nativeWireInfo", Icon::Plug},
+                                             {"kafkaBrokers", Icon::Network},
+                                             {"kafkaGroup", Icon::Users},
+                                             {"kafkaGroups", Icon::Users},
+                                             {"kafkaPartition", Icon::Tables},
+                                             {"kafkaTopic", Icon::Message},
+                                             {"kafkaTopics", Icon::Message},
+                                             {"pulsarTenants", Icon::Users},
+                                             {"pulsarTenant", Icon::Users},
+                                             {"pulsarNamespace", Icon::Folder},
+                                             {"pulsarTopic", Icon::Message},
+                                             {"pulsarTopics", Icon::Message},
+                                             {"pulsarPartitions", Icon::Tables},
+                                             {"pulsarPartition", Icon::Tables},
+                                             {"pulsarSubscriptions", Icon::Users},
+                                             {"pulsarSubscription", Icon::Users},
+                                             {"rocketQueue", Icon::Message},
+                                             {"rabbitConsumers", Icon::Users},
+                                             {"rocketBrokers", Icon::Network},
+                                             {"rocketGroup", Icon::Users},
+                                             {"rocketGroups", Icon::Users},
+                                             {"rocketTopic", Icon::Message},
+                                             {"rocketTopics", Icon::Message},
+                                             {"rocketQueues", Icon::Sequence},
+                                             {"rocketOffsets", Icon::Sequence},
+                                             {"salesforceObjects", Icon::Tables},
+                                             {"salesforceObject", Icon::Tables},
+                                             {"salesforceField", Icon::Columns},
+                                             {"mqttTopics", Icon::Message},
+                                             {"mqttTopic", Icon::Message},
+                                             {"pubSubTopic", Icon::Message},
+                                             {"pubSubSubscription", Icon::Message},
+                                             {"serviceBusQueue", Icon::Message},
+                                             {"sqsQueue", Icon::Message},
+                                             {"artemisQueue", Icon::Message},
+                                             {"artemisAddress", Icon::Message},
+                                             {"natsInfo", Icon::Info},
+                                             {"natsStream", Icon::Message},
+                                             {"natsConsumer", Icon::Message},
+                                             {"rabbitQueue", Icon::Message},
+                                             {"rabbitQueues", Icon::Message},
+                                             {"rabbitBindings", Icon::Link},
+                                             {"rabbitExchange", Icon::Compare},
+                                             {"rabbitExchanges", Icon::Compare},
+                                             {"rabbitOverview", Icon::Bi},
+                                             {"rabbitVhost", Icon::Network},
+                                             {"rabbitVhosts", Icon::Network}};
     const auto glyph = glyphs.constFind(kind);
     return quickActionIcon(glyph != glyphs.cend() ? *glyph : expandable ? Icon::Folder : Icon::Document, false);
 }
-inline void setActionIcon(QAction* action, QuickActionIcon icon) {
+inline void setActionIcon(QAction *action, QuickActionIcon icon) {
     action->setIcon(quickActionIcon(icon, false));
     action->setIconVisibleInMenu(true);
 }
-template<class... Args>
-QAction* addIconAction(QMenu& menu, QuickActionIcon icon, Args&&... args) {
-    auto* action = menu.addAction(std::forward<Args>(args)...);
+template <class... Args> QAction *addIconAction(QMenu &menu, QuickActionIcon icon, Args &&...args) {
+    auto *action = menu.addAction(std::forward<Args>(args)...);
     setActionIcon(action, icon);
     return action;
 }
-inline QMenu* addIconMenu(QMenu& menu, QuickActionIcon icon, const QString& title) {
-    auto* submenu = menu.addMenu(title);
+inline QMenu *addIconMenu(QMenu &menu, QuickActionIcon icon, const QString &title) {
+    auto *submenu = menu.addMenu(title);
     setActionIcon(submenu->menuAction(), icon);
     return submenu;
 }
-inline void setTextMenuIcons(QMenu& menu) {
+inline void setTextMenuIcons(QMenu &menu) {
     using Icon = QuickActionIcon;
-    static const QHash<QString, Icon> icons{
-        {"edit-undo", Icon::Undo}, {"edit-redo", Icon::Redo}, {"edit-cut", Icon::Cut},
-        {"edit-copy", Icon::Copy}, {"edit-paste", Icon::Paste}, {"edit-delete", Icon::Remove},
-        {"select-all", Icon::SelectAll}, {"edit-select-all", Icon::SelectAll}
-    };
-    for (auto* action : menu.actions()) {
+    static const QHash<QString, Icon> icons{{"edit-undo", Icon::Undo},       {"edit-redo", Icon::Redo},
+                                            {"edit-cut", Icon::Cut},         {"edit-copy", Icon::Copy},
+                                            {"edit-paste", Icon::Paste},     {"edit-delete", Icon::Remove},
+                                            {"select-all", Icon::SelectAll}, {"edit-select-all", Icon::SelectAll}};
+    for (auto *action : menu.actions()) {
         const auto icon = icons.constFind(action->objectName());
-        if (icon != icons.cend()) setActionIcon(action, *icon);
+        if (icon != icons.cend())
+            setActionIcon(action, *icon);
     }
 }
-inline void setButtonIcon(QToolButton* button, QuickActionIcon icon, const QColor& foreground = {}) {
+inline void setButtonIcon(QToolButton *button, QuickActionIcon icon, const QColor &foreground = {}) {
     button->setIcon(quickActionIcon(icon, false, foreground));
     button->setIconSize(QSize(15, 15));
     // Qt 会在带文字按钮的 sizeHint 里给文字加两个空格的宽度。
@@ -323,20 +543,25 @@ inline void setButtonIcon(QToolButton* button, QuickActionIcon icon, const QColo
 }
 class Button : public QToolButton {
 public:
-    Button(const QString& text, const QString& name = {}, QWidget* parent=nullptr) : QToolButton(parent) {
-        setText(text); setObjectName(name); setCursor(Qt::PointingHandCursor); setToolButtonStyle(Qt::ToolButtonTextOnly);
+    Button(const QString &text, const QString &name = {}, QWidget *parent = nullptr) : QToolButton(parent) {
+        setText(text);
+        setObjectName(name);
+        setCursor(Qt::PointingHandCursor);
+        setToolButtonStyle(Qt::ToolButtonTextOnly);
     }
-    Button(const QString& text, const QString& name, QuickActionIcon icon, QWidget* parent = nullptr)
-        : Button(text, name, parent) { setButtonIcon(this, icon); }
+    Button(const QString &text, const QString &name, QuickActionIcon icon, QWidget *parent = nullptr)
+        : Button(text, name, parent) {
+        setButtonIcon(this, icon);
+    }
 
     QSize sizeHint() const override {
         auto hint = QToolButton::sizeHint();
         QStyleOptionToolButton option;
         initStyleOption(&option);
-        const auto reserved = QStyleOptionToolButton::HasMenu | QStyleOptionToolButton::MenuButtonPopup |
-            QStyleOptionToolButton::Arrow;
-        if (option.toolButtonStyle == Qt::ToolButtonTextBesideIcon && !option.icon.isNull() &&
-            !option.text.isEmpty() && !(option.features & reserved)) {
+        const auto reserved =
+            QStyleOptionToolButton::HasMenu | QStyleOptionToolButton::MenuButtonPopup | QStyleOptionToolButton::Arrow;
+        if (option.toolButtonStyle == Qt::ToolButtonTextBesideIcon && !option.icon.isNull() && !option.text.isEmpty() &&
+            !(option.features & reserved)) {
             // 扣除 Qt 在文字末端多计的两个空格，保留样式表定义的内边距和最小宽度。
             const int extra = 2 * option.fontMetrics.horizontalAdvance(QLatin1Char(' '));
             hint.setWidth(qMax(minimumWidth(), hint.width() - extra));
@@ -346,19 +571,21 @@ public:
 };
 class ToolbarMenu final : public QMenu {
 public:
-    explicit ToolbarMenu(QToolButton* anchor, Qt::AlignmentFlag alignment)
+    explicit ToolbarMenu(QToolButton *anchor, Qt::AlignmentFlag alignment)
         : QMenu(anchor), anchor_(anchor), alignment_(alignment) {
         setObjectName("toolbarPopup");
         setSeparatorsCollapsible(true);
     }
 
 protected:
-    void showEvent(QShowEvent* event) override {
+    void showEvent(QShowEvent *event) override {
         QMenu::showEvent(event);
-        if (!anchor_->isVisible()) return; // Qt places nested menus opened from overflow.
+        if (!anchor_->isVisible())
+            return; // Qt places nested menus opened from overflow.
         const auto anchor = QRect(anchor_->mapToGlobal(QPoint{}), anchor_->size());
-        const auto* display = QGuiApplication::screenAt(anchor.center());
-        if (!display) return;
+        const auto *display = QGuiApplication::screenAt(anchor.center());
+        if (!display)
+            return;
         const auto screen = display->availableGeometry().adjusted(4, 4, -4, -4);
         constexpr int gap = 4;
         const int left = alignment_ == Qt::AlignRight ? anchor.right() + 1 - width() : anchor.left();
@@ -370,47 +597,56 @@ protected:
     }
 
 private:
-    QToolButton* anchor_;
+    QToolButton *anchor_;
     Qt::AlignmentFlag alignment_;
 };
-inline QMenu* attachToolbarMenu(QToolButton* button, Qt::AlignmentFlag alignment = Qt::AlignLeft) {
+inline QMenu *attachToolbarMenu(QToolButton *button, Qt::AlignmentFlag alignment = Qt::AlignLeft) {
     button->setProperty("toolbarMenu", true);
-    auto* menu = new ToolbarMenu(button, alignment);
+    auto *menu = new ToolbarMenu(button, alignment);
     button->setMenu(menu);
     button->setPopupMode(QToolButton::InstantPopup);
     return menu;
 }
-inline void compactToolbarRow(QHBoxLayout* row, int top = 2, int bottom = 2, int sides = 4) {
+inline void compactToolbarRow(QHBoxLayout *row, int top = 2, int bottom = 2, int sides = 4) {
     // 整行内容距离工具栏四周的外边距，顺序为左、上、右、下。
     row->setContentsMargins(sides, top, sides, bottom);
     // 相邻控件边框之间的间隙。按钮本身的内边距由 applyTheme 中的 padding 控制。
     row->setSpacing(1);
-    if (auto* toolbar = row->parentWidget())
+    if (auto *toolbar = row->parentWidget())
         toolbar->setProperty("compactToolbar", true);
 }
 // Compact command row with reachable overflow actions at narrow window sizes.
 class OverflowStrip : public QWidget {
-    QHBoxLayout* row_;
-    Button* more_;
-    QMenu* menu_;
-    QList<QToolButton*> buttons_;
-    QWidget* status_=nullptr;
-    bool pending_=false;
-    void schedule(){if(pending_)return;pending_=true;QTimer::singleShot(0,this,[this]{pending_=false;fit();});}
-    void fit(){
-        if(buttons_.isEmpty())return;
+    QHBoxLayout *row_;
+    Button *more_;
+    QMenu *menu_;
+    QList<QToolButton *> buttons_;
+    QWidget *status_ = nullptr;
+    bool pending_ = false;
+    void schedule() {
+        if (pending_)
+            return;
+        pending_ = true;
+        QTimer::singleShot(0, this, [this] {
+            pending_ = false;
+            fit();
+        });
+    }
+    void fit() {
+        if (buttons_.isEmpty())
+            return;
         const auto margins = row_->contentsMargins();
         const int gap = row_->spacing();
         const int available = width() - margins.left() - margins.right() + gap;
         int needed = status_ ? qMin(180, status_->sizeHint().width()) + gap : 0;
         for (int i = 0; i < row_->count(); ++i) {
-            auto* widget = row_->itemAt(i)->widget();
+            auto *widget = row_->itemAt(i)->widget();
             if (widget && widget != more_ && widget != status_ && !widget->isHidden() &&
-                !buttons_.contains(qobject_cast<QToolButton*>(widget)))
+                !buttons_.contains(qobject_cast<QToolButton *>(widget)))
                 needed += qMax(widget->sizeHint().width(), widget->minimumWidth()) + gap;
         }
-        QList<QToolButton*> eligible;
-        for (auto* button : buttons_) {
+        QList<QToolButton *> eligible;
+        for (auto *button : buttons_) {
             if (button->property("overflowExcluded").toBool()) {
                 button->hide();
                 continue;
@@ -432,42 +668,69 @@ class OverflowStrip : public QWidget {
         }
         more_->setVisible(visible < eligible.size());
     }
+
 protected:
-    void resizeEvent(QResizeEvent* e)override{QWidget::resizeEvent(e);schedule();}
-    bool event(QEvent* e)override{if(e->type()==QEvent::LayoutRequest)schedule();return QWidget::event(e);}
+    void resizeEvent(QResizeEvent *e) override {
+        QWidget::resizeEvent(e);
+        schedule();
+    }
+    bool event(QEvent *e) override {
+        if (e->type() == QEvent::LayoutRequest)
+            schedule();
+        return QWidget::event(e);
+    }
+
 public:
-    explicit OverflowStrip(QWidget* parent=nullptr):QWidget(parent){
-        setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Fixed);row_=new QHBoxLayout(this);row_->setSizeConstraint(QLayout::SetNoConstraint);
+    explicit OverflowStrip(QWidget *parent = nullptr) : QWidget(parent) {
+        setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
+        row_ = new QHBoxLayout(this);
+        row_->setSizeConstraint(QLayout::SetNoConstraint);
         compactToolbarRow(row_);
         more_ = new Button("更多", "queryToolbarMore", this);
         menu_ = attachToolbarMenu(more_, Qt::AlignRight);
         more_->hide();
-        connect(menu_,&QMenu::aboutToShow,this,[this]{
+        connect(menu_, &QMenu::aboutToShow, this, [this] {
             menu_->clear();
-            for(auto* button:buttons_)if(button->isHidden() && !button->property("overflowExcluded").toBool()){
-                auto* action=button->menu()?menu_->addMenu(button->menu()):menu_->addAction(button->text());
-                action->setText(button->text());action->setIcon(button->icon());action->setIconVisibleInMenu(true);
-                action->setEnabled(button->isEnabled());action->setToolTip(button->toolTip());
-                if(!button->menu()){
-                    action->setCheckable(button->isCheckable());
-                    action->setChecked(button->isChecked());
-                    if (button->isChecked())
-                        setActionIcon(action, QuickActionIcon::Check);
-                    QPointer<QToolButton> target(button);
-                    connect(action,&QAction::triggered,this,[target]{if(target)target->click();});
+            for (auto *button : buttons_)
+                if (button->isHidden() && !button->property("overflowExcluded").toBool()) {
+                    auto *action = button->menu() ? menu_->addMenu(button->menu()) : menu_->addAction(button->text());
+                    action->setText(button->text());
+                    action->setIcon(button->icon());
+                    action->setIconVisibleInMenu(true);
+                    action->setEnabled(button->isEnabled());
+                    action->setToolTip(button->toolTip());
+                    if (!button->menu()) {
+                        action->setCheckable(button->isCheckable());
+                        action->setChecked(button->isChecked());
+                        if (button->isChecked())
+                            setActionIcon(action, QuickActionIcon::Check);
+                        QPointer<QToolButton> target(button);
+                        connect(action, &QAction::triggered, this, [target] {
+                            if (target)
+                                target->click();
+                        });
+                    }
                 }
-            }
         });
     }
-    QHBoxLayout* row()const{return row_;}
-    void complete(QList<QToolButton*> buttons,QWidget* status=nullptr){buttons_=std::move(buttons);status_=status;if(status_)status_->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Preferred);row_->addWidget(more_);schedule();}
-    QSize minimumSizeHint()const override{return {100,QWidget::minimumSizeHint().height()};}
+    QHBoxLayout *row() const { return row_; }
+    void complete(QList<QToolButton *> buttons, QWidget *status = nullptr) {
+        buttons_ = std::move(buttons);
+        status_ = status;
+        if (status_)
+            status_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+        row_->addWidget(more_);
+        schedule();
+    }
+    QSize minimumSizeHint() const override { return {100, QWidget::minimumSizeHint().height()}; }
 };
 class CategoryList : public QListWidget {
 public:
-    explicit CategoryList(QWidget* parent=nullptr):QListWidget(parent){
-        setSelectionMode(QAbstractItemView::SingleSelection);setUniformItemSizes(true);
-        setStyleSheet("QListWidget { border: 1px solid #d3dbe3; background: #f3f6f9; } QListWidget::item { padding: 12px 10px; } QListWidget::item:selected { background: #d9e9f7; color: #234d70; }");
+    explicit CategoryList(QWidget *parent = nullptr) : QListWidget(parent) {
+        setSelectionMode(QAbstractItemView::SingleSelection);
+        setUniformItemSizes(true);
+        setStyleSheet("QListWidget { border: 1px solid #d3dbe3; background: #f3f6f9; } QListWidget::item { padding: "
+                      "12px 10px; } QListWidget::item:selected { background: #d9e9f7; color: #234d70; }");
     }
 };
 class TextInput : public QLineEdit {
@@ -476,7 +739,7 @@ public:
 };
 class MultiLineInput : public QPlainTextEdit {
 public:
-    explicit MultiLineInput(QWidget* parent=nullptr):QPlainTextEdit(parent) {
+    explicit MultiLineInput(QWidget *parent = nullptr) : QPlainTextEdit(parent) {
         setStyleSheet("QPlainTextEdit { background:#fff; border:1px solid #b7c6d5; "
                       "border-radius:4px; padding:5px 7px; } "
                       "QPlainTextEdit:focus { border-color:#2473aa; }");
@@ -484,81 +747,106 @@ public:
 };
 class Select : public QComboBox {
 public:
-    explicit Select(QWidget* parent = nullptr);
+    explicit Select(QWidget *parent = nullptr);
     void enableTextFilter();
     void showPopup() override;
+
 protected:
-    bool eventFilter(QObject* watched, QEvent* event) override;
-    void paintEvent(QPaintEvent* event)override{
+    bool eventFilter(QObject *watched, QEvent *event) override;
+    void paintEvent(QPaintEvent *event) override {
         QStyleOptionComboBox option;
         initStyleOption(&option);
         if (property("elideCurrentText").toBool() && !isEditable()) {
             QPainter painter(this);
             style()->drawComplexControl(QStyle::CC_ComboBox, &option, &painter, this);
-            const auto label = style()->subControlRect(QStyle::CC_ComboBox, &option, QStyle::SC_ComboBoxEditField, this);
+            const auto label =
+                style()->subControlRect(QStyle::CC_ComboBox, &option, QStyle::SC_ComboBoxEditField, this);
             const int iconWidth = option.currentIcon.isNull() ? 0 : option.iconSize.width() + 4;
-            option.currentText = fontMetrics().elidedText(option.currentText, Qt::ElideRight,
-                                                         qMax(0, label.width() - iconWidth - 2));
+            option.currentText =
+                fontMetrics().elidedText(option.currentText, Qt::ElideRight, qMax(0, label.width() - iconWidth - 2));
             style()->drawControl(QStyle::CE_ComboBoxLabel, &option, &painter, this);
         } else {
             QComboBox::paintEvent(event);
         }
-        const auto rect=style()->subControlRect(QStyle::CC_ComboBox,&option,QStyle::SC_ComboBoxArrow,this);
-        QPainter painter(this);painter.setRenderHint(QPainter::Antialiasing);painter.setPen(QPen(isEnabled()?QColor("#52677d"):QColor("#a1adba"),1.5,Qt::SolidLine,Qt::RoundCap,Qt::RoundJoin));
-        auto c=QRectF(rect).center();QPolygonF points;points<<QPointF(c.x()-3.5,c.y()-1.5)<<QPointF(c.x(),c.y()+2)<<QPointF(c.x()+3.5,c.y()-1.5);painter.drawPolyline(points);
+        const auto rect = style()->subControlRect(QStyle::CC_ComboBox, &option, QStyle::SC_ComboBoxArrow, this);
+        QPainter painter(this);
+        painter.setRenderHint(QPainter::Antialiasing);
+        painter.setPen(
+            QPen(isEnabled() ? QColor("#52677d") : QColor("#a1adba"), 1.5, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+        auto c = QRectF(rect).center();
+        QPolygonF points;
+        points << QPointF(c.x() - 3.5, c.y() - 1.5) << QPointF(c.x(), c.y() + 2) << QPointF(c.x() + 3.5, c.y() - 1.5);
+        painter.drawPolyline(points);
     }
 };
 class ContextSelect : public Select {
 public:
     enum class View { List, Tree };
-    explicit ContextSelect(QWidget* parent = nullptr, View view = View::List);
+    explicit ContextSelect(QWidget *parent = nullptr, View view = View::List);
 
     std::function<void()> opening;
-    void setSearchPlaceholder(const QString& text);
+    void setSearchPlaceholder(const QString &text);
     void setNamesCopyable(bool copyable);
-    void addTreeItem(const QIcon&, const QString& label, const QString& path,
-                     const QString& id, const QString& parentId, const QString& detail = {}, bool showIcon = true);
-    void setGroupedPopupFooter(QWidget* footer);
+    void addTreeItem(const QIcon &, const QString &label, const QString &path, const QString &id,
+                     const QString &parentId, const QString &detail = {}, bool showIcon = true);
+    void setGroupedPopupFooter(QWidget *footer);
     QSize sizeHint() const override;
     void refreshDisplay();
     void showPopup() override;
     void hidePopup() override;
 
 protected:
-    bool eventFilter(QObject* watched, QEvent* event) override;
+    bool eventFilter(QObject *watched, QEvent *event) override;
 
 private:
     void updatePopupModel();
     void refreshLabel();
     void layoutPopup(bool fitWidth = true);
-    void selectRow(const QModelIndex& index);
+    void selectRow(const QModelIndex &index);
 
-    QFrame* popup_;
-    QLineEdit* search_;
-    QAbstractItemView* options_;
-    QTreeView* tree_;
-    QStandardItemModel* treeModel_;
-    QLabel* empty_;
-    QSortFilterProxyModel* filter_;
-    QWidget* footer_ = nullptr;
+    QFrame *popup_;
+    QLineEdit *search_;
+    QAbstractItemView *options_;
+    QTreeView *tree_;
+    QStandardItemModel *treeModel_;
+    QLabel *empty_;
+    QSortFilterProxyModel *filter_;
+    QWidget *footer_ = nullptr;
 };
-class DecimalInput : public QDoubleSpinBox { public: using QDoubleSpinBox::QDoubleSpinBox; };
-class NumberInput : public QSpinBox { public: using QSpinBox::QSpinBox; };
-class CheckBox : public QCheckBox { public: using QCheckBox::QCheckBox; };
-class RadioButton : public QRadioButton { public: using QRadioButton::QRadioButton; };
-class PushButton : public QPushButton { public: using QPushButton::QPushButton; };
+class DecimalInput : public QDoubleSpinBox {
+public:
+    using QDoubleSpinBox::QDoubleSpinBox;
+};
+class NumberInput : public QSpinBox {
+public:
+    using QSpinBox::QSpinBox;
+};
+class CheckBox : public QCheckBox {
+public:
+    using QCheckBox::QCheckBox;
+};
+class RadioButton : public QRadioButton {
+public:
+    using QRadioButton::QRadioButton;
+};
+class PushButton : public QPushButton {
+public:
+    using QPushButton::QPushButton;
+};
 class Dialog : public QDialog {
-public: explicit Dialog(QWidget* parent=nullptr) : QDialog(parent) { setMinimumWidth(490); }
+public:
+    explicit Dialog(QWidget *parent = nullptr) : QDialog(parent) { setMinimumWidth(490); }
 };
 class DatabaseErrorDialog final : public Dialog {
-    QPlainTextEdit* details_;
+    QPlainTextEdit *details_;
+
 public:
-    explicit DatabaseErrorDialog(QWidget* parent) : Dialog(parent) {
+    explicit DatabaseErrorDialog(QWidget *parent) : Dialog(parent) {
         setObjectName("databaseErrorDialog");
         setWindowModality(Qt::NonModal);
         resize(650, 290);
 
-        auto* layout = new QVBoxLayout(this);
+        auto *layout = new QVBoxLayout(this);
         details_ = new QPlainTextEdit(this);
         details_->setObjectName("databaseErrorDetails");
         details_->setAccessibleName("错误详情");
@@ -566,20 +854,19 @@ public:
         details_->setLineWrapMode(QPlainTextEdit::WidgetWidth);
         layout->addWidget(details_, 1);
 
-        auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok, this);
+        auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok, this);
         buttons->button(QDialogButtonBox::Ok)->setText("确定");
-        auto* copy = new PushButton("复制完整错误", this);
+        auto *copy = new PushButton("复制完整错误", this);
         copy->setObjectName("copyDatabaseError");
         buttons->addButton(copy, QDialogButtonBox::ActionRole);
         layout->addWidget(buttons);
         connect(buttons, &QDialogButtonBox::accepted, this, &QDialog::accept);
         connect(this, &QDialog::finished, details_, &QPlainTextEdit::clear);
-        connect(copy, &QPushButton::clicked, this, [this] {
-            QApplication::clipboard()->setText(details_->toPlainText());
-        });
+        connect(copy, &QPushButton::clicked, this,
+                [this] { QApplication::clipboard()->setText(details_->toPlainText()); });
     }
 
-    void setError(const QString& title, const QString& detail) {
+    void setError(const QString &title, const QString &detail) {
         setWindowTitle(title);
         details_->setPlainText(detail);
         details_->moveCursor(QTextCursor::Start);
@@ -587,43 +874,46 @@ public:
 };
 class FormButtons : public QDialogButtonBox {
 public:
-    explicit FormButtons(QWidget* parent=nullptr) : QDialogButtonBox(Save|Cancel,parent) {
-        button(Save)->setText("保存"); button(Save)->setDefault(true); button(Save)->setProperty("primary",true);
+    explicit FormButtons(QWidget *parent = nullptr) : QDialogButtonBox(Save | Cancel, parent) {
+        button(Save)->setText("保存");
+        button(Save)->setDefault(true);
+        button(Save)->setProperty("primary", true);
         button(Cancel)->setText("取消");
     }
 };
 class ContextMenu : public QMenu {
 public:
-    explicit ContextMenu(QWidget* parent=nullptr):QMenu(parent) {
+    explicit ContextMenu(QWidget *parent = nullptr) : QMenu(parent) {
         setMinimumWidth(200);
         setSeparatorsCollapsible(true);
         setToolTipsVisible(false);
     }
-    void execAt(const QPoint& globalPosition,QWidget* anchor, bool fitScreen = false) {
+    void execAt(const QPoint &globalPosition, QWidget *anchor, bool fitScreen = false) {
         auto position = globalPosition;
         bool useColumns = false;
         if (fitScreen) {
-            const auto* screen = QGuiApplication::screenAt(position);
-            if (!screen && anchor) screen = anchor->screen();
+            const auto *screen = QGuiApplication::screenAt(position);
+            if (!screen && anchor)
+                screen = anchor->screen();
             if (screen) {
                 const auto available = screen->availableGeometry().adjusted(4, 4, -4, -4);
                 const auto preferred = sizeHint();
-                useColumns = preferred.height() > available.height() ||
-                    actions().size() * 22 > available.height();
+                useColumns = preferred.height() > available.height() || actions().size() * 22 > available.height();
                 if (useColumns) {
-                    auto* columnStyle = new ColumnStyle;
+                    auto *columnStyle = new ColumnStyle;
                     columnStyle->setParent(this);
                     setStyle(columnStyle);
                 }
                 const auto menuSize = sizeHint();
                 position.setX(qBound(available.left(), position.x(),
-                    qMax(available.left(), available.right() - menuSize.width() + 1)));
+                                     qMax(available.left(), available.right() - menuSize.width() + 1)));
                 position.setY(qBound(available.top(), position.y(),
-                    qMax(available.top(), available.bottom() - menuSize.height() + 1)));
+                                     qMax(available.top(), available.bottom() - menuSize.height() + 1)));
             }
         }
 #ifdef Q_OS_MACOS
-        if (!useColumns && QGuiApplication::platformName()=="cocoa" && showNativeContextMenu(this,anchor,position)) return;
+        if (!useColumns && QGuiApplication::platformName() == "cocoa" && showNativeContextMenu(this, anchor, position))
+            return;
 #else
         Q_UNUSED(useColumns);
 #endif
@@ -634,110 +924,133 @@ private:
     class ColumnStyle final : public QProxyStyle {
     public:
         ColumnStyle() : QProxyStyle(QStyleFactory::create("Fusion")) {}
-        int styleHint(StyleHint hint, const QStyleOption* option, const QWidget* widget,
-                      QStyleHintReturn* result) const override {
+        int styleHint(StyleHint hint, const QStyleOption *option, const QWidget *widget,
+                      QStyleHintReturn *result) const override {
             return hint == SH_Menu_Scrollable ? 0 : QProxyStyle::styleHint(hint, option, widget, result);
         }
     };
 };
 class ObjectTree : public QTreeWidget {
 public:
-    using QTreeWidget::QTreeWidget;
     using QTreeWidget::indexFromItem;
     using QTreeWidget::itemFromIndex;
-    void afterDoubleClick(QTreeWidgetItem* item, std::function<void(QTreeWidgetItem*)> action) {
-        if(!handlingDoubleClick_){action(item);return;}
-        const QPersistentModelIndex index=indexFromItem(item);
-        afterRelease_=[this,index,action=std::move(action)] {
-            if(index.isValid())action(itemFromIndex(index));
+    using QTreeWidget::QTreeWidget;
+    void afterDoubleClick(QTreeWidgetItem *item, std::function<void(QTreeWidgetItem *)> action) {
+        if (!handlingDoubleClick_) {
+            action(item);
+            return;
+        }
+        const QPersistentModelIndex index = indexFromItem(item);
+        afterRelease_ = [this, index, action = std::move(action)] {
+            if (index.isValid())
+                action(itemFromIndex(index));
         };
     }
+
 protected:
-    void mousePressEvent(QMouseEvent* event) override {
-        afterRelease_={};
+    void mousePressEvent(QMouseEvent *event) override {
+        afterRelease_ = {};
         QTreeWidget::mousePressEvent(event);
     }
-    void mouseDoubleClickEvent(QMouseEvent* event) override {
-        afterRelease_={};
-        handlingDoubleClick_=event->button()==Qt::LeftButton;
+    void mouseDoubleClickEvent(QMouseEvent *event) override {
+        afterRelease_ = {};
+        handlingDoubleClick_ = event->button() == Qt::LeftButton;
         QTreeWidget::mouseDoubleClickEvent(event);
-        handlingDoubleClick_=false;
+        handlingDoubleClick_ = false;
     }
-    void mouseReleaseEvent(QMouseEvent* event) override {
-        const bool context=event->button()==Qt::RightButton
+    void mouseReleaseEvent(QMouseEvent *event) override {
+        const bool context = event->button() == Qt::RightButton
 #ifdef Q_OS_MACOS
-            || (event->button()==Qt::LeftButton && event->modifiers().testFlag(Qt::MetaModifier))
+                             || (event->button() == Qt::LeftButton && event->modifiers().testFlag(Qt::MetaModifier))
 #endif
             ;
         QTreeWidget::mouseReleaseEvent(event);
         // Tab changes and credential dialogs can move focus. Run them after
         // the double-click gesture has delivered its final release.
-        if(event->button()==Qt::LeftButton && afterRelease_) {
-            QTimer::singleShot(0,this,std::move(afterRelease_));
-            afterRelease_={};
+        if (event->button() == Qt::LeftButton && afterRelease_) {
+            QTimer::singleShot(0, this, std::move(afterRelease_));
+            afterRelease_ = {};
         }
         // Some native/assisted input paths deliver a secondary mouse click
         // without a QContextMenuEvent. Use the same viewport coordinates on
         // every platform; consume the later native event to avoid two menus.
-        if(context && contextMenuPolicy()==Qt::CustomContextMenu) {event->accept();const auto point=event->pos();QTimer::singleShot(0,this,[this,point]{if(isVisible() && contextMenuPolicy()==Qt::CustomContextMenu)emit customContextMenuRequested(point);});}
+        if (context && contextMenuPolicy() == Qt::CustomContextMenu) {
+            event->accept();
+            const auto point = event->pos();
+            QTimer::singleShot(0, this, [this, point] {
+                if (isVisible() && contextMenuPolicy() == Qt::CustomContextMenu)
+                    emit customContextMenuRequested(point);
+            });
+        }
     }
-    bool viewportEvent(QEvent* event) override {
+    bool viewportEvent(QEvent *event) override {
         if (event->type() == QEvent::ContextMenu && contextMenuPolicy() == Qt::CustomContextMenu) {
             // QAbstractScrollArea can emit the custom menu signal directly for
             // a viewport event. Mouse releases already queue that signal.
-            contextMenuEvent(static_cast<QContextMenuEvent*>(event));
+            contextMenuEvent(static_cast<QContextMenuEvent *>(event));
             return true;
         }
         return QTreeWidget::viewportEvent(event);
     }
-    void contextMenuEvent(QContextMenuEvent* event) override {
-        if(contextMenuPolicy()!=Qt::CustomContextMenu){QTreeWidget::contextMenuEvent(event);return;}
-        if(event->reason()==QContextMenuEvent::Keyboard)showKeyboardMenu();
+    void contextMenuEvent(QContextMenuEvent *event) override {
+        if (contextMenuPolicy() != Qt::CustomContextMenu) {
+            QTreeWidget::contextMenuEvent(event);
+            return;
+        }
+        if (event->reason() == QContextMenuEvent::Keyboard)
+            showKeyboardMenu();
         event->accept();
     }
-    void keyPressEvent(QKeyEvent* event) override {
-        if(event->key()==Qt::Key_Menu || (event->key()==Qt::Key_F10 && event->modifiers().testFlag(Qt::ShiftModifier))) {showKeyboardMenu();event->accept();return;}
+    void keyPressEvent(QKeyEvent *event) override {
+        if (event->key() == Qt::Key_Menu ||
+            (event->key() == Qt::Key_F10 && event->modifiers().testFlag(Qt::ShiftModifier))) {
+            showKeyboardMenu();
+            event->accept();
+            return;
+        }
         QTreeWidget::keyPressEvent(event);
     }
+
 private:
-    bool handlingDoubleClick_=false;
+    bool handlingDoubleClick_ = false;
     std::function<void()> afterRelease_;
-    void showKeyboardMenu() {emit customContextMenuRequested(currentItem()?visualItemRect(currentItem()).center():QPoint(8,8));}
+    void showKeyboardMenu() {
+        emit customContextMenuRequested(currentItem() ? visualItemRect(currentItem()).center() : QPoint(8, 8));
+    }
 };
-template<typename View>
-class DeferredItemView : public View {
+template <typename View> class DeferredItemView : public View {
 public:
     using View::View;
 
-    void afterDoubleClick(const QModelIndex& item, std::function<void(const QModelIndex&)> action) {
+    void afterDoubleClick(const QModelIndex &item, std::function<void(const QModelIndex &)> action) {
         if (!handlingDoubleClick_) {
             action(item);
             return;
         }
         const QPersistentModelIndex index(item);
-        afterRelease_ = [this,index,action=std::move(action)] {
+        afterRelease_ = [this, index, action = std::move(action)] {
             if (this->isVisible() && index.isValid())
                 action(index);
         };
     }
 
 protected:
-    void mousePressEvent(QMouseEvent* event) override {
+    void mousePressEvent(QMouseEvent *event) override {
         afterRelease_ = {};
         View::mousePressEvent(event);
     }
 
-    void mouseDoubleClickEvent(QMouseEvent* event) override {
+    void mouseDoubleClickEvent(QMouseEvent *event) override {
         afterRelease_ = {};
         handlingDoubleClick_ = event->button() == Qt::LeftButton;
         View::mouseDoubleClickEvent(event);
         handlingDoubleClick_ = false;
     }
 
-    void mouseReleaseEvent(QMouseEvent* event) override {
+    void mouseReleaseEvent(QMouseEvent *event) override {
         View::mouseReleaseEvent(event);
         if (event->button() == Qt::LeftButton && afterRelease_) {
-            QTimer::singleShot(0,this,std::move(afterRelease_));
+            QTimer::singleShot(0, this, std::move(afterRelease_));
             afterRelease_ = {};
         }
     }
@@ -755,34 +1068,54 @@ public:
     bool isEditingCell() const { return state() == QAbstractItemView::EditingState; }
 
 protected:
-    void mouseReleaseEvent(QMouseEvent* event) override {
-        const bool context=event->button()==Qt::RightButton
+    void mouseReleaseEvent(QMouseEvent *event) override {
+        const bool context = event->button() == Qt::RightButton
 #ifdef Q_OS_MACOS
-            || (event->button()==Qt::LeftButton && event->modifiers().testFlag(Qt::MetaModifier))
+                             || (event->button() == Qt::LeftButton && event->modifiers().testFlag(Qt::MetaModifier))
 #endif
             ;
         DeferredItemView<QTableView>::mouseReleaseEvent(event);
-        if(context && contextMenuPolicy()==Qt::CustomContextMenu){event->accept();const auto point=event->pos();QTimer::singleShot(0,this,[this,point]{if(isVisible() && contextMenuPolicy()==Qt::CustomContextMenu)emit customContextMenuRequested(point);});}
+        if (context && contextMenuPolicy() == Qt::CustomContextMenu) {
+            event->accept();
+            const auto point = event->pos();
+            QTimer::singleShot(0, this, [this, point] {
+                if (isVisible() && contextMenuPolicy() == Qt::CustomContextMenu)
+                    emit customContextMenuRequested(point);
+            });
+        }
     }
-    bool viewportEvent(QEvent* event) override {
+    bool viewportEvent(QEvent *event) override {
         if (event->type() == QEvent::ContextMenu && contextMenuPolicy() == Qt::CustomContextMenu) {
-            contextMenuEvent(static_cast<QContextMenuEvent*>(event));
+            contextMenuEvent(static_cast<QContextMenuEvent *>(event));
             return true;
         }
         return QTableView::viewportEvent(event);
     }
-    void contextMenuEvent(QContextMenuEvent* event) override {
-        if(contextMenuPolicy()!=Qt::CustomContextMenu){QTableView::contextMenuEvent(event);return;}
-        if(event->reason()==QContextMenuEvent::Keyboard)showKeyboardMenu();event->accept();
+    void contextMenuEvent(QContextMenuEvent *event) override {
+        if (contextMenuPolicy() != Qt::CustomContextMenu) {
+            QTableView::contextMenuEvent(event);
+            return;
+        }
+        if (event->reason() == QContextMenuEvent::Keyboard)
+            showKeyboardMenu();
+        event->accept();
     }
-    void keyPressEvent(QKeyEvent* event) override {
-        if(event->key()==Qt::Key_Menu || (event->key()==Qt::Key_F10 && event->modifiers().testFlag(Qt::ShiftModifier))){showKeyboardMenu();event->accept();return;}
+    void keyPressEvent(QKeyEvent *event) override {
+        if (event->key() == Qt::Key_Menu ||
+            (event->key() == Qt::Key_F10 && event->modifiers().testFlag(Qt::ShiftModifier))) {
+            showKeyboardMenu();
+            event->accept();
+            return;
+        }
         QTableView::keyPressEvent(event);
     }
+
 private:
-    void showKeyboardMenu(){emit customContextMenuRequested(currentIndex().isValid()?visualRect(currentIndex()).center():QPoint(8,8));}
+    void showKeyboardMenu() {
+        emit customContextMenuRequested(currentIndex().isValid() ? visualRect(currentIndex()).center() : QPoint(8, 8));
+    }
 };
-inline void applyTheme(QWidget* widget) {
+inline void applyTheme(QWidget *widget) {
     widget->setStyleSheet(QStringLiteral(R"(
         QMainWindow, QDialog { background:#f8fafc; color:#253548; }
         QWidget { font-family:"PingFang SC","Segoe UI","Noto Sans CJK SC",sans-serif; font-size:12px; color:#253548; }
@@ -873,6 +1206,7 @@ inline void applyTheme(QWidget* widget) {
         QScrollBar:vertical { width:10px; background:#f4f7fa; }
         QScrollBar::handle:vertical { background:#c3cfdb; min-height:30px; border-radius:4px; margin:2px; }
         QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height:0; }
-    )").arg(popupSurfaceStyle()));
+    )")
+                              .arg(popupSurfaceStyle()));
 }
-}
+} // namespace quesail::ui

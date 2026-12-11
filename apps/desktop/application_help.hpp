@@ -23,17 +23,17 @@ struct ReleaseCheckResult {
 class ReleaseChecker final : public QObject {
     Q_OBJECT
 
-  public:
+public:
     enum class Source { Api, PublicPage };
-    ReleaseChecker(QString currentVersion, QUrl endpoint, QString cooldownStore = {},
-                   Source source = Source::Api, QObject *parent = nullptr);
+    ReleaseChecker(QString currentVersion, QUrl endpoint, QString cooldownStore = {}, Source source = Source::Api,
+                   QObject *parent = nullptr);
     ~ReleaseChecker() override;
     void check();
 
-  signals:
+signals:
     void finished(const ReleaseCheckResult &result);
 
-  private:
+private:
     QString currentVersion_;
     QUrl endpoint_;
     QString cooldownStore_;
@@ -47,12 +47,11 @@ class ReleaseChecker final : public QObject {
 };
 
 class ApplicationHelp final : public QObject {
-  public:
-    ApplicationHelp(QMenu *menu, QWidget *owner, const QString &dataDirectory,
-                    const StartupTiming *startupTiming);
+public:
+    ApplicationHelp(QMenu *menu, QWidget *owner, const QString &dataDirectory, const StartupTiming *startupTiming);
     void checkForUpdates(bool manual);
 
-  private:
+private:
     void showAbout();
     void showTimingLog(bool operations);
     void showUpdateResult(const ReleaseCheckResult &result);
